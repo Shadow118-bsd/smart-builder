@@ -4,10 +4,14 @@ import type { BuildHistoryPort, BuildSnapshotDto } from '../src/modules/buildHis
 import type { CatalogQueryPort, ComponentRecord } from '../src/modules/catalog/contracts/index.js';
 import {
   AgentOrchestratorService,
+  InMemoryConversationStore,
   IntentRouterService,
+  sanitizeCustomerCopy,
   ToolExecutorService,
+  type HybridSolverPort,
   type LlmPlannerPort,
 } from '../src/modules/aiAssistant/index.js';
+import { UnprocessableAppError } from '../src/shared/errors/app-error.js';
 
 const BUILD_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -261,5 +265,106 @@ describe('Suite 3: IntentRouter (0 LLM Fast-Path) & AgentOrchestrator Guardrails
     await expect(
       fastTimeoutOrch.run({ conversationId: 'conv-4', message: 'Chờ lâu quá' }),
     ).rejects.toThrowError(/phản hồi chậm/i);
+  });
+
+  // Implements: TC-003, BR-007, BR-010 (Hybrid Adaptive Interview max 3 steps + Skip + Multi-Slot NLP + Trade-offs)
+  it('supports Hybrid Adaptive Interview (3 steps + Skip), Multi-Slot NLP & BUDGET_EXCEEDED trade-offs without leaking internal jargon', async () => {
+    const { history, catalog } = makeMockDeps();
+    const executor = new ToolExecutorService(history, catalog);
+    const llmSpy: LlmPlannerPort = {
+      planNextStep: vi.fn(),
+      synthesizeReply: vi.fn(),
+    };
+    const orchestrator = new AgentOrchestratorService(executor, llmSpy);
+    const conversations = new InMemoryConversationStore();
+    const snap = await history.getBuildSnapshot(BUILD_ID);
+
+    const solveSpy = vi.fn(async ({ state }) => {
+      if ((state.budgetVnd ?? 0) < 10_000_000) {
+        throw new UnprocessableAppError('BUDGET_EXCEEDED', 'Ngân sách thấp hơn cấu hình tối thiểu', {
+          deficitVnd: 3_500_000,
+          tradeoffOptions: [
+            {
+              id: 'SWITCH_IGPU',
+              title: 'Chuyển dùng đồ họa tích hợp',
+              description: 'Bỏ card rời để vừa ngân sách',
+              estimatedPriceVnd: 9_500_000,
+              deltaFromBudgetVnd: -500_000,
+              recommendedAction: { useIgpu: true },
+            },
+          ],
+        });
+      }
+      return {
+        build: {
+          ...snap,
+          workloadId: state.workloadId ?? snap.workloadId,
+          useIgpu: Boolean(state.useIgpu),
+        },
+        budgetSplit: null,
+      };
+    });
+
+    const hybridSolver: HybridSolverPort = { solveFromRequirement: solveSpy };
+    const router = new IntentRouterService(executor, orchestrator, {
+      conversations,
+      solver: hybridSolver,
+    });
+
+    // 1. Generic greeting -> Adaptive Interview step 1 (workload) with 0 LLM calls
+    const q1 = await router.handleMessage({
+      conversationId: 'conv-hybrid-1',
+      message: 'Tư vấn giúp mình một bộ PC',
+    });
+    expect(q1.routeUsed).toBe('HYBRID_INTERVIEW');
+    expect(q1.interviewQuestion?.id).toBe('workload');
+    expect(q1.interviewQuestion?.stepNumber).toBe(1);
+    expect(q1.llmCallsCount).toBe(0);
+
+    // 2. Answer step 1 -> step 2 (budget)
+    const q2 = await router.handleMessage({
+      conversationId: 'conv-hybrid-1',
+      message: '',
+      interviewAnswer: { questionId: 'workload', workloadId: 'web_dev_docker', useIgpu: false },
+    });
+    expect(q2.routeUsed).toBe('HYBRID_INTERVIEW');
+    expect(q2.interviewQuestion?.id).toBe('budget');
+    expect(q2.requirementState?.workloadId).toBe('web_dev_docker');
+
+    // 3. Skip interview -> solves immediately with persisted state
+    const skipped = await router.handleMessage({
+      conversationId: 'conv-hybrid-1',
+      message: '',
+      skipInterview: true,
+    });
+    expect(skipped.routeUsed).toBe('HYBRID_SOLVE');
+    expect(skipped.build?.workloadId).toBe('web_dev_docker');
+    expect(skipped.requirementState?.interviewSkipped).toBe(true);
+
+    // 4. Multi-Slot NLP extracts workload + budget + monitor in 1 turn -> solves directly
+    const multiSlot = await router.handleMessage({
+      conversationId: 'conv-hybrid-2',
+      message: 'Mình cần bộ máy 22 triệu lập trình Docker không cần màn hình',
+    });
+    expect(multiSlot.routeUsed).toBe('HYBRID_SOLVE');
+    expect(multiSlot.requirementState?.budgetVnd).toBe(22_000_000);
+    expect(multiSlot.requirementState?.workloadId).toBe('web_dev_docker');
+    expect(multiSlot.requirementState?.needsMonitor).toBe(false);
+    expect(multiSlot.build).toBeDefined();
+
+    // 5. BUDGET_EXCEEDED returns Trade-off options cleanly without internal jargon
+    const tightBudget = await router.handleMessage({
+      conversationId: 'conv-hybrid-3',
+      message: 'Build giúp mình máy 8 triệu chơi game 2K không cần màn hình',
+    });
+    expect(tightBudget.routeUsed).toBe('HYBRID_SOLVE');
+    expect(tightBudget.tradeoffOptions?.length).toBe(1);
+    expect(tightBudget.budgetDeficitVnd).toBe(3_500_000);
+    expect(tightBudget.replyText).not.toMatch(/\b(R1–R10|R1-R10|Grill-Me|NLP|BUDGET_EXCEEDED|ACID)\b/);
+
+    // 6. Copywriting sanitizer strips internal terms (BR-010)
+    const clean = sanitizeCustomerCopy('Kiểm tra R1–R10 bằng Grill-Me, Multi-Slot NLP và Two-Phase Solver (ACID)');
+    expect(clean).not.toMatch(/\b(R1–R10|Grill-Me|NLP|Two-Phase|Solver|ACID)\b/);
+    expect(llmSpy.planNextStep).not.toHaveBeenCalled();
   });
 });

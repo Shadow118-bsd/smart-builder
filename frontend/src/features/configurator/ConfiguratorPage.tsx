@@ -22,9 +22,12 @@ import {
   OBJECTIVE_LABELS,
 } from '../../lib/format';
 import type {
+  ActionableChatResponse,
   BuildSnapshot,
   ComponentItem,
+  InterviewQuestionView,
   ObjectivePolicy,
+  ProposedChangeCard,
   WorkloadItem,
 } from '../../lib/types';
 import { useAppStore } from '../../stores/app-store';
@@ -50,6 +53,7 @@ interface ChatMessage {
     deltaVnd?: number;
     useIgpu?: boolean;
   };
+  proposals?: ProposedChangeCard[];
 }
 
 interface TradeoffOptionDto {
@@ -94,7 +98,8 @@ export function ConfiguratorPage() {
     showToast,
   } = useAppStore();
 
-  // RequirementState synced between Hybrid Chat & Solver
+  // RequirementState synced with Backend /api/assistant/chat (BR-007)
+  const [conversationId, setConversationId] = useState<string>(() => crypto.randomUUID());
   const [budget, setBudget] = useState(25_000_000);
   const [workloadId, setWorkloadId] = useState('gaming_2k_aaa');
   const [objectivePolicy, setObjectivePolicy] = useState<ObjectivePolicy>('BEST_BALANCED');
@@ -103,6 +108,7 @@ export function ConfiguratorPage() {
 
   // Interview step (0..2 = asking, 3 = solved/ready)
   const [interviewStep, setInterviewStep] = useState<number>(recentBuilds.length > 0 ? 3 : 0);
+  const [serverQuestion, setServerQuestion] = useState<InterviewQuestionView | null>(null);
   const [canvasTab, setCanvasTab] = useState<'active' | 'previous'>('active');
   const [previousBuild, setPreviousBuild] = useState<BuildSnapshot | null>(null);
   const [solveError, setSolveError] = useState<SolveFailureState | null>(null);
@@ -138,68 +144,125 @@ export function ConfiguratorPage() {
     staleTime: 60_000,
   });
 
+  // Implements: FR-002, FR-004, BR-007 (Hybrid Adaptive Interview + Multi-Slot NLP + Agent Orchestrator)
   const generateMutation = useMutation({
-    mutationFn: (override?: {
-      budget?: number;
-      workloadId?: string;
-      objectivePolicy?: ObjectivePolicy;
-      useIgpu?: boolean;
-      includeMonitor?: boolean;
+    mutationFn: (payload: {
+      message?: string;
+      interviewAnswer?: {
+        questionId: 'workload' | 'budget' | 'monitor';
+        workloadId?: string;
+        budgetVnd?: number;
+        needsMonitor?: boolean;
+        useIgpu?: boolean;
+        objectivePolicy?: ObjectivePolicy;
+      };
+      skipInterview?: boolean;
+      resetConversation?: boolean;
+      requirementOverride?: {
+        budgetVnd?: number;
+        workloadId?: string;
+        objectivePolicy?: ObjectivePolicy;
+        needsMonitor?: boolean;
+        useIgpu?: boolean;
+        includePeripherals?: Array<'MONITOR' | 'KEYBOARD' | 'MOUSE' | 'AUDIO'>;
+      };
       userSummary?: string;
-    }) => {
-      const targetBudget = override?.budget ?? budget;
-      const targetWorkload = override?.workloadId ?? workloadId;
-      const targetObjective = override?.objectivePolicy ?? objectivePolicy;
-      const targetIgpu = override?.useIgpu ?? useIgpu;
-      const targetMonitor = override?.includeMonitor ?? includeMonitor;
-
-      return apiRequest<{
-        sessionId: string;
-        builds: BuildSnapshot[];
-      }>('/recommendations/generate', {
+    }) =>
+      apiRequest<ActionableChatResponse>('/assistant/chat', {
         method: 'POST',
         body: JSON.stringify({
-          budget: targetBudget,
-          workloadId: targetWorkload,
-          objectivePolicy: targetObjective,
-          useIgpu: targetIgpu,
-          ...(targetMonitor ? { includePeripherals: ['MONITOR'] } : {}),
+          conversationId,
+          ...(activeBuild?.id && !payload.resetConversation ? { activeBuildId: activeBuild.id } : {}),
+          message: payload.message ?? '',
+          ...(payload.interviewAnswer ? { interviewAnswer: payload.interviewAnswer } : {}),
+          ...(payload.skipInterview ? { skipInterview: true } : {}),
+          ...(payload.resetConversation ? { resetConversation: true } : {}),
+          ...(payload.requirementOverride ? { requirementOverride: payload.requirementOverride } : {}),
         }),
-      });
-    },
+      }),
     onSuccess: (res, vars) => {
-      const nextBest = res.builds[0];
-      if (!nextBest) return;
-      if (activeBuild && activeBuild.id !== nextBest.id) {
-        setPreviousBuild(activeBuild);
-      }
-      const prevPrice = activeBuild?.totalPriceVnd;
-      setSolveError(null);
-      setJustSavedBuildId(null);
-      setInterviewStep(3);
-      setCanvasTab('active');
-      setRecentBuilds([nextBest]);
+      setConversationId(res.conversationId);
 
-      const cpuName = nextBest.slots.find((s) => s.category === 'CPU')?.name ?? 'CPU tối ưu';
-      const gpuName =
-        nextBest.slots.find((s) => s.category === 'GPU')?.name ??
-        (nextBest.useIgpu ? 'Đồ họa tích hợp CPU' : '');
-      const hasMon = nextBest.slots.some((s) => s.category === 'MONITOR');
+      if (res.requirementState) {
+        if (res.requirementState.budgetVnd) setBudget(res.requirementState.budgetVnd);
+        if (res.requirementState.workloadId) setWorkloadId(res.requirementState.workloadId);
+        setObjectivePolicy(res.requirementState.objectivePolicy);
+        if (res.requirementState.useIgpu !== undefined) setUseIgpu(res.requirementState.useIgpu);
+        if (res.requirementState.needsMonitor !== undefined) {
+          setIncludeMonitor(res.requirementState.needsMonitor);
+        }
+      }
+
+      if (res.interviewQuestion) {
+        setServerQuestion(res.interviewQuestion);
+        const stepMap = { workload: 0, budget: 1, monitor: 2 } as const;
+        setInterviewStep(stepMap[res.interviewQuestion.id]);
+        setSolveError(null);
+        setMessages((prev) => [
+          ...prev,
+          { id: `ai-q-${Date.now()}`, role: 'assistant', text: res.replyText },
+        ]);
+        return;
+      }
+
+      setServerQuestion(null);
+
+      if (res.build) {
+        const nextBest = res.build;
+        if (activeBuild && activeBuild.id !== nextBest.id) {
+          setPreviousBuild(activeBuild);
+        }
+        const prevPrice = activeBuild?.totalPriceVnd;
+        setSolveError(null);
+        setJustSavedBuildId(null);
+        setInterviewStep(3);
+        setCanvasTab('active');
+        setRecentBuilds([nextBest]);
+
+        const cpuName = nextBest.slots.find((s) => s.category === 'CPU')?.name ?? 'CPU tối ưu';
+        const gpuName =
+          nextBest.slots.find((s) => s.category === 'GPU')?.name ??
+          (nextBest.useIgpu ? 'Đồ họa tích hợp CPU' : '');
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `ai-${Date.now()}`,
+            role: 'assistant',
+            text: vars?.userSummary ?? res.replyText,
+            summary: {
+              title: `${cpuName} + ${gpuName}`,
+              priceVnd: nextBest.totalPriceVnd,
+              deltaVnd: prevPrice !== undefined ? nextBest.totalPriceVnd - prevPrice : undefined,
+              useIgpu: nextBest.useIgpu,
+            },
+            proposals: res.proposals.length > 0 ? res.proposals : undefined,
+          },
+        ]);
+        return;
+      }
+
+      if (res.tradeoffOptions && res.tradeoffOptions.length > 0) {
+        setSolveError({
+          message: res.warnings[0] ?? 'Ngân sách hiện tại chưa đủ cho cấu hình tối thiểu trong kho.',
+          deficitVnd: res.budgetDeficitVnd,
+          tradeoffOptions: res.tradeoffOptions,
+        });
+        setInterviewStep(3);
+        setMessages((prev) => [
+          ...prev,
+          { id: `ai-tr-${Date.now()}`, role: 'assistant', text: res.replyText },
+        ]);
+        return;
+      }
 
       setMessages((prev) => [
         ...prev,
         {
-          id: `ai-${Date.now()}`,
+          id: `ai-msg-${Date.now()}`,
           role: 'assistant',
-          text:
-            vars?.userSummary ??
-            `Tôi đã tối ưu trọn bộ ${hasMon ? 'thùng PC kèm màn hình ' : ''}cho nhu cầu ${WORKLOAD_LABELS[nextBest.workloadId] ?? nextBest.workloadId}. Bạn có thể xem chi tiết linh kiện và ước lượng hiệu năng ở khung bên phải.`,
-          summary: {
-            title: `${cpuName} + ${gpuName}`,
-            priceVnd: nextBest.totalPriceVnd,
-            deltaVnd: prevPrice !== undefined ? nextBest.totalPriceVnd - prevPrice : undefined,
-            useIgpu: nextBest.useIgpu,
-          },
+          text: res.replyText,
+          proposals: res.proposals.length > 0 ? res.proposals : undefined,
         },
       ]);
     },
@@ -219,12 +282,40 @@ export function ConfiguratorPage() {
           {
             id: `err-${Date.now()}`,
             role: 'assistant',
-            text: 'Ngân sách hiện tại hơi chật so với linh kiện tối thiểu trong kho. Tôi đã đề xuất sẵn các phương án cân đối ở khung bên phải để bạn chọn nhanh 1 chạm.',
+            text: err.message,
           },
         ]);
       } else {
         setSolveError({ message: 'Không thể tối ưu cấu hình lúc này. Vui lòng thử lại.' });
       }
+    },
+  });
+
+  const applyProposalMutation = useMutation({
+    mutationFn: (proposal: ProposedChangeCard) => {
+      if (!activeBuild) throw new Error('Chưa có cấu hình đang chọn');
+      return apiRequest<BuildSnapshot>(`/builds/${activeBuild.id}/apply-proposal`, {
+        method: 'POST',
+        body: JSON.stringify({
+          confirmationToken: proposal.confirmationToken,
+          ...(proposal.targetSlot ? { slot: proposal.targetSlot } : {}),
+          ...(proposal.replacementComponentId ? { componentId: proposal.replacementComponentId } : {}),
+        }),
+      });
+    },
+    onSuccess: (nextBuild) => {
+      if (activeBuild && activeBuild.id !== nextBuild.id) {
+        setPreviousBuild(activeBuild);
+      }
+      setRecentBuilds([nextBuild]);
+      setCanvasTab('active');
+      showToast('Đã áp dụng đề xuất vào cấu hình hiện tại');
+    },
+    onError: (err) => {
+      if (err instanceof ApiClientError && err.statusCode === 401) {
+        setAuthModalOpen(true);
+      }
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể áp dụng đề xuất này');
     },
   });
 
@@ -252,11 +343,14 @@ export function ConfiguratorPage() {
       ]);
     }
     generateMutation.mutate({
-      budget: configuratorPreset.budget,
-      workloadId: configuratorPreset.workloadId,
-      objectivePolicy: configuratorPreset.objectivePolicy,
-      useIgpu: Boolean(configuratorPreset.useIgpu),
-      includeMonitor: Boolean(configuratorPreset.includeMonitor),
+      message: configuratorPreset.promptText ?? '',
+      requirementOverride: {
+        budgetVnd: configuratorPreset.budget,
+        workloadId: configuratorPreset.workloadId,
+        objectivePolicy: configuratorPreset.objectivePolicy,
+        useIgpu: Boolean(configuratorPreset.useIgpu),
+        needsMonitor: Boolean(configuratorPreset.includeMonitor),
+      },
     });
   }, [configuratorPreset]);
 
@@ -314,125 +408,7 @@ export function ConfiguratorPage() {
     if (!text || generateMutation.isPending) return;
     setChatInput('');
     setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text }]);
-
-    const lower = text.toLowerCase();
-    let nextBudget = budget;
-    let nextWorkload = workloadId;
-    let nextObjective = objectivePolicy;
-    let nextIgpu = useIgpu;
-    let nextMonitor = includeMonitor;
-    const changeNotes: string[] = [];
-
-    const deltaDown = lower.match(
-      /(?:hạ|giảm|bớt)(?:\s+(?:ngân sách|tầm giá|giá|xuống|đi|bớt|khoảng))*\s+(\d{1,2})\s*(?:tr|triệu|trieu|củ)?/,
-    );
-    const deltaUp = lower.match(
-      /(?:tăng|thêm|nâng)(?:\s+(?:ngân sách|tầm giá|giá|lên|thêm|khoảng))*\s+(\d{1,2})\s*(?:tr|triệu|trieu|củ)?/,
-    );
-    const absBudget = lower.match(/(\d{2,3})\s*(?:tr|triệu|trieu|củ|m\b)/);
-
-    if (deltaDown) {
-      const diff = Number(deltaDown[1]) * 1_000_000;
-      nextBudget = Math.max(10_000_000, budget - diff);
-      changeNotes.push(`hạ ngân sách xuống ${Math.round(nextBudget / 1_000_000)} triệu`);
-    } else if (deltaUp) {
-      const diff = Number(deltaUp[1]) * 1_000_000;
-      nextBudget = Math.min(120_000_000, budget + diff);
-      changeNotes.push(`tăng ngân sách lên ${Math.round(nextBudget / 1_000_000)} triệu`);
-    } else if (absBudget) {
-      nextBudget = Math.max(10_000_000, Number(absBudget[1]) * 1_000_000);
-      changeNotes.push(`đặt ngân sách ${Math.round(nextBudget / 1_000_000)} triệu`);
-    }
-
-    const wantsIgpu =
-      lower.includes('igpu') ||
-      lower.includes('đồ họa tích hợp') ||
-      lower.includes('không card rời') ||
-      lower.includes('bỏ card rời') ||
-      lower.includes('văn phòng');
-
-    const wantsDedicatedGpu =
-      !wantsIgpu &&
-      (lower.includes('card rời') ||
-        lower.includes('card đồ họa rời') ||
-        lower.includes('rtx') ||
-        lower.includes('chơi game nặng'));
-
-    if (wantsIgpu) {
-      nextIgpu = true;
-      nextWorkload = 'office_igpu';
-      changeNotes.push('chuyển sang dùng đồ họa tích hợp sẵn trên CPU (không cần card rời)');
-    } else if (wantsDedicatedGpu) {
-      nextIgpu = false;
-      if (nextWorkload === 'office_igpu') nextWorkload = 'gaming_2k_aaa';
-      changeNotes.push('bổ sung card đồ họa rời');
-    }
-
-    if (
-      !wantsIgpu &&
-      (lower.includes('đồ họa') ||
-        lower.includes('render') ||
-        lower.includes('premiere') ||
-        lower.includes('thiết kế') ||
-        lower.includes('4k'))
-    ) {
-      nextWorkload = 'video_editing_4k';
-      nextIgpu = false;
-      changeNotes.push('tối ưu cho đồ họa & dựng phim');
-    } else if (lower.includes('docker') || lower.includes('lập trình') || lower.includes('code')) {
-      nextWorkload = 'web_dev_docker';
-      changeNotes.push('tối ưu cho lập trình & đa nhiệm');
-    } else if (lower.includes('1080') || lower.includes('esport')) {
-      nextWorkload = 'gaming_1080p';
-      nextIgpu = false;
-      changeNotes.push('tối ưu cho Gaming 1080p');
-    } else if (lower.includes('2k') && !lower.includes('màn')) {
-      nextWorkload = 'gaming_2k_aaa';
-      nextIgpu = false;
-      changeNotes.push('tối ưu cho Gaming 2K AAA');
-    }
-
-    if (lower.includes('bỏ màn') || lower.includes('không cần màn') || lower.includes('chỉ thùng')) {
-      nextMonitor = false;
-      changeNotes.push('bỏ màn hình để dồn toàn bộ ngân sách cho thùng PC');
-    } else if (lower.includes('màn hình') || lower.includes('màn 2k') || lower.includes('kèm màn')) {
-      nextMonitor = true;
-      changeNotes.push('bổ sung màn hình phù hợp và cân đối lại ngân sách thùng PC');
-    }
-
-    if (lower.includes('êm') || lower.includes('im lặng')) {
-      nextObjective = 'MIN_NOISE';
-      changeNotes.push('ưu tiên máy chạy êm ái');
-    } else if (lower.includes('nâng cấp')) {
-      nextObjective = 'MAX_UPGRADEABILITY';
-      changeNotes.push('ưu tiên nền tảng dễ nâng cấp');
-    } else if (lower.includes('mạnh nhất') || lower.includes('hiệu năng')) {
-      nextObjective = 'BEST_PERFORMANCE';
-      changeNotes.push('ưu tiên hiệu năng tối đa');
-    } else if (lower.includes('tiết kiệm') || lower.includes('giá trị')) {
-      nextObjective = 'BEST_VALUE';
-      changeNotes.push('ưu tiên tiết kiệm chi phí');
-    }
-
-    setBudget(nextBudget);
-    setWorkloadId(nextWorkload);
-    setObjectivePolicy(nextObjective);
-    setUseIgpu(nextIgpu);
-    setIncludeMonitor(nextMonitor);
-
-    const userSummary =
-      changeNotes.length > 0
-        ? `Tôi đã ${changeNotes.join(', ')} và cập nhật lại cấu hình tối ưu ở khung bên phải.`
-        : undefined;
-
-    generateMutation.mutate({
-      budget: nextBudget,
-      workloadId: nextWorkload,
-      objectivePolicy: nextObjective,
-      useIgpu: nextIgpu,
-      includeMonitor: nextMonitor,
-      userSummary,
-    });
+    generateMutation.mutate({ message: text });
   }
 
   function handleResetConversation() {
@@ -440,12 +416,15 @@ export function ConfiguratorPage() {
     setSolveError(null);
     setPreviousBuild(null);
     setRecentBuilds([]);
+    setServerQuestion(null);
     setInterviewStep(0);
     setBudget(25_000_000);
     setWorkloadId('gaming_2k_aaa');
     setObjectivePolicy('BEST_BALANCED');
     setUseIgpu(false);
     setIncludeMonitor(false);
+    const nextConvId = crypto.randomUUID();
+    setConversationId(nextConvId);
     setMessages([
       {
         id: `reset-${Date.now()}`,
@@ -475,11 +454,14 @@ export function ConfiguratorPage() {
     ]);
 
     generateMutation.mutate({
-      budget: nextBudget,
-      workloadId: nextWorkload,
-      objectivePolicy,
-      useIgpu: nextIgpu,
-      includeMonitor: nextMonitor,
+      message: `Áp dụng phương án ${opt.title}`,
+      requirementOverride: {
+        budgetVnd: nextBudget,
+        workloadId: nextWorkload,
+        objectivePolicy,
+        useIgpu: nextIgpu,
+        needsMonitor: nextMonitor,
+      },
     });
   }
 
@@ -572,7 +554,13 @@ export function ConfiguratorPage() {
                   setIncludeMonitor(false);
                   if (activeBuild) {
                     generateMutation.mutate({
-                      includeMonitor: false,
+                      requirementOverride: {
+                        budgetVnd: budget,
+                        workloadId,
+                        objectivePolicy,
+                        useIgpu,
+                        needsMonitor: false,
+                      },
                       userSummary: 'Đã gỡ màn hình và dồn toàn bộ ngân sách cho thùng PC.',
                     });
                   }
@@ -595,8 +583,13 @@ export function ConfiguratorPage() {
                   setWorkloadId(nextWl);
                   if (activeBuild) {
                     generateMutation.mutate({
-                      useIgpu: false,
-                      workloadId: nextWl,
+                      requirementOverride: {
+                        budgetVnd: budget,
+                        workloadId: nextWl,
+                        objectivePolicy,
+                        useIgpu: false,
+                        needsMonitor: includeMonitor,
+                      },
                       userSummary: 'Đã tắt chế độ iGPU và bổ sung card đồ họa rời tối ưu theo ngân sách.',
                     });
                   }
@@ -646,23 +639,59 @@ export function ConfiguratorPage() {
                       </div>
                     </div>
                   )}
+                  {msg.proposals && msg.proposals.length > 0 && (
+                    <div className="flex flex-col gap-2">
+                      {msg.proposals.map((prop, idx) => (
+                        <div
+                          key={`${msg.id}-p-${idx}`}
+                          className="rounded-lg border border-border bg-card p-2.5 text-[12px]"
+                        >
+                          <div className="font-semibold text-foreground">{prop.title}</div>
+                          <div className="mt-0.5 text-[11.5px] text-muted-foreground">{prop.summary}</div>
+                          <div className="mt-2 flex items-center justify-between gap-2">
+                            <span className="mono text-[11.5px] font-semibold text-[var(--accent-text)]">
+                              {prop.priceDeltaVnd >= 0 ? '+' : ''}
+                              {formatVnd(prop.priceDeltaVnd)}
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={applyProposalMutation.isPending}
+                              onClick={() => {
+                                if (!user) {
+                                  setAuthModalOpen(true);
+                                  showToast('Vui lòng đăng nhập để xác nhận áp dụng thay đổi');
+                                  return;
+                                }
+                                applyProposalMutation.mutate(prop);
+                              }}
+                              className="h-7 px-2.5 text-[11px]"
+                            >
+                              Xác nhận áp dụng
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             ),
           )}
 
-          {/* Interactive 1-Tap Interview Card (max 3 steps + Skip) */}
+          {/* Interactive 1-Tap Interview Card (max 3 steps + Skip, backed by /api/assistant/chat) */}
           {interviewStep < 3 && (
             <div className="ml-9 rounded-xl bg-card p-3.5">
               <div className="mb-2.5 flex items-center justify-between text-[11.5px]">
                 <span className="font-semibold text-[var(--accent-text)]">
-                  Bước {interviewStep + 1}/3 · Chốt nhanh nhu cầu
+                  Bước {serverQuestion?.stepNumber ?? interviewStep + 1}/{serverQuestion?.maxSteps ?? 3} · Chốt nhanh nhu cầu
                 </span>
                 <button
                   type="button"
+                  disabled={generateMutation.isPending}
                   onClick={() => {
                     setInterviewStep(3);
-                    generateMutation.mutate({});
+                    generateMutation.mutate({ skipInterview: true });
                   }}
                   className="border-0 bg-transparent p-0 text-[11.5px] font-medium text-muted-foreground underline hover:text-foreground"
                 >
@@ -685,10 +714,18 @@ export function ConfiguratorPage() {
                       <button
                         key={w.id}
                         type="button"
+                        disabled={generateMutation.isPending}
                         onClick={() => {
                           setWorkloadId(w.id);
                           setUseIgpu(w.id === 'office_igpu');
                           setInterviewStep(1);
+                          generateMutation.mutate({
+                            interviewAnswer: {
+                              questionId: 'workload',
+                              workloadId: w.id,
+                              useIgpu: w.id === 'office_igpu',
+                            },
+                          });
                         }}
                         className="rounded-lg border border-border bg-secondary/45 px-3 py-2 text-left transition-colors hover:border-primary hover:bg-secondary"
                       >
@@ -710,9 +747,16 @@ export function ConfiguratorPage() {
                       <button
                         key={tr}
                         type="button"
+                        disabled={generateMutation.isPending}
                         onClick={() => {
                           setBudget(tr * 1_000_000);
                           setInterviewStep(2);
+                          generateMutation.mutate({
+                            interviewAnswer: {
+                              questionId: 'budget',
+                              budgetVnd: tr * 1_000_000,
+                            },
+                          });
                         }}
                         className="mono rounded-lg border border-border bg-secondary/45 px-3 py-2 text-center text-[12.5px] font-semibold text-foreground transition-colors hover:border-primary hover:text-[var(--accent-text)]"
                       >
@@ -731,10 +775,16 @@ export function ConfiguratorPage() {
                   <div className="grid grid-cols-1 gap-1.5">
                     <button
                       type="button"
+                      disabled={generateMutation.isPending}
                       onClick={() => {
                         setIncludeMonitor(false);
                         setInterviewStep(3);
-                        generateMutation.mutate({ includeMonitor: false });
+                        generateMutation.mutate({
+                          interviewAnswer: {
+                            questionId: 'monitor',
+                            needsMonitor: false,
+                          },
+                        });
                       }}
                       className="rounded-lg border border-border bg-secondary/45 px-3 py-2 text-left text-[12.5px] font-semibold text-foreground transition-colors hover:border-primary"
                     >
@@ -742,10 +792,16 @@ export function ConfiguratorPage() {
                     </button>
                     <button
                       type="button"
+                      disabled={generateMutation.isPending}
                       onClick={() => {
                         setIncludeMonitor(true);
                         setInterviewStep(3);
-                        generateMutation.mutate({ includeMonitor: true });
+                        generateMutation.mutate({
+                          interviewAnswer: {
+                            questionId: 'monitor',
+                            needsMonitor: true,
+                          },
+                        });
                       }}
                       className="rounded-lg border border-border bg-secondary/45 px-3 py-2 text-left text-[12.5px] font-semibold text-foreground transition-colors hover:border-primary"
                     >
@@ -943,7 +999,16 @@ export function ConfiguratorPage() {
                 disabled={generateMutation.isPending}
                 onClick={() => {
                   setInterviewStep(3);
-                  generateMutation.mutate({});
+                  generateMutation.mutate({
+                    skipInterview: true,
+                    requirementOverride: {
+                      budgetVnd: budget,
+                      workloadId,
+                      objectivePolicy,
+                      useIgpu,
+                      needsMonitor: includeMonitor,
+                    },
+                  });
                 }}
               >
                 Tìm cấu hình tối ưu ngay

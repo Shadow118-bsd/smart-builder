@@ -11,7 +11,12 @@ import { createCatalogRouter } from './modules/catalog/index.js';
 import { createCompatibilityRouter } from './modules/compatibility/presentation/compatibility.routes.js';
 import { createRecommendationsRouter } from './modules/requirement/presentation/recommendations.routes.js';
 import { createBuildsRouter } from './modules/buildHistory/index.js';
-import { createCartRouter, createOrdersRouter, createWebhooksRouter } from './modules/commerce/index.js';
+import {
+  createAdminOrdersRouter,
+  createCartRouter,
+  createOrdersRouter,
+  createWebhooksRouter,
+} from './modules/commerce/index.js';
 import { createAiAssistantRouter } from './modules/aiAssistant/index.js';
 
 export interface AppOptions {
@@ -46,6 +51,7 @@ export function createApp({ prisma, isShuttingDown }: AppOptions) {
   app.use('/api/builds', createBuildsRouter(prisma));
   app.use('/api/cart', createCartRouter(prisma));
   app.use('/api/orders', createOrdersRouter(prisma));
+  app.use('/api/admin/orders', createAdminOrdersRouter(prisma));
   app.use('/api/webhooks', createWebhooksRouter(prisma));
   app.use('/api/assistant', createAiAssistantRouter(prisma));
 

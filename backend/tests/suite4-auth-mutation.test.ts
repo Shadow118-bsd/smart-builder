@@ -3,6 +3,7 @@ import request from 'supertest';
 import { SignJWT } from 'jose';
 import type { PrismaClient } from '@prisma/client';
 import { env } from '../src/shared/infrastructure/env.js';
+import { hashPassword, verifyPassword } from '../src/shared/utils/password.js';
 import { createApp } from '../src/app.js';
 import {
   HistoryService,
@@ -156,5 +157,92 @@ describe('Suite 4: Auth RBAC, confirmationToken WRITE Gate & Optimistic Locking'
     expect(okDel.status).toBe(200);
     expect(okDel.body.data).toEqual({ deleted: true, id: 'saved-99' });
     expect(deletedId).toBe('saved-99');
+  });
+
+  // Implements: TC-004, FR-009 (GET/PATCH /api/auth/me profile sync & password change validation)
+  it('supports GET/PATCH /api/auth/me profile editing, password change (403 on wrong currentPassword) & hides passwordHash', async () => {
+    const userState = {
+      id: 'user-prof-1',
+      email: 'member1@smartpc.example',
+      fullName: 'Nguyễn Bùi',
+      phone: '0909000111' as string | null,
+      defaultAddress: 'Quận 1, TP.HCM' as string | null,
+      passwordHash: hashPassword('OldPass123!'),
+      role: 'USER' as const,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    const mockPrisma = {
+      user: {
+        findUnique: async ({ where }: { where: { id?: string; email?: string } }) =>
+          where.id === userState.id || where.email === userState.email ? { ...userState } : null,
+        update: async ({
+          data,
+        }: {
+          data: Partial<Pick<typeof userState, 'fullName' | 'phone' | 'defaultAddress' | 'passwordHash'>>;
+        }) => {
+          Object.assign(userState, data);
+          return { ...userState };
+        },
+      },
+    } as unknown as PrismaClient;
+
+    const app = createApp({ prisma: mockPrisma });
+    const token = await makeJwt(userState.id, 'USER');
+
+    // Unauthenticated rejected
+    const unauth = await request(app).get('/api/auth/me');
+    expect(unauth.status).toBe(401);
+
+    // GET /api/auth/me returns profile without passwordHash
+    const meRes = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`);
+    expect(meRes.status).toBe(200);
+    expect(meRes.body.data.user).toEqual({
+      id: userState.id,
+      email: userState.email,
+      fullName: 'Nguyễn Bùi',
+      role: 'USER',
+      phone: '0909000111',
+      defaultAddress: 'Quận 1, TP.HCM',
+    });
+    expect(meRes.body.data.user.passwordHash).toBeUndefined();
+
+    // PATCH /api/auth/me updates profile fields (including name alias)
+    const patchRes = await request(app)
+      .patch('/api/auth/me')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        name: 'Bùi Thành Viên 1',
+        phone: '0988777666',
+        defaultAddress: '268 Lý Thường Kiệt, Q10',
+      });
+    expect(patchRes.status).toBe(200);
+    expect(patchRes.body.data.user.fullName).toBe('Bùi Thành Viên 1');
+    expect(patchRes.body.data.user.phone).toBe('0988777666');
+    expect(patchRes.body.data.user.defaultAddress).toBe('268 Lý Thường Kiệt, Q10');
+    expect(patchRes.body.data.accessToken).toBeTruthy();
+
+    // Wrong currentPassword -> 403 INVALID_PASSWORD
+    const wrongPw = await request(app)
+      .patch('/api/auth/me')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        currentPassword: 'WrongPassword!',
+        newPassword: 'NewStrongPassword123!',
+      });
+    expect(wrongPw.status).toBe(403);
+    expect(wrongPw.body.error.code).toBe('INVALID_PASSWORD');
+
+    // Correct currentPassword -> updates hash cleanly
+    const okPw = await request(app)
+      .patch('/api/auth/me')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        currentPassword: 'OldPass123!',
+        newPassword: 'NewStrongPassword123!',
+      });
+    expect(okPw.status).toBe(200);
+    expect(verifyPassword('NewStrongPassword123!', userState.passwordHash)).toBe(true);
   });
 });

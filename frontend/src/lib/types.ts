@@ -208,12 +208,26 @@ export interface CartView {
   totalAmountVnd: number;
 }
 
+export interface OrderStatusHistoryItem {
+  id: string;
+  orderId: string;
+  fromStatus: OrderView['orderStatus'] | null;
+  toStatus: OrderView['orderStatus'];
+  actorId?: string | null;
+  actorRole?: string | null;
+  note?: string | null;
+  createdAt: string;
+}
+
 export interface OrderView {
   id: string;
   orderCode: string;
   shippingAddress: string;
   phone: string;
   note?: string | null;
+  carrier?: string | null;
+  trackingCode?: string | null;
+  eta?: string | null;
   paymentMethod: 'COD' | 'BANK_TRANSFER_SEPAY';
   paymentStatus: 'UNPAID' | 'PAID';
   orderStatus:
@@ -235,6 +249,7 @@ export interface OrderView {
     quantity: number;
     unitPriceVnd: number;
   }>;
+  statusHistories?: OrderStatusHistoryItem[];
 }
 
 export interface ProposedChangeCard {
@@ -251,13 +266,68 @@ export interface ProposedChangeCard {
   confirmationToken: string;
 }
 
+export interface RequirementStateView {
+  budgetVnd?: number;
+  workloadId?: string;
+  objectivePolicy: ObjectivePolicy;
+  needsMonitor?: boolean;
+  useIgpu?: boolean;
+  includePeripherals: PeripheralComponentCategory[];
+  askedQuestions: Array<'workload' | 'budget' | 'monitor'>;
+  interviewSkipped: boolean;
+  interviewCompleted: boolean;
+}
+
+export interface InterviewQuestionView {
+  id: 'workload' | 'budget' | 'monitor';
+  stepNumber: number;
+  maxSteps: number;
+  prompt: string;
+  options: Array<{
+    id: string;
+    label: string;
+    description?: string;
+    answer: {
+      questionId: 'workload' | 'budget' | 'monitor';
+      workloadId?: string;
+      budgetVnd?: number;
+      needsMonitor?: boolean;
+      useIgpu?: boolean;
+      objectivePolicy?: ObjectivePolicy;
+    };
+  }>;
+}
+
+export interface BudgetTradeoffOptionView {
+  id: 'SWITCH_IGPU' | 'DETACH_PERIPHERALS' | 'INCREASE_BUDGET';
+  title: string;
+  description: string;
+  estimatedPriceVnd: number;
+  deltaFromBudgetVnd: number;
+  recommendedAction: {
+    useIgpu?: boolean;
+    includePeripherals?: PeripheralComponentCategory[];
+    updatedBudgetVnd?: number;
+  };
+}
+
 export interface ActionableChatResponse {
   conversationId: string;
-  routeUsed: 'INTENT_ROUTER_ACTION' | 'INTENT_ROUTER_FAST_PATH' | 'AGENT_ORCHESTRATOR';
+  routeUsed:
+    | 'INTENT_ROUTER_ACTION'
+    | 'INTENT_ROUTER_FAST_PATH'
+    | 'HYBRID_INTERVIEW'
+    | 'HYBRID_SOLVE'
+    | 'AGENT_ORCHESTRATOR';
   llmCallsCount: number;
   stepsExecuted: number;
   loopAborted: boolean;
   replyText: string;
   proposals: ProposedChangeCard[];
   warnings: string[];
+  requirementState?: RequirementStateView;
+  interviewQuestion?: InterviewQuestionView | null;
+  build?: BuildSnapshot;
+  tradeoffOptions?: BudgetTradeoffOptionView[];
+  budgetDeficitVnd?: number;
 }

@@ -2,6 +2,7 @@ import { AppError } from '../../../shared/errors/app-error.js';
 import { signConfirmationToken } from '../../buildHistory/index.js';
 import type { ComponentCategory } from '../../catalog/contracts/index.js';
 import type { ActionableChatResponse, ProposedChangeCard } from '../contracts/index.js';
+import { sanitizeCustomerCopy } from '../domain/requirement-state.js';
 import type { LlmPlannerPort } from '../infrastructure/llm.adapter.js';
 import type { ToolExecutorService } from './tool-executor.service.js';
 
@@ -139,11 +140,13 @@ export class AgentOrchestratorService {
     }
 
     llmCallsCount++;
-    const replyText = await this.llm.synthesizeReply({
-      userMessage: input.message,
-      toolObservations: observations,
-      loopAborted,
-    });
+    const replyText = sanitizeCustomerCopy(
+      await this.llm.synthesizeReply({
+        userMessage: input.message,
+        toolObservations: observations,
+        loopAborted,
+      }),
+    );
 
     const proposals = extractProposalsFromToolOutputs(input.activeBuildId, input.userId, observations);
 
@@ -155,7 +158,7 @@ export class AgentOrchestratorService {
       loopAborted,
       replyText,
       proposals,
-      warnings,
+      warnings: warnings.map(sanitizeCustomerCopy),
     };
   }
 }

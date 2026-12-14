@@ -1,10 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
+import request from 'supertest';
+import { SignJWT } from 'jose';
 import type { PrismaClient } from '@prisma/client';
 import type { BuildHistoryPort } from '../src/modules/buildHistory/contracts/index.js';
 import type { CatalogQueryPort, InventoryPort } from '../src/modules/catalog/contracts/index.js';
 import { CommerceService, SepayAdapter } from '../src/modules/commerce/index.js';
+import { createApp } from '../src/app.js';
 import { ConflictAppError } from '../src/shared/errors/app-error.js';
 import { env } from '../src/shared/infrastructure/env.js';
+
+async function makeRoleJwt(id: string, role: 'USER' | 'ADMIN') {
+  return new SignJWT({ email: `${id}@smartpc.example`, fullName: id, role })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setSubject(id)
+    .setIssuedAt()
+    .setExpirationTime('1h')
+    .sign(new TextEncoder().encode(env.JWT_SECRET));
+}
 
 describe('Suite 5: Commerce ACID Stock, Export Revalidate & SePay Idempotency', () => {
   it('blocks exportBuildToCart with 409 PRICE_CHANGED_RECONFIRM until user confirms updated prices', async () => {
@@ -225,5 +237,210 @@ describe('Suite 5: Commerce ACID Stock, Export Revalidate & SePay Idempotency', 
     expect(deleteManySpy).toHaveBeenCalledWith({
       where: { cartId: 'cart-1', bundleBuildId: 'build-88' },
     });
+  });
+
+  // Implements: TC-005, BR-009, FR-008 (6-status order tracking, OrderStatusHistory, confirm-delivery, atomic cancel before SHIPPING)
+  it('enforces 6-status order lifecycle transitions, shipping metadata, confirm-delivery & atomic stock release on cancel before SHIPPING', async () => {
+    const histories: Array<{ fromStatus: string | null; toStatus: string; note?: string | null }> = [];
+    const orderState = {
+      id: 'ord-track-1',
+      orderCode: 'SPCBTRACK01',
+      userId: 'user-owner',
+      shippingAddress: '123 Lê Lợi, Q1',
+      phone: '0909123456',
+      note: null as string | null,
+      carrier: null as string | null,
+      trackingCode: null as string | null,
+      eta: null as string | null,
+      paymentMethod: 'COD' as const,
+      paymentStatus: 'UNPAID' as const,
+      orderStatus: 'PENDING_CONFIRMATION' as
+        | 'PENDING_CONFIRMATION'
+        | 'CONFIRMED'
+        | 'ASSEMBLING'
+        | 'SHIPPING'
+        | 'DELIVERED'
+        | 'CANCELLED',
+      totalAmountVnd: 22_000_000,
+      vietQrUrl: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      items: [],
+      paymentTransactions: [],
+      statusHistories: histories,
+    };
+
+    const releaseSpy = vi.fn(async () => {});
+    const inventory: InventoryPort = {
+      reserveStockAtomic: async () => {},
+      releaseStock: releaseSpy,
+    };
+
+    const txMock = {
+      orderStatusHistory: {
+        create: async ({ data }: { data: { fromStatus: string | null; toStatus: string; note?: string | null } }) => {
+          histories.push({ fromStatus: data.fromStatus, toStatus: data.toStatus, note: data.note ?? null });
+        },
+      },
+      order: {
+        update: async ({ data }: { data: Partial<typeof orderState> }) => {
+          Object.assign(orderState, data);
+          return { ...orderState, statusHistories: [...histories] };
+        },
+      },
+    };
+
+    const prismaMock = {
+      order: {
+        findUnique: async ({ where }: { where: { id: string } }) =>
+          where.id === orderState.id ? { ...orderState, statusHistories: [...histories] } : null,
+      },
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(txMock),
+    } as unknown as PrismaClient;
+
+    const commerce = new CommerceService(
+      prismaMock,
+      {} as CatalogQueryPort,
+      inventory,
+      {} as BuildHistoryPort,
+    );
+
+    const adminActor = { id: 'admin-1', email: 'admin@smartpc.example', fullName: 'Admin', role: 'ADMIN' as const };
+    const ownerActor = { id: 'user-owner', email: 'u@smartpc.example', fullName: 'Owner', role: 'USER' as const };
+    const otherActor = { id: 'user-other', email: 'o@smartpc.example', fullName: 'Other', role: 'USER' as const };
+
+    // Invalid jump PENDING_CONFIRMATION -> SHIPPING blocked (409 INVALID_TRANSITION)
+    await expect(
+      commerce.updateOrderStatusAdmin(adminActor, orderState.id, {
+        status: 'SHIPPING',
+        carrier: 'GHN',
+        trackingCode: 'GHN123',
+        eta: '2026-12-20',
+      }),
+    ).rejects.toThrowError(/Không thể chuyển trạng thái/i);
+
+    // Valid: PENDING_CONFIRMATION -> CONFIRMED -> ASSEMBLING
+    await commerce.updateOrderStatusAdmin(adminActor, orderState.id, { status: 'CONFIRMED' });
+    expect(orderState.orderStatus).toBe('CONFIRMED');
+
+    await commerce.updateOrderStatusAdmin(adminActor, orderState.id, { status: 'ASSEMBLING' });
+    expect(orderState.orderStatus).toBe('ASSEMBLING');
+
+    // Transition to SHIPPING without carrier/trackingCode/eta blocked (400)
+    await expect(
+      commerce.updateOrderStatusAdmin(adminActor, orderState.id, { status: 'SHIPPING' }),
+    ).rejects.toThrowError(/mã vận đơn/i);
+
+    // Valid: ASSEMBLING -> SHIPPING with shipping metadata
+    await commerce.updateOrderStatusAdmin(adminActor, orderState.id, {
+      status: 'SHIPPING',
+      carrier: 'GHTK',
+      trackingCode: 'GHTK998877',
+      eta: '2026-12-22',
+    });
+    expect(orderState.orderStatus).toBe('SHIPPING');
+    expect(orderState.carrier).toBe('GHTK');
+    expect(orderState.trackingCode).toBe('GHTK998877');
+
+    // Cancel blocked once SHIPPING (409 ORDER_CANNOT_CANCEL) & stock NOT released
+    await expect(commerce.cancelOrder(ownerActor, orderState.id, 'Đổi ý')).rejects.toThrowError(
+      /trước khi bàn giao vận chuyển/i,
+    );
+    expect(releaseSpy).not.toHaveBeenCalled();
+
+    // Non-owner cannot confirm delivery (403 FORBIDDEN)
+    await expect(commerce.confirmDelivery(otherActor, orderState.id)).rejects.toThrowError(/không có quyền/i);
+
+    // Owner confirms delivery: SHIPPING -> DELIVERED
+    const delivered = await commerce.confirmDelivery(ownerActor, orderState.id);
+    expect(delivered.orderStatus).toBe('DELIVERED');
+    expect(histories.map((h) => h.toStatus)).toEqual([
+      'CONFIRMED',
+      'ASSEMBLING',
+      'SHIPPING',
+      'DELIVERED',
+    ]);
+
+    // Reset to ASSEMBLING -> cancel succeeds & triggers atomic inventory.releaseStock
+    orderState.orderStatus = 'ASSEMBLING';
+    const cancelled = await commerce.cancelOrder(ownerActor, orderState.id, 'Đặt nhầm cấu hình');
+    expect(cancelled.orderStatus).toBe('CANCELLED');
+    expect(releaseSpy).toHaveBeenCalledTimes(1);
+    expect(histories[histories.length - 1]?.note).toBe('Đặt nhầm cấu hình');
+
+    // HTTP Boundary RBAC for /api/admin/orders/:id/status & /api/orders/:id/confirm-delivery
+    const app = createApp({ prisma: prismaMock });
+    const userJwt = await makeRoleJwt('user-owner', 'USER');
+    const forbiddenAdmin = await request(app)
+      .patch(`/api/admin/orders/${orderState.id}/status`)
+      .set('Authorization', `Bearer ${userJwt}`)
+      .send({ status: 'CONFIRMED' });
+    expect(forbiddenAdmin.status).toBe(403);
+
+    const unauthDelivery = await request(app).post(`/api/orders/${orderState.id}/confirm-delivery`);
+    expect(unauthDelivery.status).toBe(401);
+  });
+
+  // Implements: BR-008 (3-tier export preserves Tier 2 addon quantity > 1)
+  it('exports 3-tier build items with exact quantity for Tier 2 add-ons (e.g. CASE_FAN x3)', async () => {
+    const createdItems: Array<{ componentId: string; quantity: number; unitPriceSnapshotVnd: number }> = [];
+    const prismaMock = {
+      cart: { findUnique: async () => ({ id: 'cart-3tier' }) },
+      cartItem: {
+        findFirst: async () => null,
+        findMany: async () => [],
+        create: async ({ data }: { data: { componentId: string; quantity: number; unitPriceSnapshotVnd: number } }) => {
+          createdItems.push({
+            componentId: data.componentId,
+            quantity: data.quantity,
+            unitPriceSnapshotVnd: data.unitPriceSnapshotVnd,
+          });
+        },
+      },
+    } as unknown as PrismaClient;
+
+    const catalogMock: Partial<CatalogQueryPort> = {
+      findComponentsByIds: async () => [],
+    };
+    const historyMock: Partial<BuildHistoryPort> = {
+      revalidateBuild: async () => ({
+        buildId: 'b-3tier',
+        isStillCompatible: true,
+        status: 'VERIFIED',
+        oldTotalPriceVnd: 5_000_000,
+        currentTotalPriceVnd: 5_000_000,
+        totalPriceDeltaVnd: 0,
+        hasPriceChanges: false,
+        hasOutOfStock: false,
+        priceChanges: [
+          {
+            category: 'CASE_FAN',
+            tier: 'EXPANSION',
+            quantity: 3,
+            componentId: 'fan-1',
+            name: 'Arctic P12',
+            oldPriceVnd: 190_000,
+            newPriceVnd: 190_000,
+            deltaVnd: 0,
+            stockQuantity: 20,
+            isAvailable: true,
+          },
+        ],
+        issues: [],
+        warnings: [],
+      }),
+    };
+
+    const commerce = new CommerceService(
+      prismaMock,
+      catalogMock as CatalogQueryPort,
+      {} as InventoryPort,
+      historyMock as BuildHistoryPort,
+    );
+
+    await commerce.exportBuildToCart({ userId: 'u1' }, 'b-3tier');
+    expect(createdItems).toEqual([
+      { componentId: 'fan-1', quantity: 3, unitPriceSnapshotVnd: 190_000 },
+    ]);
   });
 });

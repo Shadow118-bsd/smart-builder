@@ -1,0 +1,337 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum ComponentCategory {
+  CPU
+  MAINBOARD
+  RAM
+  GPU
+  PSU
+  CASE
+  COOLER
+  SSD
+  // Tier 2 — Internal Expansion (R8–R10)
+  HDD
+  CASE_FAN
+  EXPANSION_CARD
+  // Tier 3 — Peripherals
+  MONITOR
+  KEYBOARD
+  MOUSE
+  AUDIO
+}
+
+enum SlotGroup {
+  CORE
+  EXPANSION
+  PERIPHERAL
+}
+
+enum PaymentMethod {
+  COD
+  BANK_TRANSFER_SEPAY
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+}
+
+enum OrderStatus {
+  PENDING_CONFIRMATION
+  CONFIRMED
+  CANCELLED
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  fullName     String
+  role         UserRole @default(USER)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  savedBuilds SavedBuild[]
+  carts       Cart[]
+  orders      Order[]
+
+  @@map("users")
+}
+
+model ConversationContext {
+  id            String   @id @default(uuid())
+  userId        String?
+  activeBuildId String?
+  messagesJson  Json     @default("[]")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("conversation_contexts")
+}
+
+model Workload {
+  id          String   @id
+  name        String
+  description String
+  alphaCpu    Float
+  betaPerf    Float
+  betaFit     Float
+  betaValue   Float
+  minRamGb    Int
+  minVramGb   Int
+  minSsdGb    Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("workloads")
+}
+
+model Component {
+  id           String            @id @default(uuid())
+  externalSku  String?           @unique
+  name         String
+  brand        String
+  category     ComponentCategory
+  slotGroup    SlotGroup         @default(CORE)
+  priceVnd     Int
+  stockQuantity Int              @default(10)
+  imageUrl     String
+  colorTheme   String            @default("BLACK")
+  isActive     Boolean           @default(true)
+  specVerified Boolean           @default(true)
+  specSource   String?
+  priceSyncedAt DateTime?
+
+  // Deterministic compatibility attributes (nullable -> triggers PARTIAL if missing)
+  socket                   String?
+  tdpWatts                 Int?
+  ramType                  String?
+  ramSlots                 Int?
+  ramSticks                Int?
+  ramCapacityGb            Int?
+  formFactor               String?
+  supportedFormFactors     String[] @default([])
+  psuWattage               Int?
+  psuEfficiency            String?
+  pcie8PinCount            Int?
+  has12vhpwr               Boolean?
+  eps8PinCount             Int?
+  gpuLengthMm              Int?
+  maxGpuLengthMm           Int?
+  vramGb                   Int?
+  coolerType               String?
+  coolerHeightMm           Int?
+  maxCoolerHeightMm        Int?
+  radiatorSizeMm           Int?
+  supportedRadiatorSizesMm Int[]    @default([])
+  supportedSockets         String[] @default([])
+  ssdCapacityGb            Int?
+  ssdInterface             String?
+
+  // iGPU, Tier 2 (R8–R10) & Tier 3 peripheral specs
+  hasIntegratedGpu   Boolean?
+  igpuBenchmarkScore Int?
+  driveBays35        Int?
+  maxFans120mm       Int?
+  availablePcieSlots Int?
+  hasIntegratedWifi  Boolean?
+  hddCapacityGb      Int?
+  fanSizeMm          Int?
+  expansionType      String?
+  screenSizeInch     Float?
+  resolution         String?
+  refreshRateHz      Int?
+  panelType          String?
+  srgbCoverage       Int?
+
+  // Benchmark policy (BR-004)
+  benchmarkScore       Int?
+  benchmarkSource      String?
+  benchmarkVersion     String?
+  isEstimated          Boolean @default(false)
+  estimationMethod     String?
+  referenceComponentId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([category, isActive])
+  @@map("components")
+}
+
+model StockReservation {
+  id          String   @id @default(uuid())
+  orderId     String
+  componentId String
+  quantity    Int
+  status      String   @default("RESERVED")
+  createdAt   DateTime @default(now())
+
+  @@index([orderId])
+  @@map("stock_reservations")
+}
+
+model RecommendationSession {
+  id                  String   @id @default(uuid())
+  userId              String?
+  budgetVnd           Int
+  workloadId          String
+  objectivePolicy     String
+  softPreferencesJson Json     @default("{}")
+  createdAt           DateTime @default(now())
+
+  builds Build[]
+
+  @@map("recommendation_sessions")
+}
+
+model Build {
+  id                 String   @id @default(uuid())
+  sessionId          String?
+  parentBuildId      String?
+  userId             String?
+  workloadId              String
+  objectivePolicy         String
+  ruleVersion             String   @default("R1-R10-v2.0")
+  useIgpu                 Boolean  @default(false)
+  totalPriceVnd           Int
+  pcTotalPriceVnd         Int?
+  peripheralsTotalPriceVnd Int?
+  isCompatible       Boolean
+  verificationStatus String
+  checkedRulesJson   Json
+  issuesJson         Json
+  warningsJson       Json
+  scoreBreakdownJson Json
+  slotsJson          Json
+  isPublic           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+
+  session     RecommendationSession? @relation(fields: [sessionId], references: [id])
+  savedBuilds SavedBuild[]
+
+  @@index([userId])
+  @@index([parentBuildId])
+  @@map("builds")
+}
+
+model SavedBuild {
+  id         String   @id @default(uuid())
+  userId     String
+  buildId    String
+  customName String
+  notes      String?
+  version    Int      @default(1)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user  User  @relation(fields: [userId], references: [id])
+  build Build @relation(fields: [buildId], references: [id])
+
+  @@index([userId])
+  @@map("saved_builds")
+}
+
+model Cart {
+  id           String     @id @default(uuid())
+  userId       String?    @unique
+  sessionToken String?    @unique
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  items        CartItem[]
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@map("carts")
+}
+
+model CartItem {
+  id                   String   @id @default(uuid())
+  cartId               String
+  componentId          String
+  quantity             Int      @default(1)
+  bundleBuildId        String?
+  unitPriceSnapshotVnd Int
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  cart Cart @relation(fields: [cartId], references: [id], onDelete: Cascade)
+
+  @@unique([cartId, componentId, bundleBuildId])
+  @@map("cart_items")
+}
+
+model Order {
+  id              String        @id @default(uuid())
+  orderCode       String        @unique
+  userId          String
+  shippingAddress String
+  phone           String
+  note            String?
+  paymentMethod   PaymentMethod
+  paymentStatus   PaymentStatus @default(UNPAID)
+  orderStatus     OrderStatus   @default(PENDING_CONFIRMATION)
+  totalAmountVnd  Int
+  vietQrUrl       String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  user                User                 @relation(fields: [userId], references: [id])
+  items               OrderItem[]
+  paymentTransactions PaymentTransaction[]
+
+  @@index([userId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                    String @id @default(uuid())
+  orderId               String
+  componentId           String
+  componentNameSnapshot String
+  categorySnapshot      String
+  imageUrlSnapshot      String
+  quantity              Int
+  unitPriceVnd          Int
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@map("order_items")
+}
+
+model IdempotencyKey {
+  key          String   @id
+  userId       String
+  status       String
+  responseJson String?
+  createdAt    DateTime @default(now())
+
+  @@map("idempotency_keys")
+}
+
+model PaymentTransaction {
+  id                 String   @id @default(uuid())
+  sepayTransactionId String   @unique
+  orderId            String
+  amountVnd          Int
+  referenceCode      String?
+  rawContent         String
+  provider           String
+  createdAt          DateTime @default(now())
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@map("payment_transactions")
+}

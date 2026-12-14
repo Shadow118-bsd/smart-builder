@@ -1,0 +1,1149 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  Eye,
+  LogIn,
+  Minus,
+  PackageCheck,
+  Plus,
+  QrCode,
+  Search,
+  ShieldCheck,
+  ShoppingBag,
+  Trash2,
+  Truck,
+} from 'lucide-react';
+import { apiRequest, ApiClientError } from '../../lib/api-client';
+import {
+  CATEGORY_SHORT,
+  formatVnd,
+  friendlyOrderStatus,
+  friendlyPaymentStatus,
+} from '../../lib/format';
+import type { CartItemView, CartView, OrderView } from '../../lib/types';
+import { useAppStore } from '../../stores/app-store';
+import { StatusPill } from '../../components/StatusPill';
+import { PartThumbSm } from '../../components/ProductThumb';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+
+const ORDER_FILTER_TABS = [
+  { id: 'ALL', label: 'Tất cả' },
+  { id: 'PENDING_CONFIRMATION', label: 'Chờ xác nhận' },
+  { id: 'CONFIRMED', label: 'Đã xác nhận' },
+  { id: 'ASSEMBLING', label: 'Đang lắp ráp' },
+  { id: 'SHIPPING', label: 'Đang giao' },
+  { id: 'DELIVERED', label: 'Đã giao' },
+  { id: 'CANCELLED', label: 'Đã hủy' },
+] as const;
+
+const TRACKING_STEPS = [
+  'Đặt hàng',
+  'Xác nhận',
+  'Lắp ráp & Test',
+  'Đang giao',
+  'Đã nhận',
+];
+
+function getOrderStepIndex(status: string): number {
+  switch (status) {
+    case 'PENDING_CONFIRMATION':
+      return 0;
+    case 'CONFIRMED':
+      return 1;
+    case 'ASSEMBLING':
+      return 2;
+    case 'SHIPPING':
+      return 3;
+    case 'DELIVERED':
+      return 4;
+    default:
+      return -1;
+  }
+}
+
+export function CartCheckoutPage() {
+  const queryClient = useQueryClient();
+  const { user, cartTab, setCartTab, setAuthModalOpen, setActivePage, showToast } = useAppStore();
+
+  const [shippingAddress, setShippingAddress] = useState(
+    user?.defaultAddress || '268 Lý Thường Kiệt, Quận 10, TP.HCM',
+  );
+  const [phone, setPhone] = useState(user?.phone || '0909123456');
+  const [note, setNote] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'COD' | 'BANK_TRANSFER_SEPAY'>('BANK_TRANSFER_SEPAY');
+  const [activeQrOrder, setActiveQrOrder] = useState<OrderView | null>(null);
+  const [qrCountdown, setQrCountdown] = useState(600);
+  const [expandedBundles, setExpandedBundles] = useState<Record<string, boolean>>({});
+  const [uncheckedKeys, setUncheckedKeys] = useState<Record<string, boolean>>({});
+  const [orderFilter, setOrderFilter] = useState<string>('ALL');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [detailOrder, setDetailOrder] = useState<OrderView | null>(null);
+
+  // Confirm AlertDialog states (BR-010)
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
+
+  // Sync checkout fields with user's Profile edits
+  useEffect(() => {
+    if (user?.phone) setPhone(user.phone);
+    if (user?.defaultAddress) setShippingAddress(user.defaultAddress);
+    if (!user) setActiveQrOrder(null);
+  }, [user]);
+
+  useEffect(() => {
+    if (!activeQrOrder || activeQrOrder.paymentStatus === 'PAID') return;
+    setQrCountdown(600);
+    const timer = setInterval(() => {
+      setQrCountdown((sec) => (sec > 0 ? sec - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeQrOrder?.id, activeQrOrder?.paymentStatus]);
+
+  const cartQuery = useQuery({
+    queryKey: ['cart', user?.id ?? 'guest'],
+    queryFn: ({ signal }) => apiRequest<CartView>('/cart', { signal }),
+  });
+
+  const ordersQuery = useQuery({
+    queryKey: ['orders', user?.id],
+    queryFn: ({ signal }) => apiRequest<{ items: OrderView[] }>('/orders', { signal }),
+    enabled: Boolean(user),
+  });
+
+  const updateQtyMutation = useMutation({
+    mutationFn: ({ itemId, quantity }: { itemId: string; quantity: number }) =>
+      apiRequest<CartView>(`/cart/items/${itemId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ quantity }),
+      }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['cart'] }),
+    onError: (err) => showToast(err instanceof ApiClientError ? err.message : 'Không cập nhật được số lượng'),
+  });
+
+  const removeMutation = useMutation({
+    mutationFn: (itemId: string) => apiRequest(`/cart/items/${itemId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['cart'] });
+      showToast('Đã xóa sản phẩm khỏi giỏ hàng');
+    },
+  });
+
+  const removeBundleMutation = useMutation({
+    mutationFn: (bundleBuildId: string) =>
+      apiRequest(`/cart/bundles/${bundleBuildId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['cart'] });
+      showToast('Đã xóa bộ PC đồng bộ khỏi giỏ hàng');
+    },
+  });
+
+  const checkoutMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<OrderView>('/orders', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({
+          shippingAddress,
+          phone,
+          paymentMethod,
+          ...(note.trim() ? { note: note.trim() } : {}),
+        }),
+      }),
+    onSuccess: (order) => {
+      void queryClient.invalidateQueries({ queryKey: ['cart'] });
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      if (order.paymentMethod === 'BANK_TRANSFER_SEPAY') {
+        setActiveQrOrder(order);
+      } else {
+        setCartTab('orders');
+      }
+      showToast(`Đặt đơn ${order.orderCode} thành công!`);
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Đặt hàng thất bại');
+    },
+  });
+
+  const simulatePaidMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest<OrderView>(`/orders/${orderId}/simulate-paid`, { method: 'POST' }),
+    onSuccess: () => {
+      setActiveQrOrder(null);
+      setCartTab('orders');
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      showToast('Đã ghi nhận thanh toán VietQR thành công');
+    },
+  });
+
+  const cancelOrderMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest<OrderView>(`/orders/${orderId}/cancel`, { method: 'POST' }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      setDetailOrder(null);
+      showToast('Đã hủy đơn và hoàn lại tồn kho');
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể hủy đơn hàng này');
+    },
+  });
+
+  const items = cartQuery.data?.items ?? [];
+  const totalAmountVnd = cartQuery.data?.totalAmountVnd ?? 0;
+
+  const { bundles, singles } = useMemo(() => {
+    const bundleMap = new Map<string, CartItemView[]>();
+    const loose: CartItemView[] = [];
+    for (const item of items) {
+      if (item.bundleBuildId) {
+        const list = bundleMap.get(item.bundleBuildId) ?? [];
+        list.push(item);
+        bundleMap.set(item.bundleBuildId, list);
+      } else {
+        loose.push(item);
+      }
+    }
+    return {
+      bundles: Array.from(bundleMap.entries()).map(([bundleId, list]) => ({
+        bundleId,
+        items: list,
+        totalVnd: list.reduce((s, i) => s + i.lineTotalVnd, 0),
+      })),
+      singles: loose,
+    };
+  }, [items]);
+
+  const orders = ordersQuery.data?.items ?? [];
+  const filteredOrders = useMemo(() => {
+    return orders.filter((o) => {
+      if (orderFilter !== 'ALL' && o.orderStatus !== orderFilter) return false;
+      if (orderSearch.trim()) {
+        const q = orderSearch.trim().toLowerCase();
+        const matchCode = o.orderCode.toLowerCase().includes(q);
+        const matchItem = o.items.some((i) => i.componentNameSnapshot.toLowerCase().includes(q));
+        return matchCode || matchItem;
+      }
+      return true;
+    });
+  }, [orders, orderFilter, orderSearch]);
+
+  const currentCheckoutStep = activeQrOrder ? 2 : cartTab === 'orders' ? 3 : items.length > 0 ? 1 : 0;
+
+  function handlePlaceOrder(e: FormEvent) {
+    e.preventDefault();
+    if (!user) {
+      setAuthModalOpen(true);
+      showToast('Vui lòng đăng nhập tài khoản trước khi xác nhận đặt hàng');
+      return;
+    }
+    if (items.length === 0) return;
+    checkoutMutation.mutate();
+  }
+
+  const mins = String(Math.floor(qrCountdown / 60)).padStart(2, '0');
+  const secs = String(qrCountdown % 60).padStart(2, '0');
+  const timerPct = Math.max(0, Math.min(100, (qrCountdown / 600) * 100));
+
+  const selectableKeys = [
+    ...bundles.map((b) => `b:${b.bundleId}`),
+    ...singles.map((s) => `s:${s.id}`),
+  ];
+  const allChecked =
+    selectableKeys.length > 0 && selectableKeys.every((k) => !uncheckedKeys[k]);
+  const selectedTotalVnd =
+    bundles
+      .filter((b) => !uncheckedKeys[`b:${b.bundleId}`])
+      .reduce((sum, b) => sum + b.totalVnd, 0) +
+    singles
+      .filter((s) => !uncheckedKeys[`s:${s.id}`])
+      .reduce((sum, s) => sum + s.lineTotalVnd, 0);
+  const selectedLineCount =
+    bundles
+      .filter((b) => !uncheckedKeys[`b:${b.bundleId}`])
+      .reduce((sum, b) => sum + b.items.length, 0) +
+    singles
+      .filter((s) => !uncheckedKeys[`s:${s.id}`])
+      .reduce((sum, s) => sum + s.quantity, 0);
+
+  function toggleAllChecked(checked: boolean) {
+    if (checked) {
+      setUncheckedKeys({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const k of selectableKeys) next[k] = true;
+      setUncheckedKeys(next);
+    }
+  }
+
+  function copyText(label: string, val: string) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(val);
+    }
+    showToast(`Đã sao chép ${label}: ${val}`);
+  }
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* Borderless Top Bar: Segmented Switch Left + 4-Step Checkout Stepper Right */}
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-1">
+        <div className="inline-flex gap-0.5 rounded-[8px] border border-border bg-secondary p-[3px]">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveQrOrder(null);
+              setCartTab('cart');
+            }}
+            className={`h-[32px] rounded-[6px] px-3.5 text-[12.5px] transition-all ${
+              cartTab === 'cart' && !activeQrOrder
+                ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                : 'font-medium text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Giỏ hàng hiện tại ({items.reduce((s, i) => s + i.quantity, 0)})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveQrOrder(null);
+              setCartTab('orders');
+            }}
+            className={`h-[32px] rounded-[6px] px-3.5 text-[12.5px] transition-all ${
+              cartTab === 'orders' && !activeQrOrder
+                ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                : 'font-medium text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Đơn hàng của tôi ({orders.length})
+          </button>
+        </div>
+
+        {/* 4-Step Checkout Progress (.u444-st) */}
+        <ol className="m-0 flex min-w-[300px] list-none items-start gap-2 p-0 sm:min-w-[360px]">
+          {['Giỏ hàng', 'Thanh toán', 'VietQR', 'Theo dõi'].map((label, idx) => {
+            const done = idx < currentCheckoutStep;
+            const current = idx === currentCheckoutStep;
+            return (
+              <li key={label} className="relative flex flex-1 flex-col items-center gap-1">
+                <div className="flex w-full items-center">
+                  {idx > 0 && (
+                    <div
+                      className={`h-[2px] flex-1 rounded-full transition-colors ${
+                        idx <= currentCheckoutStep ? 'bg-primary' : 'bg-border'
+                      }`}
+                    />
+                  )}
+                  <span
+                    className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-[11.5px] font-bold transition-all ${
+                      done
+                        ? 'bg-primary text-primary-foreground'
+                        : current
+                          ? 'bg-card text-[var(--accent-text)] ring-2 ring-primary'
+                          : 'bg-card text-muted-foreground ring-1 ring-input'
+                    }`}
+                  >
+                    {done ? <Check size={13} strokeWidth={3} /> : idx + 1}
+                  </span>
+                  {idx < 3 && (
+                    <div
+                      className={`h-[2px] flex-1 rounded-full transition-colors ${
+                        idx < currentCheckoutStep ? 'bg-primary' : 'bg-border'
+                      }`}
+                    />
+                  )}
+                </div>
+                <span
+                  className={`text-[11px] whitespace-nowrap ${
+                    current
+                      ? 'font-semibold text-foreground'
+                      : done
+                        ? 'font-medium text-[var(--fg-2)]'
+                        : 'text-muted-foreground'
+                  }`}
+                >
+                  {label}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+
+      {/* Dedicated VietQR 10:00 Payment Screen (.vietqr-screen) */}
+      {activeQrOrder ? (
+        <div className="mx-auto w-full max-w-[820px] overflow-hidden rounded-[14px] bg-card">
+          {/* Depleting Timer Progress Bar (.vietqr-timer-track) */}
+          <div className="h-1 w-full bg-secondary">
+            <div
+              className="h-full bg-primary transition-[width] duration-700 ease-linear"
+              style={{ width: `${timerPct}%` }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-6 py-4">
+            <div>
+              <h2 className="m-0 text-[17px] font-semibold text-foreground">
+                Thanh toán chuyển khoản VietQR
+              </h2>
+              <p className="mt-0.5 mb-0 text-[12.5px] text-muted-foreground">
+                Mã đơn <span className="mono font-semibold text-foreground">{activeQrOrder.orderCode}</span> · Kho đã tạm giữ linh kiện cho bạn trong 10 phút
+              </p>
+            </div>
+            <span className="mono inline-flex items-center gap-1.5 rounded-full bg-[var(--warn-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--warn)]">
+              <Clock size={13} />
+              <span>Giữ chỗ {mins}:{secs}</span>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 items-center gap-6 p-6 md:grid-cols-[230px_minmax(0,1fr)]">
+            <div className="rounded-[12px] border border-black/10 bg-white p-3.5 text-center text-[#111]">
+              {activeQrOrder.vietQrUrl ? (
+                <img
+                  src={activeQrOrder.vietQrUrl}
+                  alt="Mã thanh toán VietQR"
+                  className="mx-auto h-48 w-48 object-contain"
+                />
+              ) : (
+                <QrCode size={144} className="mx-auto text-neutral-900" />
+              )}
+              <div className="mt-2 text-[11px] font-medium text-neutral-600">
+                Quét bằng App Ngân hàng bất kỳ
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-4">
+              <div className="divide-y divide-border/70 border-y border-border/70 text-[13px]">
+                {[
+                  { label: 'Ngân hàng thụ hưởng', value: 'MBBank · Quân Đội', copyVal: 'MBBank' },
+                  { label: 'Số tài khoản', value: '0987 6543 2100', copyVal: '098765432100', mono: true },
+                  {
+                    label: 'Số tiền chính xác',
+                    value: formatVnd(activeQrOrder.totalAmountVnd),
+                    copyVal: String(activeQrOrder.totalAmountVnd),
+                    mono: true,
+                    accent: true,
+                  },
+                  {
+                    label: 'Nội dung chuyển khoản',
+                    value: activeQrOrder.orderCode,
+                    copyVal: activeQrOrder.orderCode,
+                    mono: true,
+                  },
+                ].map((row) => (
+                  <div key={row.label} className="flex items-center justify-between gap-3 py-2.5">
+                    <span className="text-muted-foreground">{row.label}</span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`${row.mono ? 'mono' : ''} ${
+                          row.accent
+                            ? 'text-[15px] font-bold text-[var(--accent-text)]'
+                            : 'font-semibold text-foreground'
+                        }`}
+                      >
+                        {row.value}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyText(row.label, row.copyVal)}
+                        className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground transition-colors hover:border-primary"
+                      >
+                        <Copy size={11} />
+                        <span>Sao chép</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button
+                  type="button"
+                  disabled={simulatePaidMutation.isPending}
+                  onClick={() => simulatePaidMutation.mutate(activeQrOrder.id)}
+                  className="flex-1 rounded-full font-semibold"
+                >
+                  <CheckCircle2 size={15} />
+                  <span>Xác nhận đã chuyển khoản (Giả lập Dev)</span>
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="rounded-full"
+                  onClick={() =>
+                    setConfirmAction({
+                      title: 'Hủy phiên giữ chỗ VietQR?',
+                      description:
+                        'Đơn hàng đang chờ thanh toán này sẽ bị hủy và hoàn trả lại tồn kho.',
+                      confirmLabel: 'Xác nhận hủy phiên QR',
+                      onConfirm: () => {
+                        cancelOrderMutation.mutate(activeQrOrder.id);
+                        setActiveQrOrder(null);
+                        setConfirmAction(null);
+                      },
+                    })
+                  }
+                >
+                  <ArrowLeft size={14} />
+                  <span>Hủy phiên QR</span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : cartTab === 'cart' ? (
+        /* CART & CHECKOUT VIEW (.cart-grid) */
+        items.length === 0 ? (
+          <div className="mx-auto max-w-xl rounded-[14px] bg-card p-12 text-center">
+            <ShoppingBag size={28} className="mx-auto mb-3 text-muted-foreground" />
+            <h2 className="m-0 text-base font-semibold text-foreground">Giỏ hàng của bạn đang trống</h2>
+            <p className="mt-1 mb-5 text-[13px] text-muted-foreground">
+              Chọn linh kiện lẻ ở Gian hàng hoặc nhận bộ cấu hình tối ưu từ Tư vấn cấu hình.
+            </p>
+            <div className="flex flex-wrap justify-center gap-2.5">
+              <Button type="button" className="rounded-full" onClick={() => setActivePage('storefront')}>
+                Khám phá Gian hàng
+              </Button>
+              <Button type="button" variant="outline" className="rounded-full" onClick={() => setActivePage('configurator')}>
+                Mở Tư vấn cấu hình
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[1.38fr_1fr]">
+            {/* Left Column: Flat Hairline Cart List + Select All Bar */}
+            <div className="overflow-hidden rounded-[14px] bg-card">
+              <div className="flex items-center justify-between gap-3 border-b border-border/70 px-[18px] py-3.5 text-[13px]">
+                <label className="inline-flex cursor-pointer items-center gap-2.5 font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={allChecked}
+                    onChange={(e) => toggleAllChecked(e.target.checked)}
+                    className="h-4 w-4 rounded accent-primary"
+                  />
+                  <span>
+                    Chọn tất cả ({items.reduce((s, i) => s + i.quantity, 0)} sản phẩm)
+                  </span>
+                </label>
+                <span className="mono text-[12px] text-muted-foreground">
+                  Đang chọn {selectedLineCount} món
+                </span>
+              </div>
+
+              <div className="divide-y divide-border/70">
+                {bundles.map((bundle, idx) => {
+                  const expanded = Boolean(expandedBundles[bundle.bundleId]);
+                  const key = `b:${bundle.bundleId}`;
+                  const checked = !uncheckedKeys[key];
+                  return (
+                    <div
+                      key={bundle.bundleId}
+                      className={`px-[18px] py-4 transition-opacity ${!checked ? 'opacity-55' : ''}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setUncheckedKeys((prev) => ({
+                                ...prev,
+                                [key]: !e.target.checked,
+                              }))
+                            }
+                            aria-label={`Chọn Bộ PC đồng bộ #${idx + 1}`}
+                            className="mt-1 h-4 w-4 shrink-0 rounded accent-primary"
+                          />
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="rounded-[6px] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-text)]">
+                                Bộ PC đồng bộ #{idx + 1}
+                              </span>
+                              <span className="text-[12px] text-muted-foreground">
+                                {bundle.items.length} linh kiện
+                              </span>
+                            </div>
+                            <div className="mono mt-1.5 text-[16px] font-bold text-[var(--accent-text)]">
+                              {formatVnd(bundle.totalVnd)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedBundles((prev) => ({
+                                ...prev,
+                                [bundle.bundleId]: !prev[bundle.bundleId],
+                              }))
+                            }
+                            className="inline-flex h-8 items-center gap-1 rounded-full border border-input bg-transparent px-3 text-[12px] font-medium text-foreground transition-colors hover:bg-secondary"
+                          >
+                            {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                            <span>{expanded ? 'Thu gọn' : 'Xem linh kiện'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            aria-label={`Xóa Bộ PC đồng bộ #${idx + 1}`}
+                            onClick={() =>
+                              setConfirmAction({
+                                title: 'Xóa cả Bộ PC đồng bộ khỏi giỏ hàng?',
+                                description: `Toàn bộ ${bundle.items.length} linh kiện trong bộ này sẽ bị gỡ khỏi giỏ hàng.`,
+                                confirmLabel: 'Xác nhận xóa bộ PC',
+                                onConfirm: () => {
+                                  removeBundleMutation.mutate(bundle.bundleId);
+                                  setConfirmAction(null);
+                                },
+                              })
+                            }
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent bg-transparent text-muted-foreground transition-colors hover:border-[var(--err)]/30 hover:bg-[var(--err-soft)] hover:text-[var(--err)]"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {expanded && (
+                        <div className="mt-3 ml-7 space-y-2 rounded-xl bg-secondary/50 p-3">
+                          {bundle.items.map((item) => (
+                            <div
+                              key={item.id}
+                              className="flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                {item.component && (
+                                  <PartThumbSm
+                                    category={item.component.category}
+                                    imageUrl={item.component.imageUrl}
+                                    alt={item.component.name}
+                                  />
+                                )}
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-[var(--accent-text)]">
+                                    {item.component ? CATEGORY_SHORT[item.component.category] : ''}:{' '}
+                                  </span>
+                                  <span className="truncate text-foreground">
+                                    {item.component?.name ?? item.componentId}
+                                  </span>
+                                </div>
+                              </div>
+                              <span className="mono shrink-0 text-muted-foreground">
+                                {formatVnd(item.lineTotalVnd)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {singles.map((item) => {
+                  const key = `s:${item.id}`;
+                  const checked = !uncheckedKeys[key];
+                  return (
+                    <div
+                      key={item.id}
+                      className={`flex flex-wrap items-center justify-between gap-3 px-[18px] py-4 transition-opacity ${
+                        !checked ? 'opacity-55' : ''
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setUncheckedKeys((prev) => ({
+                              ...prev,
+                              [key]: !e.target.checked,
+                            }))
+                          }
+                          aria-label={`Chọn ${item.component?.name ?? 'sản phẩm'}`}
+                          className="h-4 w-4 shrink-0 rounded accent-primary"
+                        />
+                        {item.component && (
+                          <PartThumbSm
+                            category={item.component.category}
+                            imageUrl={item.component.imageUrl}
+                            alt={item.component.name}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="truncate text-[13px] font-semibold text-foreground">
+                            {item.component?.name ?? item.componentId}
+                          </div>
+                          <div className="mono text-[11.5px] text-muted-foreground">
+                            {formatVnd(item.currentPriceVnd)} / món
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <div className="inline-flex h-[30px] items-center rounded-full border border-input bg-secondary px-1">
+                          <button
+                            type="button"
+                            aria-label="Giảm số lượng"
+                            onClick={() => {
+                              if (item.quantity <= 1) {
+                                setConfirmAction({
+                                  title: 'Xóa sản phẩm khỏi giỏ hàng?',
+                                  description: `Gỡ "${item.component?.name ?? 'sản phẩm'}" khỏi giỏ hàng của bạn?`,
+                                  confirmLabel: 'Xác nhận xóa',
+                                  onConfirm: () => {
+                                    removeMutation.mutate(item.id);
+                                    setConfirmAction(null);
+                                  },
+                                });
+                              } else {
+                                updateQtyMutation.mutate({ itemId: item.id, quantity: item.quantity - 1 });
+                              }
+                            }}
+                            className="grid h-6 w-6 place-items-center rounded-full border-0 bg-transparent text-foreground hover:bg-card"
+                          >
+                            <Minus size={12} />
+                          </button>
+                          <span className="mono min-w-[26px] text-center text-[12.5px] font-semibold">
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Tăng số lượng"
+                            onClick={() =>
+                              updateQtyMutation.mutate({ itemId: item.id, quantity: item.quantity + 1 })
+                            }
+                            className="grid h-6 w-6 place-items-center rounded-full border-0 bg-transparent text-foreground hover:bg-card"
+                          >
+                            <Plus size={12} />
+                          </button>
+                        </div>
+
+                        <span className="mono min-w-[92px] text-right text-[13px] font-semibold text-foreground">
+                          {formatVnd(item.lineTotalVnd)}
+                        </span>
+
+                        <button
+                          type="button"
+                          aria-label={`Xóa ${item.component?.name ?? 'sản phẩm'}`}
+                          onClick={() =>
+                            setConfirmAction({
+                              title: 'Xóa sản phẩm khỏi giỏ hàng?',
+                              description: `Gỡ "${item.component?.name ?? 'sản phẩm'}" khỏi giỏ hàng của bạn?`,
+                              confirmLabel: 'Xác nhận xóa',
+                              onConfirm: () => {
+                                removeMutation.mutate(item.id);
+                                setConfirmAction(null);
+                              },
+                            })
+                          }
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent bg-transparent text-muted-foreground transition-colors hover:border-[var(--err)]/30 hover:bg-[var(--err-soft)] hover:text-[var(--err)]"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Right Sticky Column: Borderless Checkout Summary + Compact 2-Column Payment Selector */}
+            <form
+              onSubmit={handlePlaceOrder}
+              className="flex flex-col gap-4 rounded-[14px] bg-card p-5 lg:sticky lg:top-20"
+            >
+              <div className="flex items-center justify-between border-b border-border/70 pb-3">
+                <h2 className="m-0 text-[15px] font-semibold text-foreground">
+                  Tóm tắt &amp; Thanh toán
+                </h2>
+                <span className="rounded-full bg-[var(--ok-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ok)]">
+                  Miễn phí lắp ráp
+                </span>
+              </div>
+
+              <div className="space-y-2 text-[12.5px]">
+                <div className="flex justify-between text-muted-foreground">
+                  <span>Tạm tính ({selectedLineCount} món)</span>
+                  <span className="mono text-foreground">{formatVnd(selectedTotalVnd || totalAmountVnd)}</span>
+                </div>
+                <div className="flex justify-between text-muted-foreground">
+                  <span>Phí lắp ráp &amp; giao hàng</span>
+                  <span className="font-medium text-[var(--ok)]">Miễn phí</span>
+                </div>
+                <div className="flex items-baseline justify-between border-t border-border/70 pt-2.5 text-[14px] font-semibold">
+                  <span className="text-foreground">Tổng thanh toán</span>
+                  <span className="mono text-[20px] font-bold text-[var(--accent-text)]">
+                    {formatVnd(selectedTotalVnd || totalAmountVnd)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div>
+                  <label className="field-label" htmlFor="chk-phone">
+                    Số điện thoại nhận hàng
+                  </label>
+                  <Input
+                    id="chk-phone"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    required
+                    className="h-9 bg-background text-[13px]"
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="chk-address">
+                    Địa chỉ giao hàng
+                  </label>
+                  <Input
+                    id="chk-address"
+                    value={shippingAddress}
+                    onChange={(e) => setShippingAddress(e.target.value)}
+                    required
+                    className="h-9 bg-background text-[13px]"
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="chk-note">
+                    Ghi chú đơn hàng (tùy chọn)
+                  </label>
+                  <Input
+                    id="chk-note"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="VD: Cài sẵn Windows, giao giờ hành chính"
+                    className="h-9 bg-background text-[13px]"
+                  />
+                </div>
+              </div>
+
+              {/* Compact 2-Column Payment Method Selector (.u443-ls) */}
+              <div>
+                <div className="field-label">Phương thức thanh toán</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    {
+                      id: 'BANK_TRANSFER_SEPAY' as const,
+                      badge: 'QR',
+                      title: 'VietQR',
+                      sub: 'Giữ kho 10 phút',
+                    },
+                    {
+                      id: 'COD' as const,
+                      badge: 'COD',
+                      title: 'Nhận hàng',
+                      sub: 'Kiểm tra trả tiền',
+                    },
+                  ].map((m) => {
+                    const active = paymentMethod === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setPaymentMethod(m.id)}
+                        className={`flex items-center gap-2 rounded-[10px] border p-2.5 text-left transition-all ${
+                          active
+                            ? 'border-primary bg-secondary ring-2 ring-[var(--accent-soft)]'
+                            : 'border-border bg-secondary/50 hover:border-input'
+                        }`}
+                      >
+                        <span
+                          className={`grid h-4 w-4 shrink-0 place-items-center rounded-full border transition-colors ${
+                            active
+                              ? 'border-primary bg-primary'
+                              : 'border-input bg-transparent'
+                          }`}
+                        >
+                          {active && <span className="h-1.5 w-1.5 rounded-full bg-primary-foreground" />}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] font-semibold text-foreground">
+                            {m.badge} · {m.title}
+                          </div>
+                          <div className="truncate text-[11px] text-muted-foreground">{m.sub}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {!user ? (
+                <Button
+                  type="button"
+                  className="h-10 w-full rounded-full font-semibold"
+                  onClick={() => setAuthModalOpen(true)}
+                >
+                  <LogIn size={15} />
+                  <span>Đăng nhập để xác nhận đặt đơn</span>
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  className="h-10 w-full rounded-full font-semibold"
+                  disabled={checkoutMutation.isPending}
+                >
+                  {paymentMethod === 'BANK_TRANSFER_SEPAY' ? (
+                    <QrCode size={15} />
+                  ) : (
+                    <PackageCheck size={15} />
+                  )}
+                  <span>
+                    {checkoutMutation.isPending
+                      ? 'Đang tạo đơn...'
+                      : paymentMethod === 'BANK_TRANSFER_SEPAY'
+                        ? 'Tiếp tục thanh toán VietQR (10:00) →'
+                        : 'Xác nhận đặt đơn COD →'}
+                  </span>
+                </Button>
+              )}
+
+              {/* Trust Highlights (.cart-trust-list) */}
+              <div className="flex flex-col gap-1.5 border-t border-border/70 pt-3 text-[11.5px] text-muted-foreground">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck size={13} className="shrink-0 text-[var(--ok)]" />
+                  <span>Linh kiện chính hãng 100%, bảo hành theo seri nhà phân phối</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Truck size={13} className="shrink-0 text-[var(--accent-text)]" />
+                  <span>Kiểm tra tương thích &amp; test ổn định nhiệt độ trước khi bàn giao</span>
+                </div>
+              </div>
+            </form>
+          </div>
+        )
+      ) : /* MY ORDERS & 6-STATUS TRACKING VIEW */
+      !user ? (
+        <div className="mx-auto max-w-xl rounded-[14px] bg-card p-10 text-center">
+          <h2 className="m-0 text-base font-semibold text-foreground">
+            Đăng nhập để theo dõi đơn hàng của bạn
+          </h2>
+          <p className="mt-1 mb-5 text-[13px] text-muted-foreground">
+            Xem tiến độ lắp ráp, kiểm thử, mã vận đơn và lịch sử giao hàng chi tiết.
+          </p>
+          <Button type="button" className="rounded-full" onClick={() => setAuthModalOpen(true)}>
+            <LogIn size={15} />
+            <span>Đăng nhập ngay</span>
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-4">
+          {/* Borderless Search & 6-Status Filter Pills */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+              {ORDER_FILTER_TABS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setOrderFilter(t.id)}
+                  className={`h-[30px] shrink-0 rounded-full px-3.5 text-[12px] font-medium transition-colors ${
+                    orderFilter === t.id
+                      ? 'bg-primary font-semibold text-primary-foreground'
+                      : 'border border-input bg-card text-foreground hover:border-primary'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-72">
+              <Search
+                size={14}
+                className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                value={orderSearch}
+                onChange={(e) => setOrderSearch(e.target.value)}
+                placeholder="Tìm mã đơn hoặc tên linh kiện..."
+                className="h-[34px] rounded-full border-input bg-card pl-9 text-[12.5px]"
+              />
+            </div>
+          </div>
+
+          {filteredOrders.length === 0 ? (
+            <div className="rounded-[14px] bg-card p-10 text-center text-[13px] text-muted-foreground">
+              Chưa có đơn hàng nào khớp bộ lọc hiện tại.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3.5">
+              {filteredOrders.map((order) => {
+                const st = friendlyOrderStatus(order.orderStatus);
+                const pay = friendlyPaymentStatus(order.paymentStatus, order.paymentMethod);
+                const stepIdx = getOrderStepIndex(order.orderStatus);
+                const canCancel = order.orderStatus === 'PENDING_CONFIRMATION';
+
+                return (
+                  <div key={order.id} className="rounded-[14px] bg-card p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="mono text-[14px] font-bold text-foreground">
+                          {order.orderCode}
+                        </span>
+                        <StatusPill tone={st.tone} label={st.label} />
+                        <StatusPill tone={pay.tone} label={pay.label} />
+                      </div>
+                      <span className="mono text-[16px] font-bold text-[var(--accent-text)]">
+                        {formatVnd(order.totalAmountVnd)}
+                      </span>
+                    </div>
+
+                    {/* 5-Step Progress Stepper */}
+                    {stepIdx >= 0 && (
+                      <div className="mt-4 grid grid-cols-5 gap-2 text-center text-[11px]">
+                        {TRACKING_STEPS.map((label, i) => {
+                          const active = i <= stepIdx;
+                          return (
+                            <div key={label} className="flex flex-col items-center gap-1.5">
+                              <div
+                                className={`h-1.5 w-full rounded-full ${
+                                  active ? 'bg-primary' : 'bg-secondary'
+                                }`}
+                              />
+                              <span
+                                className={
+                                  active ? 'font-medium text-foreground' : 'text-muted-foreground'
+                                }
+                              >
+                                {label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+                      <div className="text-muted-foreground">
+                        {order.items.length} sản phẩm · Giao tới{' '}
+                        <span className="text-foreground">{order.shippingAddress}</span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setDetailOrder(order)}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-input bg-transparent px-3 text-[12px] font-medium text-foreground transition-colors hover:border-primary hover:bg-secondary"
+                        >
+                          <Eye size={13} />
+                          <span>Theo dõi &amp; Chi tiết</span>
+                        </button>
+                        {canCancel && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmAction({
+                                title: `Xác nhận hủy đơn ${order.orderCode}?`,
+                                description:
+                                  'Đơn hàng sẽ chuyển sang Đã hủy và tồn kho các linh kiện trong đơn sẽ được hoàn trả tự động.',
+                                confirmLabel: 'Xác nhận hủy đơn',
+                                onConfirm: () => {
+                                  cancelOrderMutation.mutate(order.id);
+                                  setConfirmAction(null);
+                                },
+                              })
+                            }
+                            className="inline-flex h-8 items-center rounded-full border border-[var(--err)]/40 bg-transparent px-3 text-[12px] font-medium text-[var(--err)] transition-colors hover:bg-[var(--err-soft)]"
+                          >
+                            Hủy đơn
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Order Tracking Detail Dialog */}
+      <Dialog open={Boolean(detailOrder)} onOpenChange={(o) => !o && setDetailOrder(null)}>
+        <DialogContent className="max-h-[88vh] overflow-y-auto border-border bg-card text-card-foreground sm:max-w-[560px]">
+          {detailOrder && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <span>Chi tiết đơn hàng</span>
+                  <span className="mono text-[var(--accent-text)]">{detailOrder.orderCode}</span>
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground">
+                  Đặt lúc {new Date(detailOrder.createdAt).toLocaleString('vi-VN')} · Giao tới{' '}
+                  {detailOrder.shippingAddress} ({detailOrder.phone})
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="mt-2 space-y-2 rounded-xl border border-border bg-secondary/40 p-3.5 text-xs">
+                {detailOrder.items.map((item) => (
+                  <div key={item.id} className="flex items-center justify-between gap-2">
+                    <span className="text-foreground">
+                      {item.componentNameSnapshot} ×{item.quantity}
+                    </span>
+                    <span className="mono font-medium text-foreground">
+                      {formatVnd(item.unitPriceVnd * item.quantity)}
+                    </span>
+                  </div>
+                ))}
+                <div className="flex justify-between border-t border-border pt-2 text-sm font-semibold">
+                  <span>Tổng cộng</span>
+                  <span className="mono text-[var(--accent-text)]">
+                    {formatVnd(detailOrder.totalAmountVnd)}
+                  </span>
+                </div>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Shared Confirm AlertDialog (BR-010) */}
+      <Dialog open={Boolean(confirmAction)} onOpenChange={(o) => !o && setConfirmAction(null)}>
+        <DialogContent
+          role="alertdialog"
+          className="border-border bg-card text-card-foreground sm:max-w-[420px]"
+        >
+          <DialogHeader>
+            <DialogTitle>{confirmAction?.title}</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              {confirmAction?.description}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="mt-2 gap-2">
+            <Button type="button" variant="outline" onClick={() => setConfirmAction(null)}>
+              Quay lại
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => confirmAction?.onConfirm()}
+            >
+              {confirmAction?.confirmLabel}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

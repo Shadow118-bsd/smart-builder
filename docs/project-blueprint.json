@@ -1,0 +1,342 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "projectName": "Smart PC Builder",
+  "summary": "Hệ thống Web bán hàng & tư vấn cấu hình PC: kết hợp Gian hàng linh kiện, Tự lắp thủ công R1–R7, Trợ lý ChatGPT Canvas (1 cấu hình tối ưu + 1 bản tạm trước đó + Benchmark tác vụ), Đã lưu (so sánh 2–3 bộ) và Giỏ hàng / Thanh toán (COD & VietQR giữ chỗ 10 phút).",
+  "architectureStyle": "backend-api",
+  "entryLabel": "React SPA (Multi-Surface: Storefront, ChatGPT Canvas Copilot, Admin)",
+  "uiSurfaces": [
+    {
+      "name": "storefront",
+      "shell": "top-nav-commerce",
+      "routes": ["Storefront", "Workbench (2-Col Fixed Builder)", "Saved (+ Compare Sheet 2–3 Builds)", "Cart (+ 10m VietQR)"]
+    },
+    {
+      "name": "assistant",
+      "shell": "split-workspace-copilot",
+      "routes": ["Configurator (ChatGPT Left + 1 Active/1 Previous Canvas Right)"]
+    },
+    {
+      "name": "admin",
+      "shell": "sidebar-dashboard",
+      "routes": ["Admin"]
+    }
+  ],
+  "complexityLevel": 2,
+  "riskGateways": [
+    "AI / LLM Capability (Intent Router + Agent Orchestrator 4 bước, 7 Tools Allowlist, Output Rails & confirmationToken WRITE Gate)",
+    "Financial & PII (Giỏ hàng, Giữ tồn kho ACID Atomic Update, Tạo đơn COD & SePay VietQR Idempotency, ABAC Ownership)",
+    "Auth & Data Integrity (JWT RBAC, READ/PROPOSE/WRITE Permission Tier, Optimistic Locking)"
+  ],
+  "domains": [
+    "backend-architecture.md",
+    "security-and-auth.md",
+    "ai-and-resilience.md",
+    "frontend-architecture.md",
+    "testing-and-quality.md",
+    "devops-deployment.md"
+  ],
+  "profiles": [
+    "backend-node-ts.md",
+    "frontend-react-ts.md",
+    "devops-docker-k8s.md"
+  ],
+  "disabledReasons": {
+    "rule-engine.md": "7 luật tương thích R1–R7 và công thức chấm điểm được cài đặt tất định trong Pure Class (CompatibilityEngine, ScoringEngine), không dùng tập luật động cho BA chỉnh không cần deploy.",
+    "distributed-microservices.md": "Strict Gate: Dự án ở Level 2 (team 3 người), bắt buộc dùng Modular Monolith 4 tầng.",
+    "event-sourcing-cqrs.md": "Dùng bảng snapshot append-only (builds + parent_build_id) và Optimistic Locking (saved_builds) trên PostgreSQL, không cần Event Store / Full CQRS.",
+    "data-streaming-architecture.md": "Chưa có nhu cầu Lakehouse, CDC hay Streaming Analytics quy mô lớn.",
+    "local-first-mobile.md": "Chỉ chạy Web SPA trực tuyến, chưa có Mobile app hoặc chế độ mất mạng.",
+    "serverless-edge.md": "Backend Express.js chạy server dài hạn kết nối PostgreSQL, không dùng FaaS/Edge Isolates."
+  },
+  "systemContext": {
+    "appLabel": "Smart PC Builder (Storefront + Configurator + Agent)",
+    "actors": [
+      { "id": "User", "label": "Khách hàng / Người Build PC" },
+      { "id": "Admin", "label": "Quản trị viên Kho & Đơn hàng" }
+    ],
+    "externalSystems": [
+      { "id": "LLM", "label": "Google Gemini / OpenAI API" },
+      { "id": "SePay", "label": "SePay VietQR API & Webhook (Ngân hàng)" }
+    ],
+    "interactions": [
+      { "from": "User", "to": "App", "label": "Duyệt linh kiện, build & so sánh PC, chat AI, xuất giỏ & đặt đơn" },
+      { "from": "Admin", "to": "App", "label": "Quản trị 42+ linh kiện, import spec, tồn kho, benchmark & duyệt đơn" },
+      { "from": "App", "to": "LLM", "label": "Phân tích câu hỏi tự do & bóc tách spec lúc Admin nhập" },
+      { "from": "App", "to": "SePay", "label": "Đối soát chuyển khoản VietQR (Polling / Webhook)" }
+    ]
+  },
+  "modules": [
+    {
+      "name": "auth_requirement",
+      "title": "Tài Khoản & Tiếp Nhận Yêu Cầu",
+      "role": "[Member 1] Xác thực JWT, phân quyền User/Admin, xử lý Wizard Form & NLP input",
+      "storageLabel": "DB Người Dùng",
+      "ownerDb": "postgresql (users, conversation_contexts)",
+      "publicContract": "modules/auth/ & modules/requirement/",
+      "dependsOn": []
+    },
+    {
+      "name": "ai_assistant",
+      "title": "Intent Router & AI Agent (Lớp 2)",
+      "role": "[Member 1] Intent Router (0 Gemini cho nút nhanh/fast-path) + Planning Loop <= 4 bước, 7 Tools Allowlist",
+      "storageLabel": "Bộ Nhớ Hội Thoại",
+      "ownerDb": "conversation.service (activeBuildId, context)",
+      "publicContract": "modules/aiAssistant/intentRouter.service.ts & toolRegistry.ts",
+      "dependsOn": ["auth_requirement", "catalog_compatibility", "optimization_scoring", "build_history"]
+    },
+    {
+      "name": "commerce",
+      "title": "Giỏ Hàng & Đặt Hàng (COD / SePay VietQR)",
+      "role": "[Member 1] Giỏ hàng (xuất 8 món & mua lẻ), Revalidate trước chốt giỏ, Tạo đơn ACID, SePay Polling/Webhook & Idempotency",
+      "storageLabel": "DB Giỏ, Đơn & Thanh Toán",
+      "ownerDb": "postgresql (carts, cart_items, orders, order_items, idempotency_keys, payment_transactions)",
+      "publicContract": "modules/commerce/commerce.service.ts & sepay.adapter.ts",
+      "dependsOn": ["auth_requirement", "catalog_compatibility", "build_history"]
+    },
+    {
+      "name": "catalog_compatibility",
+      "title": "Gian Hàng, Tồn Kho & Tương Thích",
+      "role": "[Member 2] Storefront 42+ linh kiện (Seed Cách A + Import JSON/CSV + AI Spec Extractor), Atomic Stock, 7 luật R1–R7",
+      "storageLabel": "DB Linh Kiện & Kho",
+      "ownerDb": "postgresql (components, workloads, benchmarks, stock_reservations)",
+      "publicContract": "modules/compatibility/compatibilityEngine.ts & modules/catalog/inventoryPort.ts",
+      "dependsOn": []
+    },
+    {
+      "name": "optimization_scoring",
+      "title": "Benchmark & Bộ Giải Cấu Hình",
+      "role": "[Member 3] Quy đổi Benchmark tác vụ (FPS 1080p/2K, Render 4K) + Ưu/Nhược, giải mới hoàn toàn cấu hình tối ưu nhất (#1, topK=1) & 3 mã lỗi chuẩn",
+      "publicContract": "modules/optimization/optimizationSolver.ts",
+      "dependsOn": ["catalog_compatibility"]
+    },
+    {
+      "name": "build_history",
+      "title": "Snapshot, Đã Lưu & So Sánh",
+      "role": "[Member 3] Snapshot bất biến (builds), 1 Bản tạm trước đó (session), Optimistic Lock (saved_builds), Revalidate & Compare 2–3 builds ở Đã lưu",
+      "storageLabel": "DB Cấu Hình",
+      "ownerDb": "postgresql (recommendation_sessions, builds, saved_builds)",
+      "publicContract": "modules/history/history.service.ts",
+      "dependsOn": ["catalog_compatibility", "optimization_scoring", "auth_requirement"]
+    }
+  ],
+  "workflows": [
+    {
+      "name": "ChatGPT Canvas: Giải Mới 1 Cấu Hình + Bản Tạm Trước Đó + So Sánh ở Đã Lưu",
+      "summary": "Khung chat bên trái nhận yêu cầu liên tục (bóc tách ràng buộc) -> Solver giải mới hoàn toàn 8 khe trả 1 cấu hình tối ưu kèm Benchmark & Ưu/Nhược bên phải -> Đẩy bộ ngay trước đó vào 1 Bản tạm.",
+      "inlineReq": false,
+      "actors": [
+        { "id": "WebUI", "label": "ChatGPT Canvas (Chat Trái + Canvas Phải)" },
+        { "id": "API", "label": "Express API & Zod" },
+        { "id": "Compat", "label": "CompatibilityEngine (R1-R7)" },
+        { "id": "Solver", "label": "Benchmark & Solver (#1 Fresh Solve)" },
+        { "id": "HistoryDB", "label": "Snapshot & Đã Lưu (Compare 2–3)" }
+      ],
+      "steps": [
+        { "from": "WebUI", "to": "API", "label": "Gửi câu chat / tham số (ngân sách, workload, ưu tiên)", "req": "REQ-VAL-01" },
+        { "from": "API", "to": "Compat", "label": "Lọc linh kiện còn hàng & kiểm tra 7 luật R1–R7", "req": "REQ-DOM-01" },
+        { "from": "Compat", "to": "Solver", "label": "Giải mới hoàn toàn 8 khe đạt verificationStatus = VERIFIED", "req": "REQ-MOD-01" },
+        {
+          "block": "alt",
+          "branches": [
+            {
+              "condition": "Tìm thấy cấu hình tối ưu trong ngân sách",
+              "steps": [
+                { "from": "Solver", "to": "HistoryDB", "label": "Lưu snapshot bất biến activeBuild vào builds", "req": "REQ-DB-01" },
+                { "from": "API", "to": "WebUI", "arrow": "-->>", "label": "Trả 1 bộ mới (Benchmark + Ưu/Nhược) & đẩy bộ cũ vào 1 Bản tạm trước đó", "req": "REQ-API-01" },
+                { "from": "WebUI", "to": "HistoryDB", "label": "Lưu vào Đã lưu để dùng compareBuilds đối chiếu 2–3 bộ", "req": "REQ-MOD-02" }
+              ]
+            },
+            {
+              "condition": "Lỗi dữ liệu / Không có tổ hợp / Vượt ngân sách",
+              "steps": [
+                { "from": "Solver", "to": "API", "arrow": "-->>", "label": "Phân loại lỗi 3 bước (DATA_INCOMPLETE / NO_CATALOG / BUDGET_EXCEEDED)", "req": "REQ-ERR-01" },
+                { "from": "API", "to": "WebUI", "arrow": "-->>", "label": "Báo lỗi chuẩn hóa kèm số tiền thiếu cần bổ sung", "req": "REQ-ERR-01" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Hỏi đáp & Điều chỉnh qua Intent Router + Agent Orchestrator",
+      "summary": "Intent Router định tuyến nút nhanh/mẫu đơn giản thẳng vào Layer 3 (0 gọi Gemini); chỉ câu hỏi tự do phức tạp mới chạy Agent Planning Loop <= 4 bước, 10s, chống lặp.",
+      "inlineReq": false,
+      "actors": [
+        { "id": "ChatUI", "label": "Chat Widget (React)" },
+        { "id": "Router", "label": "Intent Router (Fast-Path)" },
+        { "id": "Agent", "label": "Agent Orchestrator (Lớp 2)" },
+        { "id": "LLM", "label": "Gemini SDK" },
+        { "id": "Core", "label": "Tool Executor & Lớp 3" }
+      ],
+      "steps": [
+        { "from": "ChatUI", "to": "Router", "label": "Gửi câu hỏi / actionType + activeBuildId", "req": "REQ-AI-01" },
+        {
+          "block": "alt",
+          "branches": [
+            {
+              "condition": "Action nhanh từ UI hoặc mẫu câu đơn giản (0 gọi Gemini)",
+              "steps": [
+                { "from": "Router", "to": "Core", "label": "Gọi thẳng tool READ/PROPOSE tương ứng (< 20ms)", "req": "REQ-MOD-02" },
+                { "from": "Core", "to": "ChatUI", "arrow": "-->>", "label": "Trả Actionable JSON dựng từ số liệu thật", "req": "REQ-API-01" }
+              ]
+            },
+            {
+              "condition": "Câu hỏi ngôn ngữ tự nhiên phức tạp / đa ràng buộc",
+              "steps": [
+                { "from": "Router", "to": "Agent", "label": "Chuyển ngữ cảnh sang Agent Orchestrator", "req": "REQ-AI-01" },
+                {
+                  "block": "loop",
+                  "condition": "Tối đa 4 bước / Timeout 10s / Chống lặp tool",
+                  "steps": [
+                    { "from": "Agent", "to": "LLM", "label": "Lập kế hoạch chọn tool từ 7-tool allowlist", "req": "REQ-AI-01" },
+                    { "from": "Agent", "to": "Core", "label": "Validate Zod, kiểm tra READ/PROPOSE & chạy Lớp 3", "req": "REQ-AI-02" },
+                    { "from": "Core", "to": "Agent", "arrow": "-->>", "label": "Trả dữ liệu thật (snapshot, R1-R7, draft)", "req": "REQ-AI-02" }
+                  ]
+                },
+                { "from": "Agent", "to": "LLM", "label": "Tổng hợp câu trả lời bám sát dữ liệu thật", "req": "REQ-AI-01" },
+                { "from": "Agent", "to": "ChatUI", "arrow": "-->>", "label": "Trả Actionable JSON (kèm confirmationToken nếu PROPOSE)", "req": "REQ-AI-02" }
+              ]
+            }
+          ]
+        },
+        {
+          "block": "alt",
+          "branches": [
+            {
+              "condition": "Người dùng bấm Xác nhận áp dụng/lưu (WRITE)",
+              "steps": [
+                { "from": "ChatUI", "to": "Core", "label": "Gọi POST /builds/:id/save kèm JWT + confirmationToken", "req": "REQ-SEC-03" },
+                { "from": "Core", "to": "ChatUI", "arrow": "-->>", "label": "Tạo bản builds con (parent_build_id) hoặc SavedBuild (version++)", "req": "REQ-DB-02" }
+              ]
+            },
+            {
+              "condition": "Người dùng chỉ xem tư vấn / bỏ qua đề xuất",
+              "steps": [
+                { "from": "ChatUI", "to": "ChatUI", "arrow": "-->>", "label": "Giữ nguyên snapshot gốc trong DB, không ghi đè", "req": "REQ-AI-02" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Chốt cấu hình -> Giỏ hàng & Thanh toán (COD / SePay VietQR)",
+      "summary": "Xuất bộ 8 món hoặc mua lẻ -> Revalidate giá/tồn -> Tạo đơn ACID + Idempotency -> Đối soát chuyển khoản qua SePay (Polling / Webhook).",
+      "inlineReq": false,
+      "actors": [
+        { "id": "ShopUI", "label": "PC Grid / Gian Hàng / Giỏ" },
+        { "id": "Commerce", "label": "Commerce & SePay Adapter" },
+        { "id": "History", "label": "Build Revalidate (T3)" },
+        { "id": "Inventory", "label": "Catalog & Atomic Stock" },
+        { "id": "SePay", "label": "SePay VietQR API" }
+      ],
+      "steps": [
+        {
+          "block": "alt",
+          "branches": [
+            {
+              "condition": "Khách chốt cấu hình xuất 8 món vào giỏ",
+              "steps": [
+                { "from": "ShopUI", "to": "Commerce", "label": "Gửi yêu cầu export buildId sang giỏ hàng", "req": "REQ-API-01" },
+                { "from": "Commerce", "to": "History", "label": "Revalidate giá hiện tại & tồn kho cả 8 linh kiện", "req": "REQ-MOD-02" },
+                { "from": "History", "to": "Commerce", "arrow": "-->>", "label": "Trả trạng thái khớp giá hoặc cảnh báo đổi giá/hết hàng", "req": "REQ-DOM-02" }
+              ]
+            },
+            {
+              "condition": "Khách mua lẻ từ Gian hàng 42+ linh kiện",
+              "steps": [
+                { "from": "ShopUI", "to": "Commerce", "label": "Thêm componentId + quantity vào giỏ", "req": "REQ-VAL-01" }
+              ]
+            }
+          ]
+        },
+        { "from": "ShopUI", "to": "Commerce", "label": "Chọn thanh toán COD hoặc VietQR (tạo phiên giữ chỗ 10:00 trước khi xóa giỏ) + JWT", "req": "REQ-SEC-02" },
+        { "from": "Commerce", "to": "Inventory", "label": "Giữ / trừ tồn kho Atomic (WHERE stock >= qty) trong Transaction", "req": "REQ-DB-02" },
+        {
+          "block": "alt",
+          "branches": [
+            {
+              "condition": "COD hoặc SePay đã xác nhận PAID (hoàn tất đơn)",
+              "steps": [
+                { "from": "SePay", "to": "Commerce", "label": "Webhook / Polling báo tiền vào khớp phiên VietQR 10:00 (Idempotent)", "req": "REQ-EXT-02" },
+                { "from": "Commerce", "to": "ShopUI", "arrow": "-->>", "label": "Xóa giỏ đã chọn, ghi Đơn hàng của tôi (CONFIRMED/PENDING_CONFIRMATION)", "req": "REQ-DB-01" }
+              ]
+            },
+            {
+              "condition": "User quay lại giỏ khi đang chờ VietQR hoặc hết 10:00 / Hết hàng",
+              "steps": [
+                { "from": "Inventory", "to": "Commerce", "arrow": "-->>", "label": "Giải phóng giữ chỗ & giữ nguyên Giỏ hàng (hoặc báo OUT_OF_STOCK)", "req": "REQ-ERR-01" },
+                { "from": "Commerce", "to": "ShopUI", "arrow": "-->>", "label": "Trả về màn Giỏ hàng nguyên vẹn, không tạo đơn rác", "req": "REQ-ERR-01" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "stateMachine": {
+    "entity": "PCBuild, Order & AgentOrchestrator (Vòng Đời Kết Hợp)",
+    "initial": "Build_Draft",
+    "stateLabels": {
+      "Build_Draft": "[Build] Đề xuất tạm (Draft)",
+      "Build_Verified": "[Build] Đạt chuẩn R1–R7 (VERIFIED)",
+      "Build_Partial": "[Build] Thiếu dữ liệu (PARTIAL)",
+      "Build_Incompatible": "[Build] Xung đột cứng (Loại)",
+      "Build_Snapshot": "[Build] Snapshot bất biến (builds)",
+      "Build_Saved": "[Build] Đã lưu (saved_builds)",
+      "Build_Reoptimized": "[Build] Bản tối ưu con (Child)",
+      "Order_CartExported": "[Order] Đã xuất vào Giỏ hàng",
+      "Order_Pending": "[Order] Chờ thanh toán / xác nhận",
+      "Order_Paid": "[Order] Đã thanh toán (SePay VietQR)",
+      "Order_Confirmed": "[Order] Đã xác nhận & Đóng gói",
+      "Order_Cancelled": "[Order] Đã hủy (Hoàn tồn kho)",
+      "Agent_Idle": "[Agent] Sẵn sàng (Idle)",
+      "Agent_Planning": "[Agent] Lập kế hoạch (Planning)",
+      "Agent_ExecutingTool": "[Agent] Chạy Tool (READ/PROPOSE)",
+      "Agent_Synthesizing": "[Agent] Tổng hợp JSON (Synthesizing)",
+      "Agent_Completed": "[Agent] Hoàn tất trả UI",
+      "Agent_LoopAborted": "[Agent] Ngắt vòng lặp (Guardrail)",
+      "Agent_TimedOut": "[Agent] Quá hạn 10s (Timeout)"
+    },
+    "transitions": [
+      { "from": "Build_Draft", "to": "Build_Verified", "guard": "Đủ dữ liệu & đạt R1–R7", "detail": "isCompatible == true && verificationStatus == VERIFIED" },
+      { "from": "Build_Draft", "to": "Build_Partial", "guard": "Thiếu dữ liệu một số luật", "detail": "isCompatible == true && verificationStatus == PARTIAL (Không vào Top 3)" },
+      { "from": "Build_Draft", "to": "Build_Incompatible", "guard": "Vi phạm ít nhất 1 luật R1–R7", "detail": "isCompatible == false (Chắc chắn bị loại)" },
+      { "from": "Build_Verified", "to": "Build_Snapshot", "guard": "Lưu cấu hình bất biến", "detail": "Append-only vào bảng builds kèm ruleVersion" },
+      { "from": "Build_Snapshot", "to": "Build_Saved", "guard": "User xác nhận lưu (WRITE)", "detail": "JWT Auth + confirmationToken -> saved_builds (version = 1)" },
+      { "from": "Build_Saved", "to": "Build_Saved", "guard": "Sửa ghi chú/tên cấu hình", "detail": "Optimistic Locking: WHERE version = currentVersion (version++)" },
+      { "from": "Build_Snapshot", "to": "Build_Reoptimized", "guard": "Re-optimize / thay linh kiện", "detail": "Sinh bản ghi builds mới liên kết parent_build_id" },
+      { "from": "Build_Snapshot", "to": "Order_CartExported", "guard": "Chốt cấu hình xuất ra giỏ", "detail": "Revalidate giá & tồn kho hiện tại -> tạo cart_items theo bundle" },
+      { "from": "Order_CartExported", "to": "Order_Pending", "guard": "Khách đặt đơn (COD / SePay QR)", "detail": "ACID Transaction: Atomic stock update + Idempotency-Key" },
+      { "from": "Order_Pending", "to": "Order_Paid", "guard": "SePay báo tiền vào khớp mã đơn", "detail": "Webhook/Polling Idempotent qua sepayTransactionId" },
+      { "from": "Order_Paid", "to": "Order_Confirmed", "guard": "Admin xác nhận đóng gói", "detail": "Chuyển xử lý giao hàng" },
+      { "from": "Order_Pending", "to": "Order_Confirmed", "guard": "Admin duyệt đơn COD", "detail": "Đơn COD được xác nhận đi giao" },
+      { "from": "Order_Pending", "to": "Order_Cancelled", "guard": "Khách hủy hoặc Admin hủy", "detail": "Compensating Action: hoàn trả stock_quantity trong Transaction" },
+      { "from": "Build_Snapshot", "to": "Agent_Idle", "guard": "Mở Chat trên build đang xem", "detail": "Gắn activeBuildId vào conversation.service" },
+      { "from": "Agent_Idle", "to": "Agent_Planning", "guard": "Nhận yêu cầu chat từ User", "detail": "Khởi tạo stepCount = 0, timer <= 10000ms" },
+      { "from": "Agent_Planning", "to": "Agent_ExecutingTool", "guard": "Chọn tool trong 7-tool allowlist", "detail": "Validate Zod + kiểm tra quyền READ/PROPOSE" },
+      { "from": "Agent_ExecutingTool", "to": "Agent_Planning", "guard": "Cần thêm bước thu thập dữ liệu", "detail": "stepCount < 4 && không trùng tham số lần trước" },
+      { "from": "Agent_ExecutingTool", "to": "Build_Draft", "guard": "Tool PROPOSE sinh bản nháp", "detail": "findCompatibleReplacements / reoptimizeBuild (chưa ghi DB)" },
+      { "from": "Agent_ExecutingTool", "to": "Agent_Synthesizing", "guard": "Đã đủ dữ liệu trả lời", "detail": "Dừng vòng lặp, chuyển sang Response Builder" },
+      { "from": "Agent_Planning", "to": "Agent_LoopAborted", "guard": "Vượt 4 bước hoặc lặp tool y hệt", "detail": "stepCount >= 4 || duplicateCall(2) -> ép tổng hợp" },
+      { "from": "Agent_ExecutingTool", "to": "Agent_TimedOut", "guard": "Tổng thời gian > 10 giây", "detail": "elapsedMs > 10000 -> trả ASSISTANT_TIMEOUT (504)" },
+      { "from": "Agent_LoopAborted", "to": "Agent_Synthesizing", "guard": "Tổng hợp từ dữ liệu đã có", "detail": "Safe fallback từ các tool results sẵn có" },
+      { "from": "Agent_Synthesizing", "to": "Agent_Completed", "guard": "Đóng gói xong Actionable JSON", "detail": "Kèm confirmationToken nếu có đề xuất cần WRITE" }
+    ]
+  },
+  "ciGates": [
+    "Suite 1: Compatibility R1–R7 Unit & VerificationStatus (Coverage >= 90%)",
+    "Suite 2: Scoring Engine, Top-3 Solver & 3-Step Error Codes",
+    "Suite 3: Intent Router (0 LLM Fast-Path) & Agent Loop (4-Step / 10s)",
+    "Suite 4: Auth RBAC, READ/PROPOSE/WRITE & confirmationToken Guard",
+    "Suite 5: Commerce ACID Stock, SePay Idempotency & Revalidate-on-Export",
+    "Frontend Lint, A11y & Type-Check (tsc --noEmit)",
+    "Docker Multi-Stage Non-Root Build, docker compose config & Trivy Image Scan"
+  ],
+  "evolutionTriggers": [
+    "Mở rộng thêm cổng thẻ quốc tế / ví điện tử ngoài SePay -> Gắn Adapter qua PaymentGatewayPort + HMAC Webhook",
+    "Catalog mở rộng lên nhiều quy tắc động do Admin tự cấu hình không cần deploy -> Kích hoạt rule-engine.md",
+    "CCU > 500 hoặc team mở rộng > 10 người -> Nâng lên Level 3 (Advanced Modular Monolith)",
+    "Cần chạy đa máy chủ (multi-node), auto-scaling hoặc SLA 99.99% -> Mở rộng từ Docker Compose lên cụm Kubernetes (theo devops-docker-k8s.md)"
+  ]
+}

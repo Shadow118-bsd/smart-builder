@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Architecture Blueprint — Smart PC Builder</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; }
+  * { box-sizing:border-box; font-family:system-ui,-apple-system,sans-serif; }
+  body { margin:0; background:var(--bg); color:var(--text); padding:24px; }
+  .wrap { max-width:1280px; margin:0 auto; }
+  header { display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px; border-bottom:1px solid var(--border); padding-bottom:16px; margin-bottom:20px; }
+  h1 { margin:0; font-size:22px; }
+  .sub { font-size:13px; color:var(--muted); margin-top:6px; max-width:780px; line-height:1.5; }
+  .badges { display:flex; gap:8px; flex-wrap:wrap; }
+  .badge { font-size:12px; padding:4px 10px; border-radius:999px; background:#0ea5e922; border:1px solid var(--accent); color:var(--accent); }
+  .badge.warn { background:#f59e0b22; border-color:var(--warn); color:var(--warn); }
+  .tabs { display:flex; gap:8px; margin-bottom:18px; flex-wrap:wrap; }
+  .tab { background:var(--card); border:1px solid var(--border); color:var(--muted); padding:9px 14px; border-radius:8px; cursor:pointer; font-weight:600; font-size:13px; }
+  .tab.active { background:var(--accent); color:#0f172a; border-color:var(--accent); }
+  .panel { display:none; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:22px; }
+  .panel.active { display:block; }
+  .guide { background:#0ea5e914; border:1px solid #38bdf844; border-radius:8px; padding:10px 14px; font-size:13px; color:#bae6fd; margin-bottom:16px; line-height:1.5; }
+  .subhead { font-size:14px; color:var(--accent); margin:16px 0 10px; }
+  .diagram-box { background:#0b1220; border:1px solid var(--border); border-radius:10px; padding:18px; overflow-x:auto; text-align:center; }
+  .diagram-box svg { max-width:100%; height:auto; }
+  .wf-card { border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:18px; background:#162032; }
+  .wf-title { margin:0 0 6px; font-size:15px; color:var(--accent); }
+  .wf-desc { margin:0 0 12px; font-size:13px; color:var(--muted); line-height:1.5; }
+  .ref-details { margin-top:12px; }
+  .ref-details summary { cursor:pointer; font-size:13px; color:var(--accent); font-weight:600; }
+  .ref-table { width:100%; border-collapse:collapse; margin-top:10px; font-size:12.5px; text-align:left; }
+  .ref-table th, .ref-table td { border:1px solid var(--border); padding:8px 10px; vertical-align:top; line-height:1.45; }
+  .ref-table th { background:#0f172a; color:var(--accent); }
+  .ref-table td { color:#cbd5e1; }
+  .ref-table code { background:#0f172a; padding:2px 5px; border-radius:4px; color:#7dd3fc; font-size:11.5px; word-break:break-word; }
+  .branch-tag { display:inline-block; font-size:11px; padding:1px 6px; border-radius:4px; background:#f59e0b22; color:var(--warn); border:1px solid #f59e0b55; margin-right:4px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }
+  .box { background:#0f172a; border:1px solid var(--border); border-radius:10px; padding:14px; }
+  .box h3 { margin:0 0 6px; font-size:14px; color:var(--accent); }
+  .box p { margin:0; font-size:13px; color:var(--muted); line-height:1.5; }
+  .pill { display:inline-block; font-size:11px; padding:2px 8px; border-radius:6px; margin-top:8px; font-weight:600; }
+  .on { background:#22c55e22; color:var(--ok); border:1px solid #22c55e55; }
+  .off { background:#47556933; color:#94a3b8; border:1px solid #475569; }
+  .hint { margin-top:14px; font-size:12px; color:var(--muted); border-left:3px solid var(--warn); padding-left:10px; }
+  ul { color:var(--muted); line-height:1.7; font-size:14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>🗺️ Visual Architecture Blueprint — Smart PC Builder</h1>
+      <div class="sub">Hệ thống Web bán hàng &amp; tư vấn cấu hình PC: kết hợp Gian hàng linh kiện, Tự lắp thủ công R1–R7, Trợ lý ChatGPT Canvas (1 cấu hình tối ưu + 1 bản tạm trước đó + Benchmark tác vụ), Đã lưu (so sánh 2–3 bộ) và Giỏ hàng / Thanh toán (COD &amp; VietQR giữ chỗ 10 phút).</div>
+    </div>
+    <div class="badges">
+      <span class="badge">Level 2</span>
+      <span class="badge">backend-node-ts</span><span class="badge">frontend-react-ts</span><span class="badge">devops-docker-k8s</span>
+      <span class="badge warn">⚠️ AI / LLM Capability (Intent Router + Agent Orchestrator 4 bước, 7 Tools Allowlist, Output Rails &amp; confirmationToken WRITE Gate)</span><span class="badge warn">⚠️ Financial &amp; PII (Giỏ hàng, Giữ tồn kho ACID Atomic Update, Tạo đơn COD &amp; SePay VietQR Idempotency, ABAC Ownership)</span><span class="badge warn">⚠️ Auth &amp; Data Integrity (JWT RBAC, READ/PROPOSE/WRITE Permission Tier, Optimistic Locking)</span>
+    </div>
+  </header>
+
+  <div class="tabs">
+    <button class="tab active" onclick="show('arch',this)">1. Tổng Quan & Modules</button>
+    <button class="tab" onclick="show('wf',this)">2. Luồng Hoạt Động (3)</button>
+    <button class="tab" onclick="show('sm',this)">3. Vòng Đời Trạng Thái</button>
+    <button class="tab" onclick="show('rules',this)">4. Bản Đồ Rule (Bật/Tắt)</button>
+    <button class="tab" onclick="show('ci',this)">5. CI Gates & Nâng Cấp</button>
+  </div>
+
+  <div id="arch" class="panel active">
+    <h2 style="margin-top:0;font-size:16px;">1. Tổng Quan Hệ Thống & Các Khối Chức Năng</h2>
+    <div class="guide"><strong>Cách đọc nhanh:</strong> Xem sơ đồ <em>Bức tranh tổng quan</em> bên dưới trước để biết ai dùng app và app kết nối với hệ thống nào, sau đó xem sơ đồ <em>Các khối chức năng</em> từ trên xuống dưới.</div><h3 class="subhead">0. Bức tranh tổng quan (Ai dùng & Kết nối đi đâu?)</h3><div class="diagram-box" style="margin-bottom:18px;"><pre class="mermaid">flowchart LR
+  subgraph Users[&quot;👥 Người Dùng&quot;]
+    User[&quot;Khách hàng / Người Build PC&quot;]
+    Admin[&quot;Quản trị viên Kho &amp; Đơn hàng&quot;]
+  end
+  App([&quot;📱 Smart PC Builder (Storefront + Configurator + Agent)&quot;])
+  subgraph Ext[&quot;🌐 Hệ Thống &amp; Thiết Bị Kết Nối&quot;]
+    LLM[&quot;Google Gemini / OpenAI API&quot;]
+    SePay[&quot;SePay VietQR API &amp; Webhook (Ngân hàng)&quot;]
+  end
+  User -- &quot;Duyệt linh kiện, build &amp; so sánh PC, chat AI, xuất giỏ &amp; đặt đơn&quot; --&gt; App
+  Admin -- &quot;Quản trị 42+ linh kiện, import spec, tồn kho, benchmark &amp; duyệt đơn&quot; --&gt; App
+  App -- &quot;Phân tích câu hỏi tự do &amp; bóc tách spec lúc Admin nhập&quot; --&gt; LLM
+  App -- &quot;Đối soát chuyển khoản VietQR (Polling / Webhook)&quot; --&gt; SePay</pre></div>
+    <h3 class="subhead">1. Cấu Trúc Các Khối Chức Năng Bên Trong</h3>
+    <div class="diagram-box"><pre class="mermaid">flowchart LR
+  Client[&quot;Client / Entrypoints&quot;] --&gt; Gateway[&quot;API / Auth &amp; Validation Boundary&quot;]
+  Gateway --&gt; auth_requirement[&quot;Tài Khoản &amp; Tiếp Nhận Yêu Cầu&lt;br/&gt;[Member 1] Xác thực JWT, phân quyền User/Admin, xử lý Wizard Form &amp; NLP input&quot;]
+  auth_requirement --&gt; auth_requirement_db[(&quot;DB Người Dùng&quot;)]
+  Gateway --&gt; ai_assistant[&quot;Intent Router &amp; AI Agent (Lớp 2)&lt;br/&gt;[Member 1] Intent Router (0 Gemini cho nút nhanh/fast-path) + Planning Loop &lt;= 4 bước, 7 Tools Allowlist&quot;]
+  ai_assistant --&gt; ai_assistant_db[(&quot;Bộ Nhớ Hội Thoại&quot;)]
+  Gateway --&gt; commerce[&quot;Giỏ Hàng &amp; Đặt Hàng (COD / SePay VietQR)&lt;br/&gt;[Member 1] Giỏ hàng (xuất 8 món &amp; mua lẻ), Revalidate trước chốt giỏ, Tạo đơn ACID, SePay Polling/Webhook &amp; Idempotency&quot;]
+  commerce --&gt; commerce_db[(&quot;DB Giỏ, Đơn &amp; Thanh Toán&quot;)]
+  Gateway --&gt; catalog_compatibility[&quot;Gian Hàng, Tồn Kho &amp; Tương Thích&lt;br/&gt;[Member 2] Storefront 42+ linh kiện (Seed Cách A + Import JSON/CSV + AI Spec Extractor), Atomic Stock, 7 luật R1–R7&quot;]
+  catalog_compatibility --&gt; catalog_compatibility_db[(&quot;DB Linh Kiện &amp; Kho&quot;)]
+  Gateway --&gt; optimization_scoring[&quot;Benchmark &amp; Bộ Giải Cấu Hình&lt;br/&gt;[Member 3] Quy đổi Benchmark tác vụ (FPS 1080p/2K, Render 4K) + Ưu/Nhược, giải mới hoàn toàn cấu hình tối ưu nhất (#1, topK=1) &amp; 3 mã lỗi chuẩn&quot;]
+  Gateway --&gt; build_history[&quot;Snapshot, Đã Lưu &amp; So Sánh&lt;br/&gt;[Member 3] Snapshot bất biến (builds), 1 Bản tạm trước đó (session), Optimistic Lock (saved_builds), Revalidate &amp; Compare 2–3 builds ở Đã lưu&quot;]
+  build_history --&gt; build_history_db[(&quot;DB Cấu Hình&quot;)]
+  ai_assistant -. &quot;via contracts/&quot; .-&gt; auth_requirement
+  ai_assistant -. &quot;via contracts/&quot; .-&gt; catalog_compatibility
+  ai_assistant -. &quot;via contracts/&quot; .-&gt; optimization_scoring
+  ai_assistant -. &quot;via contracts/&quot; .-&gt; build_history
+  commerce -. &quot;via contracts/&quot; .-&gt; auth_requirement
+  commerce -. &quot;via contracts/&quot; .-&gt; catalog_compatibility
+  commerce -. &quot;via contracts/&quot; .-&gt; build_history
+  optimization_scoring -. &quot;via contracts/&quot; .-&gt; catalog_compatibility
+  build_history -. &quot;via contracts/&quot; .-&gt; catalog_compatibility
+  build_history -. &quot;via contracts/&quot; .-&gt; optimization_scoring
+  build_history -. &quot;via contracts/&quot; .-&gt; auth_requirement</pre></div>
+    <div class="hint">💡 Đường nét đứt thể hiện giao tiếp hợp lệ qua <code>contracts/</code>. Cấm cross-module DB JOIN.</div>
+    <h3 class="subhead">📋 Giải thích chi tiết từng khối (cho coder & review)</h3><table class="ref-table"><thead><tr><th>Khối chức năng</th><th>Nhiệm vụ</th><th>File / Contract giao tiếp</th><th>Nơi lưu dữ liệu</th></tr></thead><tbody><tr><td><strong>Tài Khoản &amp; Tiếp Nhận Yêu Cầu</strong><br/><code>auth_requirement</code></td><td>[Member 1] Xác thực JWT, phân quyền User/Admin, xử lý Wizard Form &amp; NLP input</td><td><code>modules/auth/ &amp; modules/requirement/</code></td><td>postgresql (users, conversation_contexts)</td></tr><tr><td><strong>Intent Router &amp; AI Agent (Lớp 2)</strong><br/><code>ai_assistant</code></td><td>[Member 1] Intent Router (0 Gemini cho nút nhanh/fast-path) + Planning Loop &lt;= 4 bước, 7 Tools Allowlist</td><td><code>modules/aiAssistant/intentRouter.service.ts &amp; toolRegistry.ts</code></td><td>conversation.service (activeBuildId, context)</td></tr><tr><td><strong>Giỏ Hàng &amp; Đặt Hàng (COD / SePay VietQR)</strong><br/><code>commerce</code></td><td>[Member 1] Giỏ hàng (xuất 8 món &amp; mua lẻ), Revalidate trước chốt giỏ, Tạo đơn ACID, SePay Polling/Webhook &amp; Idempotency</td><td><code>modules/commerce/commerce.service.ts &amp; sepay.adapter.ts</code></td><td>postgresql (carts, cart_items, orders, order_items, idempotency_keys, payment_transactions)</td></tr><tr><td><strong>Gian Hàng, Tồn Kho &amp; Tương Thích</strong><br/><code>catalog_compatibility</code></td><td>[Member 2] Storefront 42+ linh kiện (Seed Cách A + Import JSON/CSV + AI Spec Extractor), Atomic Stock, 7 luật R1–R7</td><td><code>modules/compatibility/compatibilityEngine.ts &amp; modules/catalog/inventoryPort.ts</code></td><td>postgresql (components, workloads, benchmarks, stock_reservations)</td></tr><tr><td><strong>Benchmark &amp; Bộ Giải Cấu Hình</strong><br/><code>optimization_scoring</code></td><td>[Member 3] Quy đổi Benchmark tác vụ (FPS 1080p/2K, Render 4K) + Ưu/Nhược, giải mới hoàn toàn cấu hình tối ưu nhất (#1, topK=1) &amp; 3 mã lỗi chuẩn</td><td><code>modules/optimization/optimizationSolver.ts</code></td><td>—</td></tr><tr><td><strong>Snapshot, Đã Lưu &amp; So Sánh</strong><br/><code>build_history</code></td><td>[Member 3] Snapshot bất biến (builds), 1 Bản tạm trước đó (session), Optimistic Lock (saved_builds), Revalidate &amp; Compare 2–3 builds ở Đã lưu</td><td><code>modules/history/history.service.ts</code></td><td>postgresql (recommendation_sessions, builds, saved_builds)</td></tr></tbody></table>
+    <h3 class="subhead">🎨 Bề mặt giao diện tách biệt (UI Surfaces & Layout Shells)</h3><table class="ref-table"><thead><tr><th>Surface</th><th>Layout Shell</th><th>Các màn hình / Routes chính</th></tr></thead><tbody><tr><td><strong>storefront</strong></td><td><code>top-nav-commerce</code></td><td>Storefront, Workbench (2-Col Fixed Builder), Saved (+ Compare Sheet 2–3 Builds), Cart (+ 10m VietQR)</td></tr><tr><td><strong>assistant</strong></td><td><code>split-workspace-copilot</code></td><td>Configurator (ChatGPT Left + 1 Active/1 Previous Canvas Right)</td></tr><tr><td><strong>admin</strong></td><td><code>sidebar-dashboard</code></td><td>Admin</td></tr></tbody></table>
+  </div>
+
+  <div id="wf" class="panel">
+    <h2 style="margin-top:0;font-size:16px;">2. Các Luồng Nghiệp Vụ Chính (Đọc từ trên xuống dưới theo số 1, 2, 3...)</h2>
+    <div class="guide"><strong>Cách đọc nhanh:</strong> Mỗi cột dọc là một thành phần tham gia. Đọc mũi tên theo thứ tự đánh số; khung <strong>alt / else</strong> cho biết app rẽ nhánh thế nào khi thành công, thất bại hoặc mất mạng.</div>
+    <div class="wf-card"><h3 class="wf-title">Luồng 1: ChatGPT Canvas: Giải Mới 1 Cấu Hình + Bản Tạm Trước Đó + So Sánh ở Đã Lưu</h3><p class="wf-desc">Khung chat bên trái nhận yêu cầu liên tục (bóc tách ràng buộc) -&gt; Solver giải mới hoàn toàn 8 khe trả 1 cấu hình tối ưu kèm Benchmark &amp; Ưu/Nhược bên phải -&gt; Đẩy bộ ngay trước đó vào 1 Bản tạm.</p><div class="diagram-box"><pre class="mermaid">sequenceDiagram
+  autonumber
+  participant WebUI as ChatGPT Canvas (Chat Trái + Canvas Phải)
+  participant API as Express API &amp; Zod
+  participant Compat as CompatibilityEngine (R1-R7)
+  participant Solver as Benchmark &amp; Solver (#1 Fresh Solve)
+  participant HistoryDB as Snapshot &amp; Đã Lưu (Compare 2–3)
+  WebUI-&gt;&gt;API: Gửi câu chat / tham số (ngân sách, workload, ưu tiên)
+  API-&gt;&gt;Compat: Lọc linh kiện còn hàng &amp; kiểm tra 7 luật R1–R7
+  Compat-&gt;&gt;Solver: Giải mới hoàn toàn 8 khe đạt verificationStatus = VERIFIED
+  alt Tìm thấy cấu hình tối ưu trong ngân sách
+    Solver-&gt;&gt;HistoryDB: Lưu snapshot bất biến activeBuild vào builds
+    API--&gt;&gt;WebUI: Trả 1 bộ mới (Benchmark + Ưu/Nhược) &amp; đẩy bộ cũ vào 1 Bản tạm trước đó
+    WebUI-&gt;&gt;HistoryDB: Lưu vào Đã lưu để dùng compareBuilds đối chiếu 2–3 bộ
+  else Lỗi dữ liệu / Không có tổ hợp / Vượt ngân sách
+    Solver--&gt;&gt;API: Phân loại lỗi 3 bước (DATA_INCOMPLETE / NO_CATALOG / BUDGET_EXCEEDED)
+    API--&gt;&gt;WebUI: Báo lỗi chuẩn hóa kèm số tiền thiếu cần bổ sung
+  end</pre></div><details class="ref-details"><summary>Xem bảng chi tiết từng bước & mã ràng buộc (REQ-*)</summary><table class="ref-table"><thead><tr><th>#</th><th>Luồng</th><th>Chi tiết xử lý</th><th>Ràng buộc</th></tr></thead><tbody><tr><td>1</td><td>ChatGPT Canvas (Chat Trái + Canvas Phải) → Express API &amp; Zod</td><td>Gửi câu chat / tham số (ngân sách, workload, ưu tiên)</td><td><code>REQ-VAL-01</code></td></tr><tr><td>2</td><td>Express API &amp; Zod → CompatibilityEngine (R1-R7)</td><td>Lọc linh kiện còn hàng &amp; kiểm tra 7 luật R1–R7</td><td><code>REQ-DOM-01</code></td></tr><tr><td>3</td><td>CompatibilityEngine (R1-R7) → Benchmark &amp; Solver (#1 Fresh Solve)</td><td>Giải mới hoàn toàn 8 khe đạt verificationStatus = VERIFIED</td><td><code>REQ-MOD-01</code></td></tr><tr><td>4</td><td><span class="branch-tag">Tìm thấy cấu hình tối ưu trong ngân sách</span> Benchmark &amp; Solver (#1 Fresh Solve) → Snapshot &amp; Đã Lưu (Compare 2–3)</td><td>Lưu snapshot bất biến activeBuild vào builds</td><td><code>REQ-DB-01</code></td></tr><tr><td>5</td><td><span class="branch-tag">Tìm thấy cấu hình tối ưu trong ngân sách</span> Express API &amp; Zod → ChatGPT Canvas (Chat Trái + Canvas Phải)</td><td>Trả 1 bộ mới (Benchmark + Ưu/Nhược) &amp; đẩy bộ cũ vào 1 Bản tạm trước đó</td><td><code>REQ-API-01</code></td></tr><tr><td>6</td><td><span class="branch-tag">Tìm thấy cấu hình tối ưu trong ngân sách</span> ChatGPT Canvas (Chat Trái + Canvas Phải) → Snapshot &amp; Đã Lưu (Compare 2–3)</td><td>Lưu vào Đã lưu để dùng compareBuilds đối chiếu 2–3 bộ</td><td><code>REQ-MOD-02</code></td></tr><tr><td>7</td><td><span class="branch-tag">Lỗi dữ liệu / Không có tổ hợp / Vượt ngân sách</span> Benchmark &amp; Solver (#1 Fresh Solve) → Express API &amp; Zod</td><td>Phân loại lỗi 3 bước (DATA_INCOMPLETE / NO_CATALOG / BUDGET_EXCEEDED)</td><td><code>REQ-ERR-01</code></td></tr><tr><td>8</td><td><span class="branch-tag">Lỗi dữ liệu / Không có tổ hợp / Vượt ngân sách</span> Express API &amp; Zod → ChatGPT Canvas (Chat Trái + Canvas Phải)</td><td>Báo lỗi chuẩn hóa kèm số tiền thiếu cần bổ sung</td><td><code>REQ-ERR-01</code></td></tr></tbody></table></details></div><div class="wf-card"><h3 class="wf-title">Luồng 2: Hỏi đáp &amp; Điều chỉnh qua Intent Router + Agent Orchestrator</h3><p class="wf-desc">Intent Router định tuyến nút nhanh/mẫu đơn giản thẳng vào Layer 3 (0 gọi Gemini); chỉ câu hỏi tự do phức tạp mới chạy Agent Planning Loop &lt;= 4 bước, 10s, chống lặp.</p><div class="diagram-box"><pre class="mermaid">sequenceDiagram
+  autonumber
+  participant ChatUI as Chat Widget (React)
+  participant Router as Intent Router (Fast-Path)
+  participant Agent as Agent Orchestrator (Lớp 2)
+  participant LLM as Gemini SDK
+  participant Core as Tool Executor &amp; Lớp 3
+  ChatUI-&gt;&gt;Router: Gửi câu hỏi / actionType + activeBuildId
+  alt Action nhanh từ UI hoặc mẫu câu đơn giản (0 gọi Gemini)
+    Router-&gt;&gt;Core: Gọi thẳng tool READ/PROPOSE tương ứng (&lt; 20ms)
+    Core--&gt;&gt;ChatUI: Trả Actionable JSON dựng từ số liệu thật
+  else Câu hỏi ngôn ngữ tự nhiên phức tạp / đa ràng buộc
+    Router-&gt;&gt;Agent: Chuyển ngữ cảnh sang Agent Orchestrator
+    loop Tối đa 4 bước / Timeout 10s / Chống lặp tool
+      Agent-&gt;&gt;LLM: Lập kế hoạch chọn tool từ 7-tool allowlist
+      Agent-&gt;&gt;Core: Validate Zod, kiểm tra READ/PROPOSE &amp; chạy Lớp 3
+      Core--&gt;&gt;Agent: Trả dữ liệu thật (snapshot, R1-R7, draft)
+    end
+    Agent-&gt;&gt;LLM: Tổng hợp câu trả lời bám sát dữ liệu thật
+    Agent--&gt;&gt;ChatUI: Trả Actionable JSON (kèm confirmationToken nếu PROPOSE)
+  end
+  alt Người dùng bấm Xác nhận áp dụng/lưu (WRITE)
+    ChatUI-&gt;&gt;Core: Gọi POST /builds/:id/save kèm JWT + confirmationToken
+    Core--&gt;&gt;ChatUI: Tạo bản builds con (parent_build_id) hoặc SavedBuild (version++)
+  else Người dùng chỉ xem tư vấn / bỏ qua đề xuất
+    ChatUI--&gt;&gt;ChatUI: Giữ nguyên snapshot gốc trong DB, không ghi đè
+  end</pre></div><details class="ref-details"><summary>Xem bảng chi tiết từng bước & mã ràng buộc (REQ-*)</summary><table class="ref-table"><thead><tr><th>#</th><th>Luồng</th><th>Chi tiết xử lý</th><th>Ràng buộc</th></tr></thead><tbody><tr><td>1</td><td>Chat Widget (React) → Intent Router (Fast-Path)</td><td>Gửi câu hỏi / actionType + activeBuildId</td><td><code>REQ-AI-01</code></td></tr><tr><td>2</td><td><span class="branch-tag">Action nhanh từ UI hoặc mẫu câu đơn giản (0 gọi Gemini)</span> Intent Router (Fast-Path) → Tool Executor &amp; Lớp 3</td><td>Gọi thẳng tool READ/PROPOSE tương ứng (&lt; 20ms)</td><td><code>REQ-MOD-02</code></td></tr><tr><td>3</td><td><span class="branch-tag">Action nhanh từ UI hoặc mẫu câu đơn giản (0 gọi Gemini)</span> Tool Executor &amp; Lớp 3 → Chat Widget (React)</td><td>Trả Actionable JSON dựng từ số liệu thật</td><td><code>REQ-API-01</code></td></tr><tr><td>4</td><td><span class="branch-tag">Câu hỏi ngôn ngữ tự nhiên phức tạp / đa ràng buộc</span> Intent Router (Fast-Path) → Agent Orchestrator (Lớp 2)</td><td>Chuyển ngữ cảnh sang Agent Orchestrator</td><td><code>REQ-AI-01</code></td></tr><tr><td>5</td><td><span class="branch-tag">Tối đa 4 bước / Timeout 10s / Chống lặp tool</span> Agent Orchestrator (Lớp 2) → Gemini SDK</td><td>Lập kế hoạch chọn tool từ 7-tool allowlist</td><td><code>REQ-AI-01</code></td></tr><tr><td>6</td><td><span class="branch-tag">Tối đa 4 bước / Timeout 10s / Chống lặp tool</span> Agent Orchestrator (Lớp 2) → Tool Executor &amp; Lớp 3</td><td>Validate Zod, kiểm tra READ/PROPOSE &amp; chạy Lớp 3</td><td><code>REQ-AI-02</code></td></tr><tr><td>7</td><td><span class="branch-tag">Tối đa 4 bước / Timeout 10s / Chống lặp tool</span> Tool Executor &amp; Lớp 3 → Agent Orchestrator (Lớp 2)</td><td>Trả dữ liệu thật (snapshot, R1-R7, draft)</td><td><code>REQ-AI-02</code></td></tr><tr><td>8</td><td><span class="branch-tag">Câu hỏi ngôn ngữ tự nhiên phức tạp / đa ràng buộc</span> Agent Orchestrator (Lớp 2) → Gemini SDK</td><td>Tổng hợp câu trả lời bám sát dữ liệu thật</td><td><code>REQ-AI-01</code></td></tr><tr><td>9</td><td><span class="branch-tag">Câu hỏi ngôn ngữ tự nhiên phức tạp / đa ràng buộc</span> Agent Orchestrator (Lớp 2) → Chat Widget (React)</td><td>Trả Actionable JSON (kèm confirmationToken nếu PROPOSE)</td><td><code>REQ-AI-02</code></td></tr><tr><td>10</td><td><span class="branch-tag">Người dùng bấm Xác nhận áp dụng/lưu (WRITE)</span> Chat Widget (React) → Tool Executor &amp; Lớp 3</td><td>Gọi POST /builds/:id/save kèm JWT + confirmationToken</td><td><code>REQ-SEC-03</code></td></tr><tr><td>11</td><td><span class="branch-tag">Người dùng bấm Xác nhận áp dụng/lưu (WRITE)</span> Tool Executor &amp; Lớp 3 → Chat Widget (React)</td><td>Tạo bản builds con (parent_build_id) hoặc SavedBuild (version++)</td><td><code>REQ-DB-02</code></td></tr><tr><td>12</td><td><span class="branch-tag">Người dùng chỉ xem tư vấn / bỏ qua đề xuất</span> Chat Widget (React) → Chat Widget (React)</td><td>Giữ nguyên snapshot gốc trong DB, không ghi đè</td><td><code>REQ-AI-02</code></td></tr></tbody></table></details></div><div class="wf-card"><h3 class="wf-title">Luồng 3: Chốt cấu hình -&gt; Giỏ hàng &amp; Thanh toán (COD / SePay VietQR)</h3><p class="wf-desc">Xuất bộ 8 món hoặc mua lẻ -&gt; Revalidate giá/tồn -&gt; Tạo đơn ACID + Idempotency -&gt; Đối soát chuyển khoản qua SePay (Polling / Webhook).</p><div class="diagram-box"><pre class="mermaid">sequenceDiagram
+  autonumber
+  participant ShopUI as PC Grid / Gian Hàng / Giỏ
+  participant Commerce as Commerce &amp; SePay Adapter
+  participant History as Build Revalidate (T3)
+  participant Inventory as Catalog &amp; Atomic Stock
+  participant SePay as SePay VietQR API
+  alt Khách chốt cấu hình xuất 8 món vào giỏ
+    ShopUI-&gt;&gt;Commerce: Gửi yêu cầu export buildId sang giỏ hàng
+    Commerce-&gt;&gt;History: Revalidate giá hiện tại &amp; tồn kho cả 8 linh kiện
+    History--&gt;&gt;Commerce: Trả trạng thái khớp giá hoặc cảnh báo đổi giá/hết hàng
+  else Khách mua lẻ từ Gian hàng 42+ linh kiện
+    ShopUI-&gt;&gt;Commerce: Thêm componentId + quantity vào giỏ
+  end
+  ShopUI-&gt;&gt;Commerce: Chọn thanh toán COD hoặc VietQR (tạo phiên giữ chỗ 10:00 trước khi xóa giỏ) + JWT
+  Commerce-&gt;&gt;Inventory: Giữ / trừ tồn kho Atomic (WHERE stock &gt;= qty) trong Transaction
+  alt COD hoặc SePay đã xác nhận PAID (hoàn tất đơn)
+    SePay-&gt;&gt;Commerce: Webhook / Polling báo tiền vào khớp phiên VietQR 10:00 (Idempotent)
+    Commerce--&gt;&gt;ShopUI: Xóa giỏ đã chọn, ghi Đơn hàng của tôi (CONFIRMED/PENDING_CONFIRMATION)
+  else User quay lại giỏ khi đang chờ VietQR hoặc hết 10:00 / Hết hàng
+    Inventory--&gt;&gt;Commerce: Giải phóng giữ chỗ &amp; giữ nguyên Giỏ hàng (hoặc báo OUT_OF_STOCK)
+    Commerce--&gt;&gt;ShopUI: Trả về màn Giỏ hàng nguyên vẹn, không tạo đơn rác
+  end</pre></div><details class="ref-details"><summary>Xem bảng chi tiết từng bước & mã ràng buộc (REQ-*)</summary><table class="ref-table"><thead><tr><th>#</th><th>Luồng</th><th>Chi tiết xử lý</th><th>Ràng buộc</th></tr></thead><tbody><tr><td>1</td><td><span class="branch-tag">Khách chốt cấu hình xuất 8 món vào giỏ</span> PC Grid / Gian Hàng / Giỏ → Commerce &amp; SePay Adapter</td><td>Gửi yêu cầu export buildId sang giỏ hàng</td><td><code>REQ-API-01</code></td></tr><tr><td>2</td><td><span class="branch-tag">Khách chốt cấu hình xuất 8 món vào giỏ</span> Commerce &amp; SePay Adapter → Build Revalidate (T3)</td><td>Revalidate giá hiện tại &amp; tồn kho cả 8 linh kiện</td><td><code>REQ-MOD-02</code></td></tr><tr><td>3</td><td><span class="branch-tag">Khách chốt cấu hình xuất 8 món vào giỏ</span> Build Revalidate (T3) → Commerce &amp; SePay Adapter</td><td>Trả trạng thái khớp giá hoặc cảnh báo đổi giá/hết hàng</td><td><code>REQ-DOM-02</code></td></tr><tr><td>4</td><td><span class="branch-tag">Khách mua lẻ từ Gian hàng 42+ linh kiện</span> PC Grid / Gian Hàng / Giỏ → Commerce &amp; SePay Adapter</td><td>Thêm componentId + quantity vào giỏ</td><td><code>REQ-VAL-01</code></td></tr><tr><td>5</td><td>PC Grid / Gian Hàng / Giỏ → Commerce &amp; SePay Adapter</td><td>Chọn thanh toán COD hoặc VietQR (tạo phiên giữ chỗ 10:00 trước khi xóa giỏ) + JWT</td><td><code>REQ-SEC-02</code></td></tr><tr><td>6</td><td>Commerce &amp; SePay Adapter → Catalog &amp; Atomic Stock</td><td>Giữ / trừ tồn kho Atomic (WHERE stock &gt;= qty) trong Transaction</td><td><code>REQ-DB-02</code></td></tr><tr><td>7</td><td><span class="branch-tag">COD hoặc SePay đã xác nhận PAID (hoàn tất đơn)</span> SePay VietQR API → Commerce &amp; SePay Adapter</td><td>Webhook / Polling báo tiền vào khớp phiên VietQR 10:00 (Idempotent)</td><td><code>REQ-EXT-02</code></td></tr><tr><td>8</td><td><span class="branch-tag">COD hoặc SePay đã xác nhận PAID (hoàn tất đơn)</span> Commerce &amp; SePay Adapter → PC Grid / Gian Hàng / Giỏ</td><td>Xóa giỏ đã chọn, ghi Đơn hàng của tôi (CONFIRMED/PENDING_CONFIRMATION)</td><td><code>REQ-DB-01</code></td></tr><tr><td>9</td><td><span class="branch-tag">User quay lại giỏ khi đang chờ VietQR hoặc hết 10:00 / Hết hàng</span> Catalog &amp; Atomic Stock → Commerce &amp; SePay Adapter</td><td>Giải phóng giữ chỗ &amp; giữ nguyên Giỏ hàng (hoặc báo OUT_OF_STOCK)</td><td><code>REQ-ERR-01</code></td></tr><tr><td>10</td><td><span class="branch-tag">User quay lại giỏ khi đang chờ VietQR hoặc hết 10:00 / Hết hàng</span> Commerce &amp; SePay Adapter → PC Grid / Gian Hàng / Giỏ</td><td>Trả về màn Giỏ hàng nguyên vẹn, không tạo đơn rác</td><td><code>REQ-ERR-01</code></td></tr></tbody></table></details></div>
+  </div>
+
+  <div id="sm" class="panel">
+    <h2 style="margin-top:0;font-size:16px;">3. Vòng Đời Trạng Thái: PCBuild, Order &amp; AgentOrchestrator (Vòng Đời Kết Hợp)</h2>
+    <div class="guide"><strong>Cách đọc nhanh:</strong> Hình tròn bắt đầu từ trạng thái đầu tiên, mỗi mũi tên là một tình huống thực tế làm đổi trạng thái. Chi tiết điều kiện kỹ thuật nằm ở bảng bên dưới.</div>
+    <div class="diagram-box"><pre class="mermaid">stateDiagram-v2
+  state &quot;[Build] Đề xuất tạm (Draft)&quot; as Build_Draft
+  state &quot;[Build] Đạt chuẩn R1–R7 (VERIFIED)&quot; as Build_Verified
+  state &quot;[Build] Thiếu dữ liệu (PARTIAL)&quot; as Build_Partial
+  state &quot;[Build] Xung đột cứng (Loại)&quot; as Build_Incompatible
+  state &quot;[Build] Snapshot bất biến (builds)&quot; as Build_Snapshot
+  state &quot;[Build] Đã lưu (saved_builds)&quot; as Build_Saved
+  state &quot;[Build] Bản tối ưu con (Child)&quot; as Build_Reoptimized
+  state &quot;[Order] Đã xuất vào Giỏ hàng&quot; as Order_CartExported
+  state &quot;[Order] Chờ thanh toán / xác nhận&quot; as Order_Pending
+  state &quot;[Order] Đã thanh toán (SePay VietQR)&quot; as Order_Paid
+  state &quot;[Order] Đã xác nhận &amp; Đóng gói&quot; as Order_Confirmed
+  state &quot;[Order] Đã hủy (Hoàn tồn kho)&quot; as Order_Cancelled
+  state &quot;[Agent] Sẵn sàng (Idle)&quot; as Agent_Idle
+  state &quot;[Agent] Lập kế hoạch (Planning)&quot; as Agent_Planning
+  state &quot;[Agent] Chạy Tool (READ/PROPOSE)&quot; as Agent_ExecutingTool
+  state &quot;[Agent] Tổng hợp JSON (Synthesizing)&quot; as Agent_Synthesizing
+  state &quot;[Agent] Hoàn tất trả UI&quot; as Agent_Completed
+  state &quot;[Agent] Ngắt vòng lặp (Guardrail)&quot; as Agent_LoopAborted
+  state &quot;[Agent] Quá hạn 10s (Timeout)&quot; as Agent_TimedOut
+  [*] --&gt; Build_Draft
+  Build_Draft --&gt; Build_Verified : Đủ dữ liệu &amp; đạt R1–R7
+  Build_Draft --&gt; Build_Partial : Thiếu dữ liệu một số luật
+  Build_Draft --&gt; Build_Incompatible : Vi phạm ít nhất 1 luật R1–R7
+  Build_Verified --&gt; Build_Snapshot : Lưu cấu hình bất biến
+  Build_Snapshot --&gt; Build_Saved : User xác nhận lưu (WRITE)
+  Build_Saved --&gt; Build_Saved : Sửa ghi chú/tên cấu hình
+  Build_Snapshot --&gt; Build_Reoptimized : Re-optimize / thay linh kiện
+  Build_Snapshot --&gt; Order_CartExported : Chốt cấu hình xuất ra giỏ
+  Order_CartExported --&gt; Order_Pending : Khách đặt đơn (COD / SePay QR)
+  Order_Pending --&gt; Order_Paid : SePay báo tiền vào khớp mã đơn
+  Order_Paid --&gt; Order_Confirmed : Admin xác nhận đóng gói
+  Order_Pending --&gt; Order_Confirmed : Admin duyệt đơn COD
+  Order_Pending --&gt; Order_Cancelled : Khách hủy hoặc Admin hủy
+  Build_Snapshot --&gt; Agent_Idle : Mở Chat trên build đang xem
+  Agent_Idle --&gt; Agent_Planning : Nhận yêu cầu chat từ User
+  Agent_Planning --&gt; Agent_ExecutingTool : Chọn tool trong 7-tool allowlist
+  Agent_ExecutingTool --&gt; Agent_Planning : Cần thêm bước thu thập dữ liệu
+  Agent_ExecutingTool --&gt; Build_Draft : Tool PROPOSE sinh bản nháp
+  Agent_ExecutingTool --&gt; Agent_Synthesizing : Đã đủ dữ liệu trả lời
+  Agent_Planning --&gt; Agent_LoopAborted : Vượt 4 bước hoặc lặp tool y hệt
+  Agent_ExecutingTool --&gt; Agent_TimedOut : Tổng thời gian &gt; 10 giây
+  Agent_LoopAborted --&gt; Agent_Synthesizing : Tổng hợp từ dữ liệu đã có
+  Agent_Synthesizing --&gt; Agent_Completed : Đóng gói xong Actionable JSON</pre></div>
+    <h3 class="subhead">📋 Bảng điều kiện chuyển trạng thái chi tiết</h3><table class="ref-table"><thead><tr><th>Từ trạng thái</th><th>Sang trạng thái</th><th>Ý nghĩa nghiệp vụ</th><th>Điều kiện kỹ thuật / Rule</th></tr></thead><tbody><tr><td><strong>[Build] Đề xuất tạm (Draft)</strong> <code>(Build_Draft)</code></td><td><strong>[Build] Đạt chuẩn R1–R7 (VERIFIED)</strong> <code>(Build_Verified)</code></td><td>Đủ dữ liệu &amp; đạt R1–R7</td><td><code>isCompatible == true &amp;&amp; verificationStatus == VERIFIED</code></td></tr><tr><td><strong>[Build] Đề xuất tạm (Draft)</strong> <code>(Build_Draft)</code></td><td><strong>[Build] Thiếu dữ liệu (PARTIAL)</strong> <code>(Build_Partial)</code></td><td>Thiếu dữ liệu một số luật</td><td><code>isCompatible == true &amp;&amp; verificationStatus == PARTIAL (Không vào Top 3)</code></td></tr><tr><td><strong>[Build] Đề xuất tạm (Draft)</strong> <code>(Build_Draft)</code></td><td><strong>[Build] Xung đột cứng (Loại)</strong> <code>(Build_Incompatible)</code></td><td>Vi phạm ít nhất 1 luật R1–R7</td><td><code>isCompatible == false (Chắc chắn bị loại)</code></td></tr><tr><td><strong>[Build] Đạt chuẩn R1–R7 (VERIFIED)</strong> <code>(Build_Verified)</code></td><td><strong>[Build] Snapshot bất biến (builds)</strong> <code>(Build_Snapshot)</code></td><td>Lưu cấu hình bất biến</td><td><code>Append-only vào bảng builds kèm ruleVersion</code></td></tr><tr><td><strong>[Build] Snapshot bất biến (builds)</strong> <code>(Build_Snapshot)</code></td><td><strong>[Build] Đã lưu (saved_builds)</strong> <code>(Build_Saved)</code></td><td>User xác nhận lưu (WRITE)</td><td><code>JWT Auth + confirmationToken -&gt; saved_builds (version = 1)</code></td></tr><tr><td><strong>[Build] Đã lưu (saved_builds)</strong> <code>(Build_Saved)</code></td><td><strong>[Build] Đã lưu (saved_builds)</strong> <code>(Build_Saved)</code></td><td>Sửa ghi chú/tên cấu hình</td><td><code>Optimistic Locking: WHERE version = currentVersion (version++)</code></td></tr><tr><td><strong>[Build] Snapshot bất biến (builds)</strong> <code>(Build_Snapshot)</code></td><td><strong>[Build] Bản tối ưu con (Child)</strong> <code>(Build_Reoptimized)</code></td><td>Re-optimize / thay linh kiện</td><td><code>Sinh bản ghi builds mới liên kết parent_build_id</code></td></tr><tr><td><strong>[Build] Snapshot bất biến (builds)</strong> <code>(Build_Snapshot)</code></td><td><strong>[Order] Đã xuất vào Giỏ hàng</strong> <code>(Order_CartExported)</code></td><td>Chốt cấu hình xuất ra giỏ</td><td><code>Revalidate giá &amp; tồn kho hiện tại -&gt; tạo cart_items theo bundle</code></td></tr><tr><td><strong>[Order] Đã xuất vào Giỏ hàng</strong> <code>(Order_CartExported)</code></td><td><strong>[Order] Chờ thanh toán / xác nhận</strong> <code>(Order_Pending)</code></td><td>Khách đặt đơn (COD / SePay QR)</td><td><code>ACID Transaction: Atomic stock update + Idempotency-Key</code></td></tr><tr><td><strong>[Order] Chờ thanh toán / xác nhận</strong> <code>(Order_Pending)</code></td><td><strong>[Order] Đã thanh toán (SePay VietQR)</strong> <code>(Order_Paid)</code></td><td>SePay báo tiền vào khớp mã đơn</td><td><code>Webhook/Polling Idempotent qua sepayTransactionId</code></td></tr><tr><td><strong>[Order] Đã thanh toán (SePay VietQR)</strong> <code>(Order_Paid)</code></td><td><strong>[Order] Đã xác nhận &amp; Đóng gói</strong> <code>(Order_Confirmed)</code></td><td>Admin xác nhận đóng gói</td><td><code>Chuyển xử lý giao hàng</code></td></tr><tr><td><strong>[Order] Chờ thanh toán / xác nhận</strong> <code>(Order_Pending)</code></td><td><strong>[Order] Đã xác nhận &amp; Đóng gói</strong> <code>(Order_Confirmed)</code></td><td>Admin duyệt đơn COD</td><td><code>Đơn COD được xác nhận đi giao</code></td></tr><tr><td><strong>[Order] Chờ thanh toán / xác nhận</strong> <code>(Order_Pending)</code></td><td><strong>[Order] Đã hủy (Hoàn tồn kho)</strong> <code>(Order_Cancelled)</code></td><td>Khách hủy hoặc Admin hủy</td><td><code>Compensating Action: hoàn trả stock_quantity trong Transaction</code></td></tr><tr><td><strong>[Build] Snapshot bất biến (builds)</strong> <code>(Build_Snapshot)</code></td><td><strong>[Agent] Sẵn sàng (Idle)</strong> <code>(Agent_Idle)</code></td><td>Mở Chat trên build đang xem</td><td><code>Gắn activeBuildId vào conversation.service</code></td></tr><tr><td><strong>[Agent] Sẵn sàng (Idle)</strong> <code>(Agent_Idle)</code></td><td><strong>[Agent] Lập kế hoạch (Planning)</strong> <code>(Agent_Planning)</code></td><td>Nhận yêu cầu chat từ User</td><td><code>Khởi tạo stepCount = 0, timer &lt;= 10000ms</code></td></tr><tr><td><strong>[Agent] Lập kế hoạch (Planning)</strong> <code>(Agent_Planning)</code></td><td><strong>[Agent] Chạy Tool (READ/PROPOSE)</strong> <code>(Agent_ExecutingTool)</code></td><td>Chọn tool trong 7-tool allowlist</td><td><code>Validate Zod + kiểm tra quyền READ/PROPOSE</code></td></tr><tr><td><strong>[Agent] Chạy Tool (READ/PROPOSE)</strong> <code>(Agent_ExecutingTool)</code></td><td><strong>[Agent] Lập kế hoạch (Planning)</strong> <code>(Agent_Planning)</code></td><td>Cần thêm bước thu thập dữ liệu</td><td><code>stepCount &lt; 4 &amp;&amp; không trùng tham số lần trước</code></td></tr><tr><td><strong>[Agent] Chạy Tool (READ/PROPOSE)</strong> <code>(Agent_ExecutingTool)</code></td><td><strong>[Build] Đề xuất tạm (Draft)</strong> <code>(Build_Draft)</code></td><td>Tool PROPOSE sinh bản nháp</td><td><code>findCompatibleReplacements / reoptimizeBuild (chưa ghi DB)</code></td></tr><tr><td><strong>[Agent] Chạy Tool (READ/PROPOSE)</strong> <code>(Agent_ExecutingTool)</code></td><td><strong>[Agent] Tổng hợp JSON (Synthesizing)</strong> <code>(Agent_Synthesizing)</code></td><td>Đã đủ dữ liệu trả lời</td><td><code>Dừng vòng lặp, chuyển sang Response Builder</code></td></tr><tr><td><strong>[Agent] Lập kế hoạch (Planning)</strong> <code>(Agent_Planning)</code></td><td><strong>[Agent] Ngắt vòng lặp (Guardrail)</strong> <code>(Agent_LoopAborted)</code></td><td>Vượt 4 bước hoặc lặp tool y hệt</td><td><code>stepCount &gt;= 4 || duplicateCall(2) -&gt; ép tổng hợp</code></td></tr><tr><td><strong>[Agent] Chạy Tool (READ/PROPOSE)</strong> <code>(Agent_ExecutingTool)</code></td><td><strong>[Agent] Quá hạn 10s (Timeout)</strong> <code>(Agent_TimedOut)</code></td><td>Tổng thời gian &gt; 10 giây</td><td><code>elapsedMs &gt; 10000 -&gt; trả ASSISTANT_TIMEOUT (504)</code></td></tr><tr><td><strong>[Agent] Ngắt vòng lặp (Guardrail)</strong> <code>(Agent_LoopAborted)</code></td><td><strong>[Agent] Tổng hợp JSON (Synthesizing)</strong> <code>(Agent_Synthesizing)</code></td><td>Tổng hợp từ dữ liệu đã có</td><td><code>Safe fallback từ các tool results sẵn có</code></td></tr><tr><td><strong>[Agent] Tổng hợp JSON (Synthesizing)</strong> <code>(Agent_Synthesizing)</code></td><td><strong>[Agent] Hoàn tất trả UI</strong> <code>(Agent_Completed)</code></td><td>Đóng gói xong Actionable JSON</td><td><code>Kèm confirmationToken nếu có đề xuất cần WRITE</code></td></tr></tbody></table>
+  </div>
+
+  <div id="rules" class="panel">
+    <h2 style="margin-top:0;font-size:16px;">4. Active Rules vs Disabled Packs (Anti-Context-Rot)</h2>
+    <div class="grid"><div class="box"><h3>🔒 00-CORE_PRINCIPLES.md</h3><p>Hiến chương lõi bắt buộc cho mọi dự án.</p><span class="pill on">BẬT (Core)</span></div><div class="box"><h3>🧩 backend-architecture.md</h3><p>Domain Pack đang áp dụng.</p><span class="pill on">BẬT</span></div><div class="box"><h3>🧩 security-and-auth.md</h3><p>Domain Pack đang áp dụng.</p><span class="pill on">BẬT</span></div><div class="box"><h3>🧩 ai-and-resilience.md</h3><p>Domain Pack đang áp dụng.</p><span class="pill on">BẬT</span></div><div class="box"><h3>🧩 frontend-architecture.md</h3><p>Domain Pack đang áp dụng.</p><span class="pill on">BẬT</span></div><div class="box"><h3>🧩 testing-and-quality.md</h3><p>Domain Pack đang áp dụng.</p><span class="pill on">BẬT</span></div><div class="box"><h3>🧩 devops-deployment.md</h3><p>Domain Pack đang áp dụng.</p><span class="pill on">BẬT</span></div><div class="box"><h3>🛠️ backend-node-ts.md</h3><p>Tech Stack Profile đang áp dụng.</p><span class="pill on">BẬT</span></div><div class="box"><h3>🛠️ frontend-react-ts.md</h3><p>Tech Stack Profile đang áp dụng.</p><span class="pill on">BẬT</span></div><div class="box"><h3>🛠️ devops-docker-k8s.md</h3><p>Tech Stack Profile đang áp dụng.</p><span class="pill on">BẬT</span></div><div class="box"><h3>⬜ rule-engine.md</h3><p>7 luật tương thích R1–R7 và công thức chấm điểm được cài đặt tất định trong Pure Class (CompatibilityEngine, ScoringEngine), không dùng tập luật động cho BA chỉnh không cần deploy.</p><span class="pill off">TẮT</span></div><div class="box"><h3>⬜ distributed-microservices.md</h3><p>Strict Gate: Dự án ở Level 2 (team 3 người), bắt buộc dùng Modular Monolith 4 tầng.</p><span class="pill off">TẮT</span></div><div class="box"><h3>⬜ event-sourcing-cqrs.md</h3><p>Dùng bảng snapshot append-only (builds + parent_build_id) và Optimistic Locking (saved_builds) trên PostgreSQL, không cần Event Store / Full CQRS.</p><span class="pill off">TẮT</span></div><div class="box"><h3>⬜ data-streaming-architecture.md</h3><p>Chưa có nhu cầu Lakehouse, CDC hay Streaming Analytics quy mô lớn.</p><span class="pill off">TẮT</span></div><div class="box"><h3>⬜ local-first-mobile.md</h3><p>Chỉ chạy Web SPA trực tuyến, chưa có Mobile app hoặc chế độ mất mạng.</p><span class="pill off">TẮT</span></div><div class="box"><h3>⬜ serverless-edge.md</h3><p>Backend Express.js chạy server dài hạn kết nối PostgreSQL, không dùng FaaS/Edge Isolates.</p><span class="pill off">TẮT</span></div></div>
+    <div class="hint">💡 Để bật/tắt bất kỳ Pack nào, sửa <code>docs/project-blueprint.json</code> rồi chạy lại <code>bootstrap.py --sync</code>.</div>
+  </div>
+
+  <div id="ci" class="panel">
+    <h2 style="margin-top:0;font-size:16px;">5. Dev-to-Prod CI/CD Quality Gates</h2>
+    <div class="diagram-box"><pre class="mermaid">flowchart LR
+  Dev[&quot;Local Dev&quot;]
+  G1[&quot;1. Suite 1: Compatibility R1–R7 Unit &amp; VerificationStatus (Coverage &gt;= 90%)&quot;]
+  Dev --&gt; G1
+  G2[&quot;2. Suite 2: Scoring Engine, Top-3 Solver &amp; 3-Step Error Codes&quot;]
+  G1 --&gt; G2
+  G3[&quot;3. Suite 3: Intent Router (0 LLM Fast-Path) &amp; Agent Loop (4-Step / 10s)&quot;]
+  G2 --&gt; G3
+  G4[&quot;4. Suite 4: Auth RBAC, READ/PROPOSE/WRITE &amp; confirmationToken Guard&quot;]
+  G3 --&gt; G4
+  G5[&quot;5. Suite 5: Commerce ACID Stock, SePay Idempotency &amp; Revalidate-on-Export&quot;]
+  G4 --&gt; G5
+  G6[&quot;6. Frontend Lint, A11y &amp; Type-Check (tsc --noEmit)&quot;]
+  G5 --&gt; G6
+  G7[&quot;7. Docker Multi-Stage Non-Root Build, docker compose config &amp; Trivy Image Scan&quot;]
+  G6 --&gt; G7
+  Prod[&quot;Production &amp; Observability&quot;]
+  G7 --&gt; Prod</pre></div>
+    <h3 style="font-size:15px;margin-top:18px;color:var(--accent);">📈 Evolution Triggers (Khi nào cần nâng cấp kiến trúc?)</h3>
+    <ul><li>Mở rộng thêm cổng thẻ quốc tế / ví điện tử ngoài SePay -&gt; Gắn Adapter qua PaymentGatewayPort + HMAC Webhook</li><li>Catalog mở rộng lên nhiều quy tắc động do Admin tự cấu hình không cần deploy -&gt; Kích hoạt rule-engine.md</li><li>CCU &gt; 500 hoặc team mở rộng &gt; 10 người -&gt; Nâng lên Level 3 (Advanced Modular Monolith)</li><li>Cần chạy đa máy chủ (multi-node), auto-scaling hoặc SLA 99.99% -&gt; Mở rộng từ Docker Compose lên cụm Kubernetes (theo devops-docker-k8s.md)</li></ul>
+  </div>
+</div>
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: 'dark',
+      securityLevel: 'loose',
+      themeVariables: {
+        primaryColor: '#1e293b',
+        primaryTextColor: '#f1f5f9',
+        primaryBorderColor: '#38bdf8',
+        lineColor: '#94a3b8',
+        secondaryColor: '#0f172a',
+        tertiaryColor: '#172554',
+        actorBkg: '#1e293b',
+        actorBorder: '#38bdf8',
+        actorTextColor: '#f8fafc',
+        signalColor: '#cbd5e1',
+        signalTextColor: '#f1f5f9',
+        labelBoxBkgColor: '#1e293b',
+        labelBoxBorderColor: '#f59e0b',
+        labelTextColor: '#fde68a'
+      },
+      flowchart: { useMaxWidth: true, htmlLabels: true, curve: 'basis' },
+      sequence: { useMaxWidth: true, mirrorActors: false }
+    });
+  }
+  async function renderVisible(panel) {
+    if (!window.mermaid || !panel) return;
+    const nodes = Array.from(panel.querySelectorAll('.mermaid:not([data-processed])'));
+    if (nodes.length > 0) {
+      await mermaid.run({ nodes });
+    }
+  }
+  function show(id, btn) {
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    const target = document.getElementById(id);
+    target.classList.add('active');
+    btn.classList.add('active');
+    renderVisible(target);
+  }
+  window.addEventListener('DOMContentLoaded', () => renderVisible(document.querySelector('.panel.active')));
+</script>
+</body>
+</html>

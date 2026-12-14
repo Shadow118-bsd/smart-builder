@@ -1,0 +1,1499 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  BookmarkPlus,
+  Check,
+  Cpu,
+  Eye,
+  GitCompare,
+  Minus,
+  Plus,
+  RotateCcw,
+  Search,
+  ShoppingCart,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { apiRequest, ApiClientError } from '../../lib/api-client';
+import {
+  CATEGORY_LABELS,
+  CATEGORY_SHORT,
+  formatVnd,
+  getSlotGroup,
+  partSpecLine,
+} from '../../lib/format';
+import type {
+  BuildSnapshot,
+  ComponentCategory,
+  ComponentItem,
+  CoreComponentCategory,
+  ExpansionComponentCategory,
+  ObjectivePolicy,
+  PeripheralComponentCategory,
+  ScoreBreakdown,
+  SlotGroup,
+} from '../../lib/types';
+import { useAppStore } from '../../stores/app-store';
+import { PartThumbSm } from '../../components/ProductThumb';
+import { ProductDetailDialog } from '../../components/ProductDetailDialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+
+const CORE_SLOTS: CoreComponentCategory[] = [
+  'CPU',
+  'MAINBOARD',
+  'RAM',
+  'GPU',
+  'SSD',
+  'PSU',
+  'CASE',
+  'COOLER',
+];
+
+const EXPANSION_SLOTS: ExpansionComponentCategory[] = ['HDD', 'CASE_FAN', 'EXPANSION_CARD'];
+const PERIPHERAL_SLOTS: PeripheralComponentCategory[] = ['MONITOR', 'KEYBOARD', 'MOUSE', 'AUDIO'];
+
+const RULE_SLOT_MAP: Record<string, ComponentCategory[]> = {
+  R1: ['CPU', 'MAINBOARD'],
+  R2: ['RAM', 'MAINBOARD'],
+  R3: ['MAINBOARD', 'CASE'],
+  R4: ['PSU', 'CPU', 'GPU'],
+  R5: ['PSU', 'GPU', 'CPU'],
+  R6: ['GPU', 'CASE'],
+  R7: ['COOLER', 'CPU', 'CASE'],
+  R8: ['HDD', 'CASE'],
+  R9: ['CASE_FAN', 'CASE'],
+  R10: ['EXPANSION_CARD', 'MAINBOARD'],
+};
+
+interface CheckApiResponse {
+  isCompatible: boolean;
+  verificationStatus: 'VERIFIED' | 'PARTIAL';
+  checkedRules: string[];
+  issues: Array<{ ruleId: string; message: string }>;
+  warnings: Array<{ code: string; message: string }>;
+  totalPriceVnd: number;
+  pcTotalPriceVnd?: number;
+  peripheralsTotalPriceVnd?: number;
+  filledSlotsCount: number;
+  scores: ScoreBreakdown | null;
+}
+
+function quickCandidateCompat(
+  part: ComponentItem,
+  slots: Partial<Record<ComponentCategory, ComponentItem>>,
+): { ok: boolean; reason: string } {
+  const cpu = slots.CPU;
+  const main = slots.MAINBOARD;
+  const ram = slots.RAM;
+  const gpu = slots.GPU;
+  const pcCase = slots.CASE;
+
+  if (part.category === 'CPU' && main?.socket && part.socket && part.socket !== main.socket) {
+    return { ok: false, reason: `Khác socket ${main.socket}` };
+  }
+  if (part.category === 'MAINBOARD') {
+    if (cpu?.socket && part.socket && part.socket !== cpu.socket) {
+      return { ok: false, reason: `Khác socket ${cpu.socket}` };
+    }
+    if (ram?.ramType && part.ramType && part.ramType !== ram.ramType) {
+      return { ok: false, reason: `Không khớp chuẩn ${ram.ramType}` };
+    }
+  }
+  if (part.category === 'RAM' && main?.ramType && part.ramType && part.ramType !== main.ramType) {
+    return { ok: false, reason: `Bo mạch dùng ${main.ramType}` };
+  }
+  if (
+    part.category === 'GPU' &&
+    pcCase?.maxGpuLengthMm &&
+    part.gpuLengthMm &&
+    part.gpuLengthMm > pcCase.maxGpuLengthMm
+  ) {
+    return { ok: false, reason: `Dài hơn khoang vỏ (${pcCase.maxGpuLengthMm}mm)` };
+  }
+  if (
+    part.category === 'CASE' &&
+    gpu?.gpuLengthMm &&
+    part.maxGpuLengthMm &&
+    gpu.gpuLengthMm > part.maxGpuLengthMm
+  ) {
+    return { ok: false, reason: `Không vừa card ${gpu.gpuLengthMm}mm` };
+  }
+  return { ok: true, reason: 'Khớp chuẩn linh kiện đang lắp' };
+}
+
+export function WorkbenchPage() {
+  const queryClient = useQueryClient();
+  const {
+    user,
+    workbenchSlots,
+    workbenchUseIgpu,
+    workbenchAddons,
+    workbenchPeripherals,
+    workbenchActiveTier,
+    workbenchParentBuildId,
+    setWorkbenchActiveTier,
+    setWorkbenchUseIgpu,
+    putWorkbenchPart,
+    removeWorkbenchSlot,
+    setWorkbenchAddonQty,
+    removeWorkbenchAddon,
+    removeWorkbenchPeripheral,
+    cloneBuildToWorkbench,
+    clearWorkbench,
+    setAuthModalOpen,
+    setActivePage,
+    showToast,
+  } = useAppStore();
+
+  const [selectedCategory, setSelectedCategory] = useState<ComponentCategory>('CPU');
+  const [searchText, setSearchText] = useState('');
+  const [pickerBrand, setPickerBrand] = useState('ALL');
+  const [pickerSort, setPickerSort] = useState<'price-asc' | 'price-desc'>('price-asc');
+  const [onlyCompatible, setOnlyCompatible] = useState(true);
+  const [workloadId, setWorkloadId] = useState('gaming_2k_aaa');
+  const [autoBudget, setAutoBudget] = useState(25_000_000);
+  const [objectivePolicy, setObjectivePolicy] = useState<ObjectivePolicy>('BEST_BALANCED');
+
+  // Modals & Confirm AlertDialogs
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [conflictModal, setConflictModal] = useState<{
+    title: string;
+    messages: string[];
+  } | null>(null);
+  const [detailPart, setDetailPart] = useState<ComponentItem | null>(null);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [saveName, setSaveName] = useState('');
+  const [saveNotes, setSaveNotes] = useState('');
+
+  // Keep selectedCategory synced with active 3-Tier tab
+  useEffect(() => {
+    const group = getSlotGroup(selectedCategory);
+    if (group !== workbenchActiveTier) {
+      if (workbenchActiveTier === 'CORE') setSelectedCategory('CPU');
+      else if (workbenchActiveTier === 'EXPANSION') setSelectedCategory('HDD');
+      else setSelectedCategory('MONITOR');
+      setCompareIds([]);
+    }
+  }, [workbenchActiveTier, selectedCategory]);
+
+  const catalogQuery = useQuery({
+    queryKey: ['catalog', 'workbench-all'],
+    queryFn: ({ signal }) => apiRequest<{ items: ComponentItem[] }>('/catalog/components', { signal }),
+    staleTime: 30_000,
+  });
+
+  const allParts = catalogQuery.data?.items ?? [];
+
+  const filledCoreCount = useMemo(() => {
+    let count = 0;
+    for (const cat of CORE_SLOTS) {
+      if (cat === 'GPU') {
+        if (workbenchSlots.GPU || workbenchUseIgpu) count++;
+      } else if (workbenchSlots[cat]) {
+        count++;
+      }
+    }
+    return count;
+  }, [workbenchSlots, workbenchUseIgpu]);
+
+  const hasAnyPart =
+    Object.keys(workbenchSlots).length > 0 ||
+    workbenchAddons.length > 0 ||
+    workbenchPeripherals.length > 0;
+
+  // Live Backend Compatibility (R1–R10 + iGPU) + Partial Live Benchmark
+  const checkPayload = useMemo(
+    () => ({
+      componentIds: {
+        ...(workbenchSlots.CPU ? { cpuId: workbenchSlots.CPU.id } : {}),
+        ...(workbenchSlots.MAINBOARD ? { mainId: workbenchSlots.MAINBOARD.id } : {}),
+        ...(workbenchSlots.RAM ? { ramId: workbenchSlots.RAM.id } : {}),
+        ...(workbenchSlots.GPU ? { gpuId: workbenchSlots.GPU.id } : {}),
+        ...(workbenchSlots.PSU ? { psuId: workbenchSlots.PSU.id } : {}),
+        ...(workbenchSlots.CASE ? { caseId: workbenchSlots.CASE.id } : {}),
+        ...(workbenchSlots.COOLER ? { coolerId: workbenchSlots.COOLER.id } : {}),
+        ...(workbenchSlots.SSD ? { ssdId: workbenchSlots.SSD.id } : {}),
+      },
+      useIgpu: workbenchUseIgpu,
+      addons: workbenchAddons.map((a) => ({ componentId: a.part.id, quantity: a.quantity })),
+      peripheralIds: workbenchPeripherals.map((p) => p.id),
+      workloadId: workbenchUseIgpu ? 'office_igpu' : workloadId,
+    }),
+    [workbenchSlots, workbenchUseIgpu, workbenchAddons, workbenchPeripherals, workloadId],
+  );
+
+  const checkQuery = useQuery({
+    queryKey: ['workbench-check', checkPayload],
+    queryFn: ({ signal }) =>
+      apiRequest<CheckApiResponse>('/compatibility/check', {
+        method: 'POST',
+        body: JSON.stringify(checkPayload),
+        signal,
+      }),
+    enabled: hasAnyPart,
+    staleTime: 5_000,
+  });
+
+  const autoSuggestMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ builds: BuildSnapshot[] }>('/recommendations/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          budget: autoBudget,
+          workloadId: workbenchUseIgpu ? 'office_igpu' : workloadId,
+          objectivePolicy,
+          useIgpu: workbenchUseIgpu,
+        }),
+      }),
+    onSuccess: (res) => {
+      const best = res.builds[0];
+      if (!best) return;
+      cloneBuildToWorkbench(best, allParts);
+      showToast('Đã điền cấu hình gợi ý tối ưu vào bàn Tự lắp');
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể tự động gợi ý cấu hình');
+    },
+  });
+
+  const createCustomSnapshot = async () => {
+    return apiRequest<BuildSnapshot>('/builds/custom', {
+      method: 'POST',
+      body: JSON.stringify({
+        useIgpu: workbenchUseIgpu,
+        componentIds: {
+          cpuId: workbenchSlots.CPU!.id,
+          mainId: workbenchSlots.MAINBOARD!.id,
+          ramId: workbenchSlots.RAM!.id,
+          ...(workbenchSlots.GPU ? { gpuId: workbenchSlots.GPU.id } : { gpuId: null }),
+          psuId: workbenchSlots.PSU!.id,
+          caseId: workbenchSlots.CASE!.id,
+          coolerId: workbenchSlots.COOLER!.id,
+          ssdId: workbenchSlots.SSD!.id,
+        },
+        addons: workbenchAddons.map((a) => ({ componentId: a.part.id, quantity: a.quantity })),
+        peripheralIds: workbenchPeripherals.map((p) => p.id),
+        workloadId: workbenchUseIgpu ? 'office_igpu' : workloadId,
+        ...(workbenchParentBuildId ? { parentBuildId: workbenchParentBuildId } : {}),
+      }),
+    });
+  };
+
+  const saveBuildMutation = useMutation({
+    mutationFn: async () => {
+      const snapshot = await createCustomSnapshot();
+      return apiRequest(`/builds/${snapshot.id}/save`, {
+        method: 'POST',
+        body: JSON.stringify({
+          customName: saveName.trim(),
+          ...(saveNotes.trim() ? { notes: saveNotes.trim() } : {}),
+        }),
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['saved-builds'] });
+      setSaveDialogOpen(false);
+      setSaveName('');
+      setSaveNotes('');
+      showToast('Đã lưu cấu hình tự lắp vào mục Đã lưu');
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể lưu cấu hình tự lắp');
+    },
+  });
+
+  const addSinglePartCartMutation = useMutation({
+    mutationFn: ({ componentId, quantity = 1 }: { componentId: string; quantity?: number }) =>
+      apiRequest('/cart/items', {
+        method: 'POST',
+        body: JSON.stringify({ componentId, quantity }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['cart'] });
+      showToast('Đã thêm sản phẩm lẻ vào giỏ hàng');
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể thêm vào giỏ hàng');
+    },
+  });
+
+  const exportCartMutation = useMutation({
+    mutationFn: async () => {
+      const snapshot = await createCustomSnapshot();
+      return apiRequest(`/cart/from-build/${snapshot.id}`, {
+        method: 'POST',
+        body: JSON.stringify({ acceptUpdatedPrices: true }),
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['cart'] });
+      setActivePage('cart');
+      showToast('Đã đưa trọn bộ cấu hình tự lắp vào giỏ hàng');
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể thêm vào giỏ hàng');
+    },
+  });
+
+  const issues = checkQuery.data?.issues ?? [];
+  const hasConflict = issues.length > 0;
+  const canCommitBuild = filledCoreCount === 8 && !hasConflict && !checkQuery.isFetching;
+
+  const pcPriceLocal =
+    Object.values(workbenchSlots).reduce((s, p) => s + (p?.priceVnd ?? 0), 0) +
+    workbenchAddons.reduce((s, a) => s + a.part.priceVnd * a.quantity, 0);
+  const periphPriceLocal = workbenchPeripherals.reduce((s, p) => s + p.priceVnd, 0);
+  const totalPrice = pcPriceLocal + periphPriceLocal;
+
+  const categoryStockParts = useMemo(
+    () => allParts.filter((p) => p.category === selectedCategory && p.stockQuantity > 0),
+    [allParts, selectedCategory],
+  );
+
+  const pickerBrands = useMemo(() => {
+    const s = new Set(categoryStockParts.map((p) => p.brand).filter(Boolean));
+    return ['ALL', ...Array.from(s).sort()];
+  }, [categoryStockParts]);
+
+  const evaluatedPicker = useMemo(
+    () =>
+      categoryStockParts.map((part) => ({
+        part,
+        compat:
+          getSlotGroup(selectedCategory) === 'CORE'
+            ? quickCandidateCompat(part, workbenchSlots)
+            : { ok: true, reason: 'Khớp chuẩn linh kiện đang lắp' },
+      })),
+    [categoryStockParts, selectedCategory, workbenchSlots],
+  );
+
+  const hiddenIncompatibleCount = useMemo(
+    () => evaluatedPicker.filter((e) => !e.compat.ok).length,
+    [evaluatedPicker],
+  );
+
+  const pickerParts = useMemo(() => {
+    let list = onlyCompatible ? evaluatedPicker.filter((e) => e.compat.ok) : evaluatedPicker;
+    if (pickerBrand !== 'ALL' && pickerBrands.includes(pickerBrand)) {
+      list = list.filter((e) => e.part.brand === pickerBrand);
+    }
+    if (searchText.trim()) {
+      const q = searchText.trim().toLowerCase();
+      list = list.filter(
+        (e) =>
+          e.part.name.toLowerCase().includes(q) ||
+          e.part.brand.toLowerCase().includes(q) ||
+          partSpecLine(e.part).toLowerCase().includes(q),
+      );
+    }
+    return [...list].sort((a, b) =>
+      pickerSort === 'price-desc'
+        ? b.part.priceVnd - a.part.priceVnd
+        : a.part.priceVnd - b.part.priceVnd,
+    );
+  }, [evaluatedPicker, onlyCompatible, pickerBrand, pickerBrands, searchText, pickerSort]);
+
+  const comparedParts = useMemo(
+    () => compareIds.map((id) => allParts.find((p) => p.id === id)).filter((p): p is ComponentItem => Boolean(p)),
+    [compareIds, allParts],
+  );
+
+  function getCategoryIssues(cat: ComponentCategory) {
+    return issues.filter((iss) => (RULE_SLOT_MAP[iss.ruleId] ?? []).includes(cat));
+  }
+
+  function toggleComparePart(partId: string) {
+    setCompareIds((prev) => {
+      if (prev.includes(partId)) return prev.filter((id) => id !== partId);
+      if (prev.length >= 2) return [prev[1]!, partId];
+      return [...prev, partId];
+    });
+  }
+
+  function isPartInstalled(part: ComponentItem) {
+    const tier = getSlotGroup(part.category);
+    if (tier === 'CORE') return workbenchSlots[part.category]?.id === part.id;
+    if (tier === 'EXPANSION') return workbenchAddons.some((a) => a.part.id === part.id);
+    return workbenchPeripherals.some((p) => p.id === part.id);
+  }
+
+  const metrics = checkQuery.data?.scores?.metrics;
+  const ringCircumference = 113.1;
+  const ringOffset = ringCircumference * (1 - filledCoreCount / 8);
+
+  const mountedConstraints = [
+    workbenchSlots.CPU && selectedCategory !== 'CPU' && workbenchSlots.CPU.socket
+      ? `CPU ${workbenchSlots.CPU.socket}`
+      : null,
+    workbenchSlots.MAINBOARD && selectedCategory !== 'MAINBOARD'
+      ? `Main ${[workbenchSlots.MAINBOARD.socket, workbenchSlots.MAINBOARD.ramType].filter(Boolean).join('·')}`
+      : null,
+    workbenchSlots.RAM && selectedCategory !== 'RAM' && workbenchSlots.RAM.ramType
+      ? `RAM ${workbenchSlots.RAM.ramType}`
+      : null,
+    workbenchSlots.GPU && selectedCategory !== 'GPU' && workbenchSlots.GPU.gpuLengthMm
+      ? `GPU ${workbenchSlots.GPU.gpuLengthMm}mm`
+      : null,
+    workbenchSlots.CASE && selectedCategory !== 'CASE' && workbenchSlots.CASE.maxGpuLengthMm
+      ? `Vỏ ≤${workbenchSlots.CASE.maxGpuLengthMm}mm`
+      : null,
+  ].filter(Boolean);
+
+  const constraintHint =
+    workbenchActiveTier === 'PERIPHERAL'
+      ? 'Ngoại vi tách riêng đánh giá P/P thùng PC'
+      : mountedConstraints.length > 0
+        ? `Khớp với ${mountedConstraints.join(' · ')}`
+        : 'Bàn trống — tự do chọn linh kiện đầu tiên';
+
+  function renderCoreSlotCard(cat: CoreComponentCategory, wide = false) {
+    const part = workbenchSlots[cat];
+    const isSelected = selectedCategory === cat;
+    const catIssues = getCategoryIssues(cat);
+    const hasIssue = catIssues.length > 0;
+    const isGpuIgpu = cat === 'GPU' && workbenchUseIgpu && !part;
+
+    return (
+      <div
+        key={cat}
+        onClick={() => {
+          setSelectedCategory(cat);
+          setPickerBrand('ALL');
+        }}
+        className={`flex min-h-[60px] cursor-pointer items-center justify-between gap-2.5 rounded-[8px] px-3 py-2 transition-colors ${
+          wide ? 'sm:col-span-2' : ''
+        } ${
+          hasIssue
+            ? 'bg-[var(--err-soft)] shadow-[inset_2px_0_0_var(--err)]'
+            : isSelected
+              ? 'bg-secondary shadow-[inset_2px_0_0_var(--primary)]'
+              : 'bg-secondary/35 hover:bg-secondary/80'
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          {part && <PartThumbSm category={part.category} imageUrl={part.imageUrl} alt={part.name} />}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.04em] text-muted-foreground">
+                {CATEGORY_SHORT[cat]}
+              </span>
+              {cat === 'GPU' && (
+                <label
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-card px-2 py-0.5 text-[10px] font-medium text-foreground ring-1 ring-border"
+                >
+                  <input
+                    type="checkbox"
+                    checked={workbenchUseIgpu}
+                    onChange={(e) => setWorkbenchUseIgpu(e.target.checked)}
+                    className="h-2.5 w-2.5 accent-primary"
+                  />
+                  <span>Dùng iGPU</span>
+                </label>
+              )}
+            </div>
+
+            {part ? (
+              <div className="mt-0.5 truncate text-[12.5px] font-semibold text-foreground">
+                {part.name}
+              </div>
+            ) : isGpuIgpu ? (
+              <div className="mt-0.5 flex items-center gap-1 text-[12px] text-[var(--fg-2)]">
+                <Cpu size={12} className="text-[var(--accent-text)]" />
+                <span>Đồ họa tích hợp CPU (0 ₫)</span>
+              </div>
+            ) : (
+              <div className="mt-0.5 truncate text-[12px] text-muted-foreground">
+                Chưa chọn {CATEGORY_LABELS[cat].toLowerCase()}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {part && (
+            <span className="mono text-[12px] font-semibold text-[var(--accent-text)]">
+              {formatVnd(part.priceVnd)}
+            </span>
+          )}
+
+          {hasIssue ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setConflictModal({
+                  title: `Cảnh báo tương thích tại khe ${CATEGORY_LABELS[cat]}`,
+                  messages: catIssues.map((i) => i.message),
+                });
+              }}
+              aria-label={`Xem chi tiết cảnh báo ${CATEGORY_SHORT[cat]}`}
+              title="Bấm để xem chi tiết cảnh báo tương thích"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[var(--err)]/45 bg-[var(--err-soft)] text-[var(--err)] transition-transform hover:scale-105"
+            >
+              <AlertTriangle size={13} />
+            </button>
+          ) : part || isGpuIgpu ? (
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok)]">
+              <Check size={11} />
+            </span>
+          ) : null}
+
+          {part && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                removeWorkbenchSlot(cat);
+              }}
+              aria-label={`Gỡ ${CATEGORY_SHORT[cat]}`}
+              className="inline-flex h-5 w-5 items-center justify-center rounded-full border-0 bg-transparent text-muted-foreground hover:text-[var(--err)]"
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      {/* Borderless Studio Top Toolbar with 46×46 Progress Ring (.wb-header) */}
+      <div className="flex flex-wrap items-center justify-between gap-3.5 pb-4">
+        <div className="flex items-center gap-3.5">
+          <div className="relative h-[46px] w-[46px] shrink-0" aria-label={`Đã lắp ${filledCoreCount} trên 8 linh kiện lõi`}>
+            <svg viewBox="0 0 42 42" className="h-full w-full -rotate-90" aria-hidden="true">
+              <circle
+                cx="21"
+                cy="21"
+                r="18"
+                fill="none"
+                stroke="var(--surface-3, var(--secondary))"
+                strokeWidth="3.5"
+              />
+              <circle
+                cx="21"
+                cy="21"
+                r="18"
+                fill="none"
+                stroke={hasConflict ? 'var(--err)' : 'var(--primary)'}
+                strokeWidth="3.5"
+                strokeLinecap="round"
+                strokeDasharray={ringCircumference}
+                strokeDashoffset={ringOffset}
+                className="transition-[stroke-dashoffset] duration-300"
+              />
+            </svg>
+            <div className="mono absolute inset-0 grid place-items-center text-[11.5px] font-semibold text-foreground">
+              {filledCoreCount}/8
+            </div>
+          </div>
+          <div>
+            <h1 className="m-0 text-[18px] font-semibold tracking-tight text-foreground">
+              Bàn Tự lắp PC Thủ công
+            </h1>
+            <p className="m-0 mt-0.5 text-[12.5px] text-muted-foreground">
+              Kiểm tra tương thích tự động và ước lượng hiệu năng trực tiếp theo từng linh kiện
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Mục đích sử dụng"
+            value={workloadId}
+            onChange={(e) => setWorkloadId(e.target.value)}
+            className="h-[34px] rounded-full border border-input bg-card px-3 text-[12.5px] font-medium text-foreground outline-none transition-colors hover:border-primary focus:border-primary"
+          >
+            <option value="gaming_2k_aaa">Gaming 2K AAA</option>
+            <option value="gaming_1080p">Gaming 1080p</option>
+            <option value="video_editing_4k">Đồ họa / Render 4K</option>
+            <option value="web_dev_docker">Lập trình &amp; Đa nhiệm</option>
+            <option value="office_igpu">Văn phòng (iGPU)</option>
+          </select>
+
+          <select
+            aria-label="Ngân sách gợi ý"
+            value={autoBudget}
+            onChange={(e) => setAutoBudget(Number(e.target.value))}
+            className="mono h-[34px] rounded-full border border-input bg-card px-3 text-[12.5px] font-medium text-foreground outline-none transition-colors hover:border-primary focus:border-primary"
+          >
+            <option value={15_000_000}>15 triệu</option>
+            <option value={22_000_000}>22 triệu</option>
+            <option value={25_000_000}>25 triệu</option>
+            <option value={32_000_000}>32 triệu</option>
+          </select>
+
+          <select
+            aria-label="Ưu tiên tối ưu"
+            value={objectivePolicy}
+            onChange={(e) => setObjectivePolicy(e.target.value as ObjectivePolicy)}
+            className="h-[34px] rounded-full border border-input bg-card px-3 text-[12.5px] font-medium text-foreground outline-none transition-colors hover:border-primary focus:border-primary"
+          >
+            <option value="BEST_BALANCED">Cân bằng P/P</option>
+            <option value="MIN_NOISE">Chạy êm ái</option>
+            <option value="MAX_UPGRADEABILITY">Dễ nâng cấp</option>
+            <option value="BEST_PERFORMANCE">Hiệu năng tối đa</option>
+          </select>
+
+          <button
+            type="button"
+            disabled={autoSuggestMutation.isPending}
+            onClick={() => autoSuggestMutation.mutate()}
+            className="inline-flex h-[34px] items-center gap-1.5 rounded-full bg-primary px-3.5 text-[12.5px] font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            <Sparkles size={13} aria-hidden="true" />
+            <span>{autoSuggestMutation.isPending ? 'Đang gợi ý...' : 'Gợi ý tối ưu'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Borderless 2-Col Studio (.wb-grid: Left Open Picker | Right Quiet Chassis Sheet) */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(320px,0.54fr)_minmax(0,1fr)]">
+        {/* LEFT COLUMN (.wb-left): Open Borderless Component Picker Matching preview.html:4653-4729 */}
+        <aside className="flex min-w-0 flex-col overflow-hidden bg-transparent lg:h-[696px]">
+          <div className="flex-none pb-2">
+            {/* Slot Title + Constraint Hint + Chỉ món hợp Switch */}
+            <div className="mb-2.5 flex items-start justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-[11.5px] font-semibold text-[var(--accent-text)]">
+                  Chọn {CATEGORY_LABELS[selectedCategory]}
+                </div>
+                <div
+                  className="truncate text-[13.5px] font-semibold text-foreground"
+                  title={constraintHint}
+                >
+                  {constraintHint}
+                </div>
+              </div>
+              {getSlotGroup(selectedCategory) === 'CORE' && (
+                <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-secondary px-2.5 py-1 text-[11.5px] font-medium text-foreground">
+                  <span>Chỉ món hợp</span>
+                  <Switch
+                    checked={onlyCompatible}
+                    onCheckedChange={setOnlyCompatible}
+                    aria-label="Chỉ hiện linh kiện tương thích"
+                  />
+                </label>
+              )}
+            </div>
+
+            {/* Search + Brand + Sort on 1 Compact Row */}
+            <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+              <div className="relative min-w-[140px] flex-1">
+                <Search
+                  size={13}
+                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
+                />
+                <Input
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder={`Tìm trong ${CATEGORY_SHORT[selectedCategory]}...`}
+                  className="h-8 rounded-full border-input bg-card pl-8 text-[12px]"
+                />
+              </div>
+
+              <select
+                aria-label="Lọc hãng trong khe"
+                value={pickerBrand}
+                onChange={(e) => setPickerBrand(e.target.value)}
+                className="h-8 rounded-full border border-input bg-card px-2.5 text-[11.5px] font-medium text-foreground outline-none hover:border-primary"
+              >
+                {pickerBrands.map((b) => (
+                  <option key={b} value={b}>
+                    {b === 'ALL' ? 'Mọi hãng' : b}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Sắp xếp giá"
+                value={pickerSort}
+                onChange={(e) => setPickerSort(e.target.value as 'price-asc' | 'price-desc')}
+                className="h-8 rounded-full border border-input bg-card px-2.5 text-[11.5px] font-medium text-foreground outline-none hover:border-primary"
+              >
+                <option value="price-asc">Giá tăng</option>
+                <option value="price-desc">Giá giảm</option>
+              </select>
+            </div>
+
+            {/* Hairline Subbar (.wb-picker-subbar) with So sánh 2 món */}
+            <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2 text-[11.5px] text-muted-foreground">
+              <span className="mono truncate">
+                Hiển thị {pickerParts.length}/{evaluatedPicker.length}
+                {onlyCompatible && hiddenIncompatibleCount > 0
+                  ? ` · Ẩn ${hiddenIncompatibleCount} lệch chuẩn`
+                  : ''}
+              </span>
+              <button
+                type="button"
+                disabled={compareIds.length < 2}
+                onClick={() => setCompareOpen(true)}
+                className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[6px] border border-border bg-secondary px-2.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary disabled:opacity-45"
+              >
+                <GitCompare size={11} />
+                <span>So sánh 2 món ({compareIds.length}/2)</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Hairline Candidate List (.cand-list — Click Row Directly to Mount, No Cluttered Yellow Pill) */}
+          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+            {pickerParts.length === 0 ? (
+              <div className="py-10 text-center text-[12.5px] text-muted-foreground">
+                Không có sản phẩm phù hợp. Thử tắt &quot;Chỉ món hợp&quot; hoặc đổi từ khóa.
+              </div>
+            ) : (
+              pickerParts.map(({ part, compat }) => {
+                const installed = isPartInstalled(part);
+                const checkedCompare = compareIds.includes(part.id);
+                return (
+                  <div
+                    key={part.id}
+                    onClick={() => putWorkbenchPart(part)}
+                    className={`flex cursor-pointer items-center justify-between gap-2.5 border-b border-border/60 px-1.5 py-2.5 transition-colors last:border-b-0 ${
+                      !compat.ok
+                        ? 'bg-[var(--err-soft)]'
+                        : installed
+                          ? 'bg-secondary shadow-[inset_2px_0_0_var(--primary)]'
+                          : 'hover:bg-secondary/70'
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={checkedCompare}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleComparePart(part.id)}
+                        aria-label={`Chọn so sánh ${part.name}`}
+                        className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-primary"
+                      />
+                      <PartThumbSm category={part.category} imageUrl={part.imageUrl} alt={part.name} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13px] font-semibold text-foreground">
+                          {part.name}
+                        </div>
+                        <div
+                          className={`truncate text-[11px] ${
+                            !compat.ok ? 'text-[var(--err)]' : 'text-muted-foreground'
+                          }`}
+                        >
+                          {!compat.ok ? compat.reason : partSpecLine(part)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      <div className="text-right">
+                        <div className="mono text-[12.5px] font-semibold text-foreground">
+                          {formatVnd(part.priceVnd)}
+                        </div>
+                        <div className="mono text-[10.5px] text-muted-foreground">
+                          {installed ? (
+                            <span className="font-medium text-[var(--ok)]">Đang lắp</span>
+                          ) : (
+                            `Còn ${part.stockQuantity}`
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDetailPart(part);
+                        }}
+                        title="Xem chi tiết linh kiện"
+                        aria-label={`Xem chi tiết ${part.name}`}
+                        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full border border-input bg-transparent text-muted-foreground transition-colors hover:border-primary hover:bg-card hover:text-foreground"
+                      >
+                        <Eye size={12} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        {/* RIGHT COLUMN (.wb-chassis-panel): Calm Borderless 3-Tab Studio Sheet */}
+        <section className="flex min-w-0 flex-col overflow-hidden rounded-[14px] bg-card lg:h-[696px]">
+          {/* Top 3-Tab Segmented Switch + Reset Circle */}
+          <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-border/60 px-[18px] py-2.5">
+            <div
+              role="tablist"
+              aria-label="Phân khu bàn Tự lắp"
+              className="inline-flex gap-0.5 rounded-[8px] border border-border bg-secondary p-[3px]"
+            >
+              {(
+                [
+                  { id: 'CORE', label: `Lõi PC (${filledCoreCount}/8)` },
+                  { id: 'EXPANSION', label: `Mở rộng (${workbenchAddons.length}/3)` },
+                  { id: 'PERIPHERAL', label: `Ngoại vi (${workbenchPeripherals.length}/4)` },
+                ] as const
+              ).map((tab) => {
+                const active = workbenchActiveTier === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setWorkbenchActiveTier(tab.id)}
+                    className={`h-[30px] rounded-[6px] px-3 text-[12.5px] transition-all ${
+                      active
+                        ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                        : 'font-medium text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              {hasConflict ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConflictModal({
+                      title: 'Danh sách xung đột cần xử lý',
+                      messages: issues.map((i) => i.message),
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--err-soft)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--err)]"
+                >
+                  <AlertTriangle size={12} />
+                  <span>{issues.length} xung đột</span>
+                </button>
+              ) : filledCoreCount === 8 ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ok-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ok)]">
+                  <Check size={12} />
+                  <span>Tương thích 100%</span>
+                </span>
+              ) : null}
+
+              <button
+                type="button"
+                disabled={!hasAnyPart}
+                onClick={() => setClearConfirmOpen(true)}
+                title="Làm mới bàn Tự lắp về 0/8"
+                aria-label="Làm mới bàn Tự lắp"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-input bg-transparent text-muted-foreground transition-colors hover:border-primary hover:bg-secondary hover:text-foreground disabled:opacity-40"
+              >
+                <RotateCcw size={13} />
+              </button>
+            </div>
+          </div>
+
+          {/* Conflict Banner Strip (#wbDiagMsg) */}
+          {hasConflict && (
+            <div className="flex flex-none items-center justify-between gap-2 border-b border-[var(--err)]/25 bg-[var(--err-soft)] px-[18px] py-2 text-[12px] text-[var(--err)]">
+              <div className="flex min-w-0 items-center gap-2 truncate">
+                <AlertTriangle size={13} className="shrink-0" />
+                <span className="truncate font-medium">{issues[0]?.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setConflictModal({
+                    title: 'Chi tiết cảnh báo tương thích',
+                    messages: issues.map((i) => i.message),
+                  })
+                }
+                className="shrink-0 font-semibold underline"
+              >
+                Xem chi tiết ({issues.length})
+              </button>
+            </div>
+          )}
+
+          {/* Active Tab Workspace (.wb-chassis — Exact 2-Zone Architectural Layout from preview.html:4585-4610) */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-[18px] py-3.5">
+            {workbenchActiveTier === 'CORE' && (
+              <div className="flex flex-col gap-4">
+                {/* Zone 1: Bo mạch chủ & Linh kiện lõi */}
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[0.03em] text-muted-foreground">
+                    <span>1. Bên trong thùng máy · Bo mạch chủ &amp; Linh kiện lõi</span>
+                    <span className="mono normal-case font-normal">
+                      {workbenchSlots.MAINBOARD
+                        ? [workbenchSlots.MAINBOARD.socket, workbenchSlots.MAINBOARD.ramType]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : 'Chờ Mainboard'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {renderCoreSlotCard('MAINBOARD', true)}
+                    {renderCoreSlotCard('CPU')}
+                    {renderCoreSlotCard('RAM')}
+                    {renderCoreSlotCard('SSD')}
+                    {renderCoreSlotCard('GPU')}
+                  </div>
+                </div>
+
+                {/* Zone 2: Khung vỏ · Tản nhiệt · Nguồn PSU */}
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[0.03em] text-muted-foreground">
+                    <span>2. Khung vỏ · Tản nhiệt · Nguồn PSU</span>
+                    <span className="mono normal-case font-normal">
+                      {workbenchSlots.CASE
+                        ? `${workbenchSlots.CASE.name}${
+                            workbenchSlots.CASE.maxGpuLengthMm
+                              ? ` (VGA ≤ ${workbenchSlots.CASE.maxGpuLengthMm}mm)`
+                              : ''
+                          }`
+                        : 'Chờ Vỏ máy'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {renderCoreSlotCard('CASE')}
+                    {renderCoreSlotCard('COOLER')}
+                    {renderCoreSlotCard('PSU', true)}
+                  </div>
+                </div>
+
+                {/* Compact "Đang kèm:" Chips (.wb-attached-bar) */}
+                {(workbenchAddons.length > 0 || workbenchPeripherals.length > 0) && (
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2.5 text-[11.5px] text-muted-foreground">
+                    <span>Đang kèm:</span>
+                    {workbenchAddons.map((a) => (
+                      <span
+                        key={a.part.id}
+                        className="inline-flex h-6 items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 text-[11.5px] font-medium text-[var(--fg-2)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setWorkbenchActiveTier('EXPANSION')}
+                          className="border-0 bg-transparent p-0 text-current"
+                        >
+                          {a.part.name} ×{a.quantity}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeWorkbenchAddon(a.part.id)}
+                          aria-label={`Gỡ ${a.part.name}`}
+                          className="border-0 bg-transparent p-0 text-muted-foreground hover:text-[var(--err)]"
+                        >
+                          <X size={11} />
+                        </button>
+                      </span>
+                    ))}
+                    {workbenchPeripherals.map((p) => (
+                      <span
+                        key={p.id}
+                        className="inline-flex h-6 items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 text-[11.5px] font-medium text-[var(--fg-2)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setWorkbenchActiveTier('PERIPHERAL')}
+                          className="border-0 bg-transparent p-0 text-current"
+                        >
+                          {p.name}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeWorkbenchPeripheral(p.id)}
+                          aria-label={`Gỡ ${p.name}`}
+                          className="border-0 bg-transparent p-0 text-muted-foreground hover:text-[var(--err)]"
+                        >
+                          <X size={11} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {workbenchActiveTier === 'EXPANSION' && (
+              <div className="flex flex-col gap-2">
+                <div className="pb-2 text-[12px] text-muted-foreground">
+                  Hệ thống tự đối chiếu số khay ổ cứng 3.5&quot;, số quạt thùng máy tối đa và khe cắm
+                  mở rộng còn trống của vỏ máy &amp; bo mạch chủ bạn đang chọn.
+                </div>
+                {EXPANSION_SLOTS.map((cat) => {
+                  const installed = workbenchAddons.filter((a) => a.part.category === cat);
+                  const catIssues = getCategoryIssues(cat);
+                  const isSelected = selectedCategory === cat;
+                  return (
+                    <div
+                      key={cat}
+                      onClick={() => {
+                        setSelectedCategory(cat);
+                        setPickerBrand('ALL');
+                      }}
+                      className={`cursor-pointer rounded-[8px] p-3 transition-colors ${
+                        catIssues.length > 0
+                          ? 'bg-[var(--err-soft)] shadow-[inset_2px_0_0_var(--err)]'
+                          : isSelected
+                            ? 'bg-secondary shadow-[inset_2px_0_0_var(--primary)]'
+                            : 'bg-secondary/35 hover:bg-secondary/80'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-[12.5px] font-semibold text-foreground">
+                          {CATEGORY_LABELS[cat]}
+                        </div>
+                        {catIssues.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConflictModal({
+                                title: `Cảnh báo tại ${CATEGORY_LABELS[cat]}`,
+                                messages: catIssues.map((i) => i.message),
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--err-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--err)]"
+                          >
+                            <AlertTriangle size={11} />
+                            <span>Xem chi tiết</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {installed.length === 0 ? (
+                        <div className="mt-1.5 text-[12px] text-muted-foreground">
+                          Chưa lắp — bấm để chọn {CATEGORY_LABELS[cat].toLowerCase()} ở cột trái.
+                        </div>
+                      ) : (
+                        <div className="mt-2 flex flex-col gap-1.5">
+                          {installed.map((item) => (
+                            <div
+                              key={item.part.id}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-card px-3 py-1.5 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-medium text-foreground">
+                                  {item.part.name}
+                                </div>
+                                <div className="mono text-[11px] text-muted-foreground">
+                                  {formatVnd(item.part.priceVnd * item.quantity)}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setWorkbenchAddonQty(item.part.id, item.quantity - 1);
+                                  }}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-border bg-secondary text-foreground"
+                                >
+                                  <Minus size={11} />
+                                </button>
+                                <span className="mono w-5 text-center font-semibold">
+                                  {item.quantity}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setWorkbenchAddonQty(item.part.id, item.quantity + 1);
+                                  }}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-border bg-secondary text-foreground"
+                                >
+                                  <Plus size={11} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    removeWorkbenchAddon(item.part.id);
+                                  }}
+                                  className="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-full border-0 bg-transparent text-muted-foreground hover:text-[var(--err)]"
+                                >
+                                  <X size={12} />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {workbenchActiveTier === 'PERIPHERAL' && (
+              <div className="flex flex-col gap-2.5">
+                <div className="pb-1 text-[12px] text-muted-foreground">
+                  Chi phí Màn hình &amp; Ngoại vi được tách riêng để giữ chuẩn đánh giá hiệu năng trên giá của thùng PC.
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {PERIPHERAL_SLOTS.map((cat) => {
+                    const installed = workbenchPeripherals.find((p) => p.category === cat);
+                    const isSelected = selectedCategory === cat;
+                    return (
+                      <div
+                        key={cat}
+                        onClick={() => {
+                          setSelectedCategory(cat);
+                          setPickerBrand('ALL');
+                        }}
+                        className={`cursor-pointer rounded-[8px] p-3 transition-colors ${
+                          isSelected
+                            ? 'bg-secondary shadow-[inset_2px_0_0_var(--primary)]'
+                            : 'bg-secondary/35 hover:bg-secondary/80'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            {CATEGORY_LABELS[cat]}
+                          </span>
+                          {installed && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeWorkbenchPeripheral(installed.id);
+                              }}
+                              className="border-0 bg-transparent p-0 text-muted-foreground hover:text-[var(--err)]"
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
+                        </div>
+                        {installed ? (
+                          <div className="mt-1.5">
+                            <div className="truncate text-[12.5px] font-semibold text-foreground">
+                              {installed.name}
+                            </div>
+                            <div className="truncate text-[11px] text-muted-foreground">
+                              {partSpecLine(installed)}
+                            </div>
+                            <div className="mono mt-1 text-[12px] font-semibold text-[var(--accent-text)]">
+                              {formatVnd(installed.priceVnd)}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="mt-1.5 text-[12px] text-muted-foreground">
+                            Chưa chọn — bấm để xem {CATEGORY_LABELS[cat].toLowerCase()}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Inline 3-Bar Monochrome Benchmark (.wb-bench-inline) */}
+          <div className="flex-none border-t border-border/60 px-[18px] py-2.5">
+            <div className="mb-1.5 flex items-center justify-between text-[11.5px] text-muted-foreground">
+              <span className="font-semibold text-foreground">
+                Ước lượng hiệu năng
+                {checkQuery.data?.scores?.benchmarkStatus === 'PARTIAL_LIVE' ? ' (tạm tính)' : ''}
+              </span>
+              {metrics && (
+                <span className="mono">
+                  {Math.round(metrics.estimatedWatts)}W · ~{Math.round(metrics.noiseDb)} dB
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-3.5">
+              {[
+                {
+                  label: 'Esport 1080p',
+                  val: metrics ? `~${Math.round(metrics.fps1080p)} FPS` : '—',
+                  pct: metrics ? Math.min(100, Math.round((metrics.fps1080p / 240) * 100)) : 0,
+                },
+                {
+                  label: 'AAA 2K High',
+                  val: metrics ? `~${Math.round(metrics.fps2k)} FPS` : '—',
+                  pct: metrics ? Math.min(100, Math.round((metrics.fps2k / 160) * 100)) : 0,
+                },
+                {
+                  label: 'Render 4K',
+                  val: metrics ? `${Math.round(metrics.render4kScore)}/100` : '—',
+                  pct: metrics ? Math.round(metrics.render4kScore) : 0,
+                },
+              ].map((b) => (
+                <div key={b.label}>
+                  <div className="flex items-baseline justify-between text-[11px]">
+                    <span className="text-muted-foreground">{b.label}</span>
+                    <span className="mono font-semibold text-foreground">{b.val}</span>
+                  </div>
+                  <div className="mt-1.5 h-[5px] w-full overflow-hidden rounded-full bg-secondary">
+                    <div
+                      className="h-full rounded-full bg-[var(--fg-2)] transition-all duration-300"
+                      style={{ width: `${b.pct}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Bottom Footer Bar (.wb-footer-bar — Exact preview.html:1755-1773 Circular 34px Icons) */}
+          <div className="mt-auto flex flex-none flex-wrap items-center justify-between gap-3 border-t border-border/60 px-[18px] py-3">
+            <div>
+              <div className="text-[11.5px] text-muted-foreground">
+                Tổng (<span className="mono">{filledCoreCount}/8</span>)
+                {periphPriceLocal > 0 && (
+                  <span className="mono">
+                    {' '}
+                    · PC {formatVnd(pcPriceLocal)} · Ngoại vi {formatVnd(periphPriceLocal)}
+                  </span>
+                )}
+              </div>
+              <div className="mono text-[20px] font-bold tracking-tight text-[var(--accent-text)]">
+                {formatVnd(totalPrice)}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!canCommitBuild}
+                onClick={() => {
+                  if (!user) {
+                    setAuthModalOpen(true);
+                    return;
+                  }
+                  setSaveName(`Cấu hình tự lắp ${Math.round(totalPrice / 1_000_000)}tr`);
+                  setSaveDialogOpen(true);
+                }}
+                title="Lưu cấu hình"
+                aria-label="Lưu cấu hình"
+                className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-full border border-input bg-transparent text-foreground transition-colors hover:border-primary hover:bg-secondary disabled:opacity-40"
+              >
+                <BookmarkPlus size={15} aria-hidden="true" />
+                <span className="sr-only">Lưu cấu hình</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canCommitBuild || exportCartMutation.isPending}
+                onClick={() => exportCartMutation.mutate()}
+                title="Thêm trọn bộ vào giỏ hàng"
+                aria-label="Thêm vào giỏ"
+                className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
+              >
+                <ShoppingCart size={15} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Conflict Detail Dialog (Opened by Eye icon next to Warning Triangle) */}
+      <Dialog open={Boolean(conflictModal)} onOpenChange={(o) => !o && setConflictModal(null)}>
+        <DialogContent className="border-border bg-card text-card-foreground sm:max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-[var(--err)]">
+              <AlertTriangle size={17} />
+              <span>{conflictModal?.title}</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Cần xử lý hết các điểm chưa khớp bên dưới trước khi lưu hoặc thêm trọn bộ vào giỏ hàng.
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="my-2 list-disc space-y-1.5 pl-5 text-xs text-foreground">
+            {conflictModal?.messages.map((m, idx) => (
+              <li key={idx}>{m}</li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button type="button" onClick={() => setConflictModal(null)}>
+              Đã hiểu
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Compare 2 Parts Dialog (Splits Wi-Fi tích hợp row on Mainboard + Đang lắp / Đổi sang) */}
+      <Dialog open={compareOpen} onOpenChange={setCompareOpen}>
+        <DialogContent className="border-border bg-card text-card-foreground sm:max-w-[680px]">
+          <DialogHeader>
+            <DialogTitle>So sánh 2 sản phẩm ({CATEGORY_LABELS[selectedCategory]})</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Đối chiếu nhanh thông số kỹ thuật và giá để chọn món phù hợp nhất.
+            </DialogDescription>
+          </DialogHeader>
+          {comparedParts.length === 2 && (
+            <div className="overflow-x-auto rounded-xl border border-border">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-border bg-secondary">
+                    <th className="w-36 p-3 text-left text-muted-foreground">Tiêu chí</th>
+                    {comparedParts.map((p) => (
+                      <th key={p.id} className="p-3 text-left font-semibold text-foreground">
+                        {p.name}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  <tr>
+                    <td className="p-3 text-muted-foreground">Giá bán</td>
+                    {comparedParts.map((p) => (
+                      <td key={p.id} className="mono p-3 font-semibold text-[var(--accent-text)]">
+                        {formatVnd(p.priceVnd)}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="p-3 text-muted-foreground">Thông số chính</td>
+                    {comparedParts.map((p) => (
+                      <td key={p.id} className="p-3 text-foreground">
+                        {partSpecLine(p)}
+                      </td>
+                    ))}
+                  </tr>
+                  {selectedCategory === 'MAINBOARD' && (
+                    <tr>
+                      <td className="p-3 text-muted-foreground">Wi-Fi tích hợp</td>
+                      {comparedParts.map((p) => (
+                        <td key={p.id} className="p-3 font-medium text-foreground">
+                          {p.hasIntegratedWifi ? 'Có sẵn Wi-Fi tích hợp' : 'Không (cần LAN hoặc card Wi-Fi)'}
+                        </td>
+                      ))}
+                    </tr>
+                  )}
+                  <tr>
+                    <td className="p-3 text-muted-foreground">Thao tác</td>
+                    {comparedParts.map((p) => {
+                      const installed = isPartInstalled(p);
+                      return (
+                        <td key={p.id} className="p-3">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={installed ? 'outline' : 'default'}
+                            disabled={installed}
+                            onClick={() => {
+                              putWorkbenchPart(p);
+                              setCompareOpen(false);
+                              showToast(`Đã đổi sang ${p.name}`);
+                            }}
+                          >
+                            {installed ? 'Đang lắp' : 'Đổi sang món này'}
+                          </Button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Shared 2-Column Product Detail Dialog (Identical to Storefront) */}
+      <ProductDetailDialog
+        part={detailPart}
+        onClose={() => setDetailPart(null)}
+        context="workbench"
+        compatStatus={
+          detailPart && getSlotGroup(detailPart.category) === 'CORE'
+            ? quickCandidateCompat(detailPart, workbenchSlots)
+            : undefined
+        }
+        addingToCart={addSinglePartCartMutation.isPending}
+        onMountInWorkbench={(part) => putWorkbenchPart(part)}
+        onAddToCart={(part, quantity) =>
+          addSinglePartCartMutation.mutate({ componentId: part.id, quantity })
+        }
+      />
+
+      {/* Confirm Reset Workbench AlertDialog */}
+      <Dialog open={clearConfirmOpen} onOpenChange={setClearConfirmOpen}>
+        <DialogContent
+          role="alertdialog"
+          className="border-border bg-card text-card-foreground sm:max-w-[420px]"
+        >
+          <DialogHeader>
+            <DialogTitle>Làm mới toàn bộ bàn Tự lắp?</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Tất cả linh kiện đang chọn ở cả 3 tầng sẽ được gỡ về trạng thái trống 0/8.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setClearConfirmOpen(false)}>
+              Giữ lại
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                clearWorkbench();
+                setClearConfirmOpen(false);
+                showToast('Đã làm mới bàn Tự lắp');
+              }}
+            >
+              Xác nhận làm mới
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Save Custom Build Dialog */}
+      <Dialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen}>
+        <DialogContent className="border-border bg-card text-card-foreground sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle>Lưu cấu hình tự lắp</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Lưu đầy đủ linh kiện lõi PC, mở rộng và ngoại vi để so sánh hoặc đặt hàng sau.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <div>
+              <label className="field-label" htmlFor="wb-save-name">
+                Tên cấu hình
+              </label>
+              <Input
+                id="wb-save-name"
+                value={saveName}
+                onChange={(e) => setSaveName(e.target.value)}
+                className="bg-background"
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="wb-save-notes">
+                Ghi chú (tùy chọn)
+              </label>
+              <Input
+                id="wb-save-notes"
+                value={saveNotes}
+                onChange={(e) => setSaveNotes(e.target.value)}
+                className="bg-background"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setSaveDialogOpen(false)}>
+              Hủy
+            </Button>
+            <Button
+              type="button"
+              disabled={saveName.trim().length < 2 || saveBuildMutation.isPending}
+              onClick={() => saveBuildMutation.mutate()}
+            >
+              {saveBuildMutation.isPending ? 'Đang lưu...' : 'Xác nhận lưu'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

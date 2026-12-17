@@ -62,6 +62,19 @@ export function createCartRouter(prisma: PrismaClient) {
     }
   });
 
+  router.post('/upgrade', optionalAuth, validateBody(z.object({
+    items: z.array(z.object({
+      componentId: z.string().uuid().toLowerCase(), priceVnd: z.number().int().nonnegative(),
+    }).strict()).min(1).max(3),
+  }).strict()), async (req, res, next) => {
+    try {
+      if (!req.actor && !req.header('x-cart-session')?.trim()) {
+        throw new UnauthorizedAppError('CART_SESSION_REQUIRED', 'Thiếu phiên giỏ hàng.');
+      }
+      return sendOk(res, await commerce.addUpgrade(resolveCartOwner(req), req.body.items));
+    } catch (err) { return next(err); }
+  });
+
   router.post('/items', optionalAuth, validateBody(AddCartItemSchema), async (req, res, next) => {
     try {
       const cart = await commerce.addItem(resolveCartOwner(req), req.body);

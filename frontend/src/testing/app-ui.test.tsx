@@ -1,13 +1,21 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { App } from '../app/App';
+import { useAppStore } from '../stores/app-store';
 
 describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance', () => {
   beforeEach(() => {
+    useAppStore.setState({ activePage: 'home', user: null, token: null });
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.includes('/api/upgrades/search')) {
+          return new Response(JSON.stringify({ success: true, data: {
+            status: 'incomplete', baselineScore: null, plans: [], limited: false,
+            reasons: ['Chưa chọn bộ nguồn đang dùng.'],
+          } }));
+        }
         if (url.includes('/api/cart')) {
           return new Response(
             JSON.stringify({
@@ -78,6 +86,69 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
         return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
       }),
     );
+  });
+
+  it('clears companion consent when locked and discards the saved draft on logout', async () => {
+    useAppStore.setState({ activePage: 'upgrade', user: {
+      id: 'owner', email: 'owner@example.test', fullName: 'Owner', role: 'USER',
+    } });
+    const previous = fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(url).includes('/builds/saved')) return previous(url, init);
+      return new Response(JSON.stringify({ success: true, data: { items: [
+        { id: 'draft', customName: 'Test PC', build: { slots: [
+          { category: 'PSU', componentId: 'power', name: 'Test PSU' },
+          { category: 'MAINBOARD', componentId: 'board', name: 'Test board' },
+        ] } },
+      ] } }));
+    }));
+    render(<App />);
+    await screen.findByText('Test PC');
+    fireEvent.change(screen.getByLabelText('Nạp cấu hình đã lưu'), { target: { value: 'draft' } });
+    for (const name of ['bộ nguồn', 'bo mạch chủ']) {
+      const allow = screen.getByLabelText('Cho phép thay kèm ' + name);
+      const lock = screen.getByLabelText('Bắt buộc giữ ' + name);
+      fireEvent.click(allow);
+      expect(allow).toBeChecked();
+      fireEvent.click(lock);
+      expect(allow).toBeDisabled();
+      expect(allow).not.toBeChecked();
+      fireEvent.click(lock);
+      expect(allow).not.toBeChecked();
+    }
+    act(() => useAppStore.getState().logout());
+    await screen.findByText('Đăng nhập để nạp cấu hình đã lưu');
+    expect(screen.getByLabelText('Bộ nguồn')).toHaveValue('');
+    expect(screen.queryByText('Test board')).not.toBeInTheDocument();
+  });
+
+  it('finds a known component by name and resets consent after a motherboard change', async () => {
+    useAppStore.setState({ activePage: 'upgrade' });
+    render(<App />);
+    await screen.findByRole('option', { name: 'Intel Core i5-12400F' });
+    fireEvent.change(screen.getByLabelText('Tìm linh kiện theo tên'), { target: { value: '12400f' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Intel Core i5-12400F' }));
+    expect(screen.getByLabelText('Bộ xử lý')).toHaveValue('cpu-1');
+    expect(screen.getByLabelText(/Thêm SSD cùng mã/)).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Máy dùng đồ họa tích hợp'));
+    fireEvent.click(screen.getByLabelText(/Lắp card rời/));
+    expect(screen.getByLabelText(/Lắp card rời/)).toBeChecked();
+    fireEvent.change(screen.getByLabelText('Bo mạch chủ'), { target: { value: '' } });
+    expect(screen.getByLabelText(/Lắp card rời/)).not.toBeChecked();
+  });
+
+  it('opens PC upgrade, reports an incomplete machine, and clears the previous result after edits', async () => {
+    render(<App />);
+    const nav = screen.getByRole('navigation', { name: 'Điều hướng cửa hàng' });
+    fireEvent.click(within(nav).getByText('Nâng cấp PC'));
+    await screen.findByRole('option', { name: 'Intel Core i5-12400F' });
+    fireEvent.change(screen.getByLabelText('Bộ xử lý'), { target: { value: 'cpu-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Tìm phương án nâng cấp' }));
+    expect(await screen.findByText('Chưa đủ dữ liệu kiểm tra')).toBeInTheDocument();
+    expect(screen.getByText('So sánh trước và sau')).toHaveFocus();
+    expect(screen.getByText('Chưa chọn bộ nguồn đang dùng.')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Ngân sách (đồng)'), { target: { value: '6000000' } });
+    expect(screen.queryByText('Chưa đủ dữ liệu kiểm tra')).not.toBeInTheDocument();
   });
 
   it('renders Editorial Home first, switches to 3-tier Storefront, and opens centered product detail dialog', async () => {

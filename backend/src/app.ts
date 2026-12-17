@@ -13,6 +13,10 @@ import { createRecommendationsRouter } from './modules/requirement/presentation/
 import { createBuildsRouter } from './modules/buildHistory/index.js';
 import { createCartRouter, createOrdersRouter, createWebhooksRouter } from './modules/commerce/index.js';
 import { createAiAssistantRouter } from './modules/aiAssistant/index.js';
+import { createUpgradeRouter, UpgradeService } from './modules/upgrade/index.js';
+import { PrismaCatalogRepository } from './modules/catalog/index.js';
+import { CompatibilityEngine } from './modules/compatibility/index.js';
+import { ScoringEngine } from './modules/scoring/index.js';
 
 export interface AppOptions {
   prisma: PrismaClient;
@@ -48,6 +52,13 @@ export function createApp({ prisma, isShuttingDown }: AppOptions) {
   app.use('/api/orders', createOrdersRouter(prisma));
   app.use('/api/webhooks', createWebhooksRouter(prisma));
   app.use('/api/assistant', createAiAssistantRouter(prisma));
+  const compatibility = new CompatibilityEngine();
+  const scoring = new ScoringEngine();
+  app.use('/api/upgrades', createUpgradeRouter(new UpgradeService(
+    new PrismaCatalogRepository(prisma),
+    (build) => compatibility.evaluate(build),
+    (build) => scoring.score(build),
+  )));
 
   app.use(errorMiddleware);
   return app;

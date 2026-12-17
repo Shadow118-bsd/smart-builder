@@ -86,6 +86,35 @@ export class CommerceService {
     return { cartId: cart.id, items: enriched, totalAmountVnd };
   }
 
+  // Implements: BR-011. Retrying the same selection must not increase loose quantities.
+  async addUpgrade(owner: CartOwner, items: Array<{ componentId: string; priceVnd: number }>) {
+    const ids = items.map(i => i.componentId);
+    if (new Set(ids).size !== ids.length) throw new ValidationAppError('DUPLICATE_PART', 'Linh kiện bị trùng.');
+    const parts = await this.catalog.findComponentsByIds(ids);
+    const purchases = items.map(item => {
+      const part = parts.find(p => p.id === item.componentId);
+      if (!part?.isActive || part.priceVnd !== item.priceVnd || part.stockQuantity < 1) {
+        throw new ConflictAppError('UPGRADE_CHANGED', 'Giá hoặc tồn kho đã thay đổi. Hãy tìm lại phương án.');
+      }
+      return part;
+    });
+    const cart = await this.getOrCreateCart(owner);
+    await this.prisma.$transaction(async tx => {
+      const rows = await tx.cartItem.findMany({ where: { cartId: cart.id, componentId: { in: ids } } });
+      for (const part of purchases) {
+        const matches = rows.filter(row => row.componentId === part.id);
+        const loose = matches.some(row => !row.bundleBuildId);
+        if (matches.reduce((sum,row) => sum + row.quantity, loose ? 0 : 1) > part.stockQuantity) {
+          throw new ConflictAppError('OUT_OF_STOCK', 'Không đủ hàng cho tổng số lượng trong giỏ.');
+        }
+        if (!loose) await tx.cartItem.create({ data: {
+          cartId: cart.id, componentId: part.id, quantity: 1, unitPriceSnapshotVnd: part.priceVnd,
+        } });
+      }
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    return this.getCart(owner);
+  }
+
   async addItem(owner: CartOwner, input: { componentId: string; quantity: number }) {
     const part = await this.catalog.findComponentById(input.componentId);
     if (!part || !part.isActive) {
@@ -160,14 +189,14 @@ export class CommerceService {
       if (existing) {
         await this.prisma.cartItem.update({
           where: { id: existing.id },
-          data: { quantity: existing.quantity + 1, unitPriceSnapshotVnd: item.newPriceVnd },
+          data: { quantity: existing.quantity + (item.quantity ?? 1), unitPriceSnapshotVnd: item.newPriceVnd },
         });
       } else {
         await this.prisma.cartItem.create({
           data: {
             cartId: cart.id,
             componentId: item.componentId,
-            quantity: 1,
+            quantity: item.quantity ?? 1,
             bundleBuildId: buildId,
             unitPriceSnapshotVnd: item.newPriceVnd,
           },

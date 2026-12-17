@@ -160,6 +160,10 @@ sequenceDiagram
 ```
 
 ## 3. Core Entity State Machine (PCBuild, Order & AgentOrchestrator (Vòng Đời Kết Hợp))
+
+### Luồng Nâng cấp PC (FR-010)
+
+`UpgradePage → POST /api/upgrades/search → UpgradeService`. Thành phần lắp ghép tại `backend/src/app.ts` cấp các cổng đọc Danh mục và các phép tính Tương thích, Chấm điểm. Màn hình lấy cấu hình qua `GET /api/builds/saved` đã xác thực rồi chỉnh bản nháp trong phiên. Module nâng cấp chạy đọc và tính toán, không sở hữu bảng dữ liệu. Sau khi kiểm tra lại phương án, giao diện dùng Build History (`/builds/custom`, `/builds/:id/save`) để tạo bản mới hoặc Commerce (`POST /api/cart/upgrade`) để thêm riêng các món thay vào giỏ. [Hợp đồng HTTP](PC_UPGRADE_CONTRACT.md).
 ```mermaid
 stateDiagram-v2
   state "[Build] Đề xuất tạm (Draft)" as Build_Draft

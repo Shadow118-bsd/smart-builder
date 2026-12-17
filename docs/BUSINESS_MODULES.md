@@ -76,6 +76,10 @@
 
 ## 5. Core Workflows (4 Luồng Nghiệp Vụ Chính)
 
+### Nâng cấp PC đang sử dụng (FR-010 / BR-011)
+
+Khách chọn máy đang dùng từ danh mục hoặc nạp bản lưu của chính mình, chọn một trong mười mục tiêu và khóa các món cần giữ. Trả tối đa ba phương án thay hoặc lắp thêm 1–2 món, tối đa 3 khi đổi đồng thời CPU, bo mạch và RAM, chỉ tính tiền và tồn kho của món phải mua. Bộ nguồn và bo mạch chủ chỉ được thay kèm nếu cần và được cho phép. Kiểm toàn cấu hình sau thay, giữ linh kiện mở rộng, ngoại vi và chỉ đổi đồ họa tích hợp sang card rời khi được cho phép, rồi so điểm ước tính trước–sau. Phân tích máy hiện tại, chọn phương án theo chi phí, hiệu quả và mức tăng, cảnh báo khi lợi ích thấp và gợi ý điều chỉnh có căn cứ. Khách có thể mở bản sao trong Tự lắp, lưu bản mới khi đăng nhập hoặc thêm riêng món cần thay vào giỏ. Xem [hợp đồng](PC_UPGRADE_CONTRACT.md).
+
 * **`WF-001` — Trang chủ AI-first & Tư vấn Lai (`38/62` Studio):** Khách nhập prompt từ **Trang chủ (`/`)** hoặc khung Chat Trái $\to$ bóc tách Multi-Slot NLP cập nhật `RequirementState` $\to$ nếu thiếu ràng buộc cốt lõi, bật tối đa **3 câu hỏi Adaptive Interview (kèm nút Bỏ qua)** và hiển thị bản nháp tiến độ bên Canvas Phải $\to$ Solver (kèm **Two-Phase Split** nếu có Màn hình hoặc nhánh **iGPU**) giải cấu hình 3 tầng đạt `R1–R10` $\to$ Render lên **Canvas Chỉ-đọc bên phải** cùng hàng nút `Lưu · Sửa ở Tự lắp · Thêm vào giỏ` ngay dưới giá *(nếu `BUDGET_EXCEEDED`, hiển thị thẻ 3 phương án Trade-off)*.
 * **`WF-002` — Điều phối AI Agent & Giải mới liên tục:** Khung Chat Trái nhận câu chỉnh sửa tự nhiên $\to$ Intent Router / `agentOrchestrator` (≤ 4 bước, 10s, chống lặp) bóc ràng buộc mới (`REFINE` hoặc `RESET_NEW`) $\to$ Giải mới hoàn toàn 3 tầng và tóm tắt ngắn gọn (không lặp bảng FPS/nút thao tác đã có bên Canvas Phải) $\to$ Chỉ lưu vào `saved_builds` khi khách bấm Lưu (`confirmationToken` + JWT).
 * **`WF-003` — Xuất Cấu hình ra Giỏ hàng, Đặt đơn & Theo dõi 6 Trạng thái:**

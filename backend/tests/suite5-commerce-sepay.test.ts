@@ -7,6 +7,18 @@ import { ConflictAppError } from '../src/shared/errors/app-error.js';
 import { env } from '../src/shared/infrastructure/env.js';
 
 describe('Suite 5: Commerce ACID Stock, Export Revalidate & SePay Idempotency', () => {
+  it('rejects duplicate, stale or unavailable upgrade items before touching a cart', async () => {
+    const item = { componentId: 'gpu', priceVnd: 3000000 };
+    const part = { id: 'gpu', isActive: true, stockQuantity: 1, priceVnd: item.priceVnd };
+    const catalog = { findComponentsByIds: async () => [part] } as unknown as CatalogQueryPort;
+    const service = new CommerceService({} as PrismaClient, catalog, {} as InventoryPort, {} as BuildHistoryPort);
+    const owner = { userId: 'test' };
+    await expect(service.addUpgrade(owner, [item,item])).rejects.toMatchObject({ code: 'DUPLICATE_PART' });
+    await expect(service.addUpgrade(owner, [{ ...item, priceVnd: 1 }])).rejects.toMatchObject({ code: 'UPGRADE_CHANGED' });
+    part.stockQuantity = 0;
+    await expect(service.addUpgrade(owner, [item])).rejects.toMatchObject({ code: 'UPGRADE_CHANGED' });
+  });
+
   it('blocks exportBuildToCart with 409 PRICE_CHANGED_RECONFIRM until user confirms updated prices', async () => {
     const history: Partial<BuildHistoryPort> = {
       revalidateBuild: async () => ({

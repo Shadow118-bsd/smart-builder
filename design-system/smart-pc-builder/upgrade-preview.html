@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nâng cấp PC | SPC Hardware Studio</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#f6f1e9;color:#352a24;font:16px/1.55 system-ui,sans-serif}
+  header{padding:16px max(5vw,20px);border-bottom:1px solid #dfd2c1;background:#fffaf2;font-weight:750}
+  main{max-width:1100px;margin:auto;padding:32px 20px}
+  h1{font-size:clamp(28px,5vw,44px);margin:0}
+  h2{margin:0 0 12px;font-size:21px}
+  p{margin:7px 0 16px}
+  .layout{display:grid;grid-template-columns:1.25fr 1fr;gap:18px}
+  section{border:1px solid #dfd2c1;background:#fffaf2;border-radius:14px;padding:20px;margin-bottom:18px}
+  label{display:block;margin:8px 0;font-weight:600}
+  select,input:not([type=checkbox]),button{font:inherit;min-height:44px;border-radius:8px;padding:7px 12px;border:1px solid #b9a593;background:#fffdf8;color:inherit}
+  select,input:not([type=checkbox]){width:100%;display:block;margin-top:4px}
+  button{background:#573b2b;color:white;cursor:pointer;margin-top:10px}
+  .slots{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+  output{display:block;margin-top:12px;font-weight:700}
+  @media(max-width:650px){.layout,.slots{grid-template-columns:1fr}main{padding-top:20px}}
+</style>
+<header>SPC Hardware Studio <span aria-hidden="true">/</span> Nâng cấp PC</header>
+<main>
+  <h1>Nâng cấp PC đang dùng</h1>
+  <p>Chọn máy hiện tại và những món muốn giữ để tìm phương án theo ngân sách.</p>
+  <nav>01 · Máy hiện tại　 →　 02 · Nhu cầu　 →　 03 · So sánh</nav><details><summary>Cách xem cấu hình trên Windows</summary>Ctrl + Shift + Esc → Hiệu suất</details><form id="form">
+    <div class="layout">
+      <section>
+        <h2>Máy đang dùng</h2>
+        <label>Nạp cấu hình đã lưu <select><option>Chọn cấu hình</option><option>Máy chơi game ở nhà</option></select></label>
+        <div class="slots" id="slots"></div>
+        <label><input type="checkbox" id="lock" checked> Bắt buộc giữ bộ nguồn</label>
+      </section>
+      <section>
+        <h2>Điều kiện nâng cấp</h2>
+        <label>Nhu cầu <select id="goal"><option>Chơi game</option><option>Học tập / Văn phòng</option></select></label>
+        <label>Ngân sách (đồng) <input type="number" id="budget" min="1" required value="5000000"></label>
+        <label><input type="checkbox"> Cho phép thay kèm bộ nguồn</label>
+        <label><input type="checkbox"> Cho phép thay kèm bo mạch chủ</label>
+        <p>Lắp thêm · RAM / SSD / Card rời</p><output id="summary"></output>
+        <button>Tìm phương án nâng cấp</button>
+      </section>
+    </div>
+  </form>
+  <section id="result" hidden aria-live="polite">
+    <h2>So sánh trước và sau</h2>
+    <p>Ví dụ minh họa. Dữ liệu thật sẽ được tính từ danh mục và thông số của máy.</p>
+    <div id="details"></div>
+  </section>
+</main>
+<script>
+  const form = document.querySelector('#form');
+  const money = new Intl.NumberFormat('vi-VN');
+  const budget = document.querySelector('#budget'), goal = document.querySelector('#goal'), lock = document.querySelector('#lock');
+  for (const [name, part] of [['Bộ xử lý','Intel Core i5'],['Bo mạch chủ','Bo mạch chủ hiện tại'],['RAM','RAM 16 GB'],['Card đồ họa','Card đồ họa hiện tại'],['Bộ nguồn','Nguồn 550 W'],['Vỏ máy','Vỏ máy hiện tại'],['Tản nhiệt','Tản khí'],['Ổ lưu trữ','Ổ SSD 512 GB']]) {
+    const label = document.createElement('label'); label.textContent = name;
+    const select = document.createElement('select'); select.add(new Option(part)); select.add(new Option('Chưa xác định'));
+    label.append(select); document.querySelector('#slots').append(label);
+  }
+  function summarize() {
+    document.querySelector('#summary').textContent = goal.value + ' · ' + money.format(budget.value) + ' ₫' + (lock.checked ? ' · Giữ nguồn' : '');
+  }
+  summarize();
+  form.addEventListener('input', () => { summarize(); document.querySelector('#result').hidden = true; });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const result = document.querySelector('#result'); result.hidden = false;
+    document.querySelector('#details').textContent = Number(budget.value) < 4200000 ? 'Chưa có phương án trong ngân sách minh họa.' : 'Giữ các linh kiện đang dùng, thay card đồ họa · 4.200.000 ₫ · Điểm ước tính 50 → 64.';
+    result.scrollIntoView({block:'nearest'});
+  });
+  document.querySelector('#details').insertAdjacentHTML('afterend', '<p>Ưu tiên kiểm tra card đồ họa khi chơi game.</p><strong>Hiệu năng cao nhất · Đáng tiền nhất · Tiết kiệm nhất</strong><p>Đáng nâng cấp theo điểm ước tính</p><button type="button">Lưu bản mới</button> <button type="button">Mở trong Tự lắp</button> <button type="button">Thêm món cần thay</button>');
+</script>
+</html>

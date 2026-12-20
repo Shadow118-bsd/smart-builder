@@ -1,0 +1,170 @@
+# BẢNG THEO DÕI TIẾN ĐỘ — MEMBER 2 (MODULE 2)
+
+> **Phạm vi:** Sub-module **`catalog`** (Kho linh kiện 3 tầng, AI bóc tách thông số, điểm hiệu năng tự động, ACID tồn kho, Gian hàng & Quản trị kho) và Sub-module **`compatibility`** (10 luật tương thích `R1–R10`, nhánh `iGPU`, cảnh báo mềm).  
+> **Nhánh Git:** `Huy` (tracking `origin/Huy`)  
+> **Commit gần nhất:** `b177953` — `"Hoàn thành sub-module catalog"` (`22 files changed, +3465 / -439`)  
+> **Cập nhật lần cuối:** `2026-12-20`
+
+---
+
+## Tổng quan tiến độ
+
+| Sub-module | Trạng thái | Ghi chú |
+| :--- | :--- | :--- |
+| **`catalog`** (DB/Seed + Backend + Frontend + Test) | ✅ **Hoàn thành** | Đã commit & push lên nhánh `Huy` (`b177953`). |
+| **`compatibility`** (Backend engine + `suite1` + kiểm tra tích hợp Workbench) | ⏳ **Chưa làm / Đợt tiếp theo** | Chưa mở rộng test `useIgpu`, `R8–R10` và cảnh báo mềm mới. |
+
+---
+
+## 1. Chức năng đã hoàn thành (Sub-module `catalog`)
+
+### 1.1. Database & Seed dữ liệu chính thức 3 tầng (`backend/prisma/`)
+- **Thêm index tối ưu truy vấn:** `@@index([slotGroup, isActive])` trên bảng `Component` (`schema.prisma`).
+- **Gỡ bỏ hoàn toàn khối seed tạm `-TMP`:**
+  - Xóa `TEMP_SEED_COMPONENTS_M3`, gộp toàn bộ linh kiện Tầng 1/2/3 không trùng vào `SEED_COMPONENTS` (`catalog-data.ts`).
+  - Loại bỏ bản ghi trùng `MB-MSI-B760M-WIFI-TMP` (đã có `MB-MSI-B760M-D4`).
+  - Bổ sung đầy đủ `hasIntegratedGpu` / `igpuBenchmarkScore` cho cả 8 CPU.
+  - Giữ alias `ALL_SEED_COMPONENTS` trỏ về `SEED_COMPONENTS` để tương thích ngược.
+- **Chuẩn hóa `seed.ts`:**
+  - Dùng `getCategorySlotGroup(c.category)` thay vì fallback cứng `'CORE'`.
+  - Tự động soft-deactivate (`isActive: false`) các bản ghi cũ có `externalSku` kết thúc bằng `'-TMP'` khi chạy lại seed trên DB hiện có, tránh trùng thẻ sản phẩm.
+- **Cập nhật bàn giao:** Đánh dấu hoàn tất trong `TEMP_M3_SEED_NOTES.md` kèm bảng ánh xạ SKU cũ → chính thức.
+
+### 1.2. Backend Sub-module `catalog` (`backend/src/modules/catalog/`)
+- **Contracts (`contracts/index.ts`):** Bổ sung các field tùy chọn (không phá vỡ tương thích) `slotGroup?`, `tier?`, `includeInactive?` vào `CatalogFilter`.
+- **Repository & ACID Inventory (`infrastructure/prisma-catalog.repository.ts`):**
+  - Export `mapComponent` dùng chung (tránh rò rỉ Prisma entity).
+  - Hỗ trợ lọc theo `slotGroup`/`tier`, `includeInactive` và tìm theo `externalSku` trong tham số `q`.
+  - Bổ sung `updateComponent()` và `softDeleteComponent()`.
+  - Siết chặt `reserveStockAtomic` (`BR-008`): validate số lượng nguyên dương, gộp trùng dòng, **sắp xếp `componentId` tăng dần chống deadlock**, giữ nguyên `ConflictAppError` (HTTP **409**) cho `OUT_OF_STOCK` để bảo toàn hợp đồng với module `commerce` (Member 1).
+  - Siết chặt `releaseStock` (`BR-009`): atomic claim-then-increment (`RESERVED -> RELEASED` trước khi cộng lại tồn kho) chống cộng trùng khi gọi lặp.
+- **Adapter nhập hàng loạt JSON & CSV (`application/catalog-source.adapter.ts`):**
+  - Map đủ toàn bộ 15 cột Tầng 2/3 & `iGPU`, ép chuẩn `slotGroup: getCategorySlotGroup(item.category)`.
+  - Bọc batch upsert trong `$transaction`.
+  - Bảo vệ các linh kiện đã kiểm duyệt (`specVerified = true`) khỏi bị ghi đè thông số chưa kiểm duyệt.
+  - Bổ sung **nhập CSV đầy đủ (`parseCatalogCsv`)**: hỗ trợ RFC-4180 quotes, UTF-8 BOM, tự động ép kiểu số/boolean/mảng phân cách bởi `|` hoặc `;`.
+  - Tích hợp `BenchmarkResolverService` tự động tính điểm cho `CPU`/`GPU` khi chưa có `benchmarkScore` tường minh.
+- **AI Bóc tách thông số (`application/spec-extractor.service.ts`):**
+  - Mở rộng `ExtractedSpecSchema` bao phủ đủ 3 tầng + `iGPU`.
+  - Nâng cấp `deterministicExtractSpec` theo ngữ cảnh danh mục (sửa lỗi nhầm RAM sang VRAM và lỗi regex word-boundary cho `27"`).
+  - Bổ sung seam inject LLM runner, timeout `8000ms` và fallback có ghi log cảnh báo (`logger.warn`).
+  - Luôn ép `specVerified: false` để bắt buộc Admin kiểm duyệt lại.
+- **Domain tính điểm hiệu năng tự động (`domain/benchmark-resolver.service.ts` — mới):**
+  - Pure TypeScript domain service (`0%` Prisma/Express import).
+  - Chỉ tính điểm cho `CPU` và `GPU` (các loại khác trả `null`, `isEstimated: false`).
+  - **Lớp 1 (Chuẩn):** Tra bảng model chuẩn theo baseline hệ thống (`i5-12400F = 12000`, `RTX 3060 = 8800`) → `isEstimated: false`.
+  - **Lớp 2a (Ước lượng theo biến thể GPU):** Nhân hệ số hậu tố (`Ti` +18%, `SUPER` +14%, `XT` +14%, `XTX` +22%, ...) → `isEstimated: true`.
+  - **Lớp 2b (Ước lượng theo phân khúc giá):** Nội suy tuyến tính từ các linh kiện cùng loại đã có điểm chuẩn (clamp `[0.5x, 1.4x]`) → `isEstimated: true`.
+  - **Lớp 3:** Fallback an toàn `null`.
+- **Presentation / Routes (`presentation/catalog.routes.ts`):**
+  - Gỡ bỏ gọi trực tiếp `prisma.component.update` trong router, chuyển hết qua repository.
+  - Thêm `optionalAuth`: chỉ `ADMIN` mới được truyền `includeInactive=true` hoặc xem linh kiện đã ẩn theo ID.
+  - Validate `tier`, `slotGroup`, `specVerified`, và ràng buộc `minPrice <= maxPrice`.
+  - Thêm `isActive` vào `PATCH /api/catalog/components/:id` và thêm endpoint soft-delete `DELETE /api/catalog/components/:id`.
+  - Ghi structured Audit Log (6 field) cho thao tác ghi của Admin.
+  - Tự động resolve lại điểm hiệu năng trong `PATCH` khi bỏ trống `benchmarkScore` và (`existing.benchmarkScore === null`, hoặc đổi `name`/`category`, hoặc đang là `isEstimated` và đổi giá).
+- **Exports (`index.ts`):** Export `mapComponent`, `CatalogSourceAdapter`, `parseCatalogCsv`, `SpecExtractorService`, `deterministicExtractSpec`, `BenchmarkResolverService`, `BenchmarkResolution`, `BenchmarkPeer`.
+
+### 1.3. Frontend Gian hàng & Quản trị Kho (`frontend/src/`)
+- **Trang Gian hàng (`features/storefront/StorefrontPage.tsx`):**
+  - Đảo chiều nút lọc tồn kho từ `Chỉ còn hàng` (mặc định bật) sang **`Hiện sản phẩm hết hàng`** (mặc định tắt — không hiện sản phẩm hết hàng; khi tick vào sẽ hiện cả sản phẩm hết hàng; giữ nguyên contract backend `inStockOnly=true`).
+- **Trang Kho linh kiện Admin (`features/admin/AdminPage.tsx`):**
+  - Bổ sung bộ lọc tầng (`#adm-tier-filter`) và lọc loại linh kiện (`#adm-cat-filter`) dùng Radix `Select` có chia nhóm `SelectGroup` / `SelectLabel` / `SelectSeparator` (bỏ hậu tố tầng lặp lại ở từng dòng).
+  - Khi chọn tầng → `#adm-cat-filter` chỉ hiển thị linh kiện thuộc tầng đó. Khi chọn 1 loại cụ thể → khóa `#adm-tier-filter` nhưng **không ghi đè** giá trị đang hiển thị.
+  - Bổ sung toggle `Hiện món đã ẩn` (`?includeInactive=true`).
+  - Xóa dòng subtitle thừa `"Quản lý toàn bộ 57 SKU: Lõi PC, Mở rộng nội bộ và Màn hình / Ngoại vi"` dưới tiêu đề `Kho linh kiện 3 tầng`.
+  - **Input số thân thiện tiếng Việt:** Chuyển giá/tồn kho (`newPrice`, `newStock`, `editPrice`, `editStock`) sang `string` + `type="text" inputMode="numeric"` với định dạng dấu chấm hàng nghìn tự động (`10.000`, `8.500.000`), xử lý triệt để lỗi dính số `0` và lỗi `step` HTML5.
+  - **Hộp thoại Sửa:** Sửa tên, giá, tồn kho, đường dẫn ảnh, `specVerified`; hiển thị thẻ **Điểm hiệu năng** chỉ đọc (read-only) tối giản: chỉ hiện nhãn **`Điểm hiệu năng`**, con số đã format và badge **`Chuẩn` / `Ước lượng`** (đã bỏ input nhập tay, `"(Hệ thống tự tính)"`, `"PassMark"`, và dòng `"Scaled..."`).
+  - **Hộp thoại Thêm:** Ảnh mặc định theo `defaultImageUrlForCategory`, hiển thị chip đầy đủ từ `extract-spec`, công tắc `Đã kiểm duyệt thông số` (đã bỏ banner giải thích tự tính điểm theo yêu cầu).
+  - **Hộp thoại Nhập hàng loạt JSON/CSV:** Chuyển đổi JSON ↔ CSV, nút chọn file `.json/.csv/.txt`, sửa contract phản hồi khớp backend (`{ sourceName, totalProcessed, created, updated }`), sửa tràn ngang bằng `[field-sizing:fixed] h-48 w-full min-w-0 resize-y overflow-auto break-words` và `sm:max-w-[600px] overflow-x-hidden`.
+  - **Soft-delete & Khôi phục:** Đổi icon nút `Ẩn` từ `Trash2` sang **`EyeOff`**, bắt buộc xác nhận qua `AlertDialog` (`role="alertdialog"`), kèm nút `Khôi phục` (`PATCH { isActive: true }`).
+- **UI Primitives & CSS:**
+  - Tạo mới `components/ui/select.tsx` (shadcn/ui style trên `radix-ui`): xử lý chống tràn & tự cuộn dọc trang bằng `max-h-[min(320px,var(--radix-select-content-available-height))]` và `collisionPadding={12}`.
+  - Cập nhật `styles/tokens.css`: thêm rule `html body[data-scroll-locked]` ép `--removed-body-scroll-bar-size: 0px !important; margin-right: 0px !important; padding-right: 0px !important;` để chặn giật co màn hình ngang do `react-remove-scroll`.
+- **Format & Types (`lib/format.ts`, `lib/types.ts`):**
+  - Thêm `isActive?`, `benchmarkSource?`, `estimationMethod?` vào `ComponentItem`.
+  - Sửa `case 'CASE'` đọc `maxGpuLengthMm`.
+  - Thêm `defaultImageUrlForCategory()` (tránh ảnh 404 SVG cho Tầng 2/3).
+  - Tách `EXPANSION_TYPE_LABELS` Việt hóa (`WIFI_PCIE` → `Card thu sóng Wi-Fi`, ...) dùng chung cho `partSpecLine` và `partFullSpecs`, bổ sung nhãn `iGPU`, Tầng 2, Tầng 3.
+
+### 1.4. Kiểm thử tự động
+- **Tạo mới `backend/tests/suite-catalog.test.ts` (7 nhóm test):** Seed 3 tầng, query/filter + RBAC `includeInactive`, Admin CRUD/soft-delete/`.strict()`/`SafeImageUrlSchema`, JSON+CSV import & bảo vệ `specVerified`, SpecExtractor category-aware + LLM timeout fallback, ACID concurrency/idempotency/sort chống deadlock, và `BenchmarkResolverService` + end-to-end `POST /api/catalog/components`.
+- **Cập nhật `backend/tests/suite2-scoring-solver.test.ts`:** Đổi các chuỗi SKU `-TMP` sang SKU chính thức.
+- **Cập nhật `frontend/src/testing/app-ui.test.tsx`:** Reset `authModalOpen: false` trong `beforeEach`; bổ sung 2 test mới (Storefront hiển thị `maxGpuLengthMm` của Case & thông số Monitor với `QueryClient` mới; Admin Inventory soft-delete `AlertDialog` & toast nhập CSV `created`/`updated`).
+
+---
+
+## 2. Chi tiết 22 file đã tạo mới & chỉnh sửa (Commit `b177953`)
+
+| Nhóm | File | Thao tác | Biến động dòng |
+| :--- | :--- | :--- | :--- |
+| **Database / Prisma** | [schema.prisma](file:///c:/Users/tiger/Documents/smart-builder/backend/prisma/schema.prisma) | Sửa | `1` (thêm `@@index([slotGroup, isActive])`) |
+| **Database / Prisma** | [catalog-data.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/prisma/catalog-data.ts) | Sửa | `223` (gỡ `-TMP`, gộp seed 3 tầng + `iGPU`) |
+| **Database / Prisma** | [seed.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/prisma/seed.ts) | Sửa | `17` (`getCategorySlotGroup`, ẩn `-TMP` cũ) |
+| **Database / Prisma** | [TEMP_M3_SEED_NOTES.md](file:///c:/Users/tiger/Documents/smart-builder/backend/prisma/TEMP_M3_SEED_NOTES.md) | Sửa | `26` (đánh dấu hoàn tất, bảng SKU mapping) |
+| **Backend `catalog`** | [contracts/index.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/catalog/contracts/index.ts) | Sửa | `3` (thêm `slotGroup?`, `tier?`, `includeInactive?`) |
+| **Backend `catalog`** | [domain/benchmark-resolver.service.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/catalog/domain/benchmark-resolver.service.ts) | **Tạo mới** | `249` (resolve điểm CPU/GPU 3 lớp thuần TS) |
+| **Backend `catalog`** | [application/catalog-source.adapter.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/catalog/application/catalog-source.adapter.ts) | Sửa | `415` (15 cột 3 tầng, `$transaction`, `parseCatalogCsv`, bảo vệ `specVerified`) |
+| **Backend `catalog`** | [application/spec-extractor.service.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/catalog/application/spec-extractor.service.ts) | Sửa | `309` (category-aware, regex `27"`, LLM timeout `8000ms` + fallback) |
+| **Backend `catalog`** | [infrastructure/prisma-catalog.repository.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/catalog/infrastructure/prisma-catalog.repository.ts) | Sửa | `82` (`mapComponent`, filter 3 tầng/SKU, soft-delete, ACID deadlock-free) |
+| **Backend `catalog`** | [presentation/catalog.routes.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/catalog/presentation/catalog.routes.ts) | Sửa | `176` (`optionalAuth`, `DELETE` soft-delete, validation, 6-field Audit Log) |
+| **Backend `catalog`** | [index.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/catalog/index.ts) | Sửa | `6` (export các service/helper mới) |
+| **Backend Tests** | [suite-catalog.test.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/tests/suite-catalog.test.ts) | **Tạo mới** | `765` (7 nhóm test đầy đủ cho `catalog`) |
+| **Backend Tests** | [suite2-scoring-solver.test.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/tests/suite2-scoring-solver.test.ts) | Sửa | `16` (đổi SKU `-TMP` sang SKU chính thức) |
+| **Frontend** | [components/ui/select.tsx](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/components/ui/select.tsx) | **Tạo mới** | `178` (`Select` Radix + chống tràn/tự cuộn dọc) |
+| **Frontend** | [features/admin/AdminPage.tsx](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/features/admin/AdminPage.tsx) | Sửa | `725` (tab Kho linh kiện & dialogs Thêm/Sửa/Import/Ẩn) |
+| **Frontend** | [features/storefront/StorefrontPage.tsx](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/features/storefront/StorefrontPage.tsx) | Sửa | `14` (nút `Hiện sản phẩm hết hàng`, mặc định tắt) |
+| **Frontend** | [lib/format.ts](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/lib/format.ts) | Sửa | `61` (`maxGpuLengthMm`, default image, nhãn Việt hóa) |
+| **Frontend** | [lib/types.ts](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/lib/types.ts) | Sửa | `3` (field `isActive?`, `benchmarkSource?`, `estimationMethod?`) |
+| **Frontend** | [styles/tokens.css](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/styles/tokens.css) | Sửa | `7` (chặn giật layout ngang `react-remove-scroll`) |
+| **Frontend Tests** | [testing/app-ui.test.tsx](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/testing/app-ui.test.tsx) | Sửa | `207` (reset `authModalOpen`, thêm 2 test Storefront & Admin) |
+| **Tài liệu** | [docs/member2/index.md](file:///c:/Users/tiger/Documents/smart-builder/docs/member2/index.md) | **Tạo mới** | `69` (hướng dẫn đọc tài liệu dự án) |
+| **Tài liệu** | [docs/member2/module2-engineering-spec.md](file:///c:/Users/tiger/Documents/smart-builder/docs/member2/module2-engineering-spec.md) | **Tạo mới** | `352` (đặc tả kỹ thuật chuyên sâu Module 2) |
+
+---
+
+## 3. Các hạng mục còn lại / Chưa hoàn thành (Đợt tiếp theo)
+
+### 3.1. Sub-module `compatibility` & tích hợp Workbench
+- [ ] Rà soát & hoàn thiện `backend/src/modules/compatibility/` cho đầy đủ:
+  - 10 luật tương thích `R1–R10`
+  - Nhánh `useIgpu` (CPU có đồ họa tích hợp)
+  - 5 cảnh báo mềm (gồm `WARN_REDUNDANT_WIFI`, `WARN_MONITOR_RES_GPU_MISMATCH`)
+  - 4 trạng thái `verificationStatus` (`VERIFIED` vs `PARTIAL`, ...)
+- [ ] Mở rộng `backend/tests/suite1-compatibility.test.ts` phủ đủ `useIgpu`, `R8–R10`, `WARN_REDUNDANT_WIFI`, `WARN_MONITOR_RES_GPU_MISMATCH` (mục tiêu Coverage ≥ 90%).
+- [ ] Kiểm tra tích hợp `POST /api/compatibility/check` trên `frontend/src/features/workbench/WorkbenchPage.tsx` (cảnh báo khe xung đột tiếng Việt tự nhiên, không lộ mã nội bộ `R1–R10` hay `PARTIAL`, chặn lưu/thêm giỏ khi không tương thích).
+
+### 3.2. Checklist Definition of Done (theo [module2-engineering-spec.md](./module2-engineering-spec.md) §2.10)
+- [x] **Sub-module `catalog` Backend:** API 3 tầng, lọc `slotGroup`/`tier`/`specVerified`/`includeInactive`, soft-delete Admin, `CatalogSourceAdapter` (JSON + CSV, 15 cột 3 tầng), `SpecExtractorService`, `BenchmarkResolverService`, `InventoryPort` ACID Atomic.
+- [ ] **Sub-module `compatibility` Backend:** Rà soát và nghiệm thu `CompatibilityEngine` (`R1–R10`, `useIgpu`, 5 cảnh báo mềm).
+- [x] **Seed dữ liệu mẫu:** `catalog-data.ts` & `seed.ts` sạch `-TMP`, idempotent, đủ 3 tầng và `workloads`.
+- [x] **Kiểm thử `catalog`:** `suite-catalog.test.ts` (concurrency/idempotency/deadlock/CSV/RBAC/benchmark) và 2 test UI Storefront/Admin pass.
+- [ ] **Kiểm thử `compatibility` (`suite1`):** Mở rộng đủ `R8–R10`, `useIgpu`, cảnh báo mềm, đạt Coverage ≥ 90%.
+- [x] **Frontend Catalog & Admin:** `StorefrontPage.tsx`, tab Kho linh kiện `AdminPage.tsx`, `select.tsx`, `format.ts` đã build & pass test.
+- [ ] **Frontend Workbench (kiểm tra cuối):** Xác nhận tích hợp `/api/compatibility/check` trên `WorkbenchPage.tsx` sau khi xong `suite1`.
+
+---
+
+## 4. Kết quả kiểm thử (Verification), Ranh giới Team & Ghi chú triển khai
+
+### 4.1. Kết quả chạy kiểm thử tự động
+- **Backend** *(chạy ở lần kiểm thử backend gần nhất trước khi tách commit `b177953`)*:
+  - `npm run typecheck`: **PASS** (0 lỗi)
+  - `npm test`: **PASS** — **7/7 test files, 59/59 tests**
+- **Frontend** *(chạy sau lần sửa cuối `StorefrontPage.tsx` trước commit `b177953`)*:
+  - `npm run typecheck`: **PASS** (0 lỗi)
+  - `npm test`: **PASS** — **1/1 file, 8/8 tests**
+  - `npm run build`: **PASS** (`dist/` build thành công trong `3.32s`, exit code `0`)
+
+### 4.2. Ranh giới trách nhiệm đã tuân thủ
+- **Không chạm** code của Member 1 (`commerce`, `auth`, `aiAssistant`, tab Tổng quan & tab Đơn hàng trong `AdminPage.tsx`).
+- **Không chạm** logic `compatibility` engine hay logic `scoring`/`optimization`/`buildHistory`/`upgrade` của Member 3 (chỉ cập nhật chuỗi SKU `-TMP` trong `suite2-scoring-solver.test.ts`).
+- **Bảo toàn hợp đồng API:** Giữ `OUT_OF_STOCK` trả `ConflictAppError` (HTTP **409**) cho `commerce`.
+- **UX Copy sạch:** Không lộ mã nội bộ (`R1–R10`, `VERIFIED`, `PARTIAL`, `CORE`, `EXPANSION`, `PERIPHERAL`, `WIFI_PCIE`) trên giao diện người mua.
+
+### 4.3. Lưu ý triển khai Docker & Git
+- **Rebuild giao diện trên Docker sau khi kéo code:**
+  - Nếu chỉ đổi Frontend: `docker compose up --build -d frontend` rồi hard-refresh (`Ctrl + Shift + R`).
+  - Nếu đổi cả Backend/Seed: `docker compose up --build -d backend frontend`.
+- **Kiểm tra UI thực tế trên trình duyệt:** Chưa tự động kiểm thử trực quan bằng trình duyệt đối với hành vi cuộn `Select` mới và đảo chiều `Hiện sản phẩm hết hàng` — nên xác nhận nhanh sau khi rebuild container `frontend`.
+- **Trạng thái Git của file này:** `docs/member2/member2_tracking.md` được tạo **sau** commit `b177953`, hiện đang là file mới chưa commit/push. Hãy commit và push lên nhánh `Huy` nếu muốn lưu kèm trên GitHub.

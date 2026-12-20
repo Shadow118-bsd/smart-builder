@@ -1,5 +1,5 @@
 import { sumAddonsWatts } from '../../../shared/utils/addon-power.js';
-import type { ComponentRecord } from '../../catalog/contracts/index.js';
+import type { ComponentCategory, ComponentRecord } from '../../catalog/contracts/index.js';
 import type {
   BuildSlotsInput,
   CompatibilityCheckOutput,
@@ -8,6 +8,25 @@ import type {
   RuleId,
 } from '../contracts/index.js';
 
+const CATEGORY_VN_LABELS: Record<ComponentCategory, string> = {
+  CPU: 'CPU',
+  MAINBOARD: 'MAINBOARD',
+  RAM: 'RAM',
+  GPU: 'GPU',
+  PSU: 'NGUỒN',
+  CASE: 'VỎ MÁY',
+  COOLER: 'TẢN NHIỆT',
+  SSD: 'SSD',
+  HDD: 'Ổ cứng HDD',
+  CASE_FAN: 'Quạt thùng máy',
+  EXPANSION_CARD: 'Card mở rộng',
+  MONITOR: 'Màn hình',
+  KEYBOARD: 'Bàn phím',
+  MOUSE: 'Chuột',
+  AUDIO: 'Tai nghe / Loa',
+};
+
+// Implements: BR-001, BR-002, BR-004
 export class CompatibilityEngine {
   evaluate(slots: BuildSlotsInput): CompatibilityCheckOutput {
     const checkedRules: RuleId[] = [];
@@ -43,7 +62,7 @@ export class CompatibilityEngine {
           issues.push({
             ruleId: 'R1',
             severity: 'ERROR',
-            message: `CPU (${slots.cpu.socket}) không khớp socket với bo mạch chủ (${slots.mainboard.socket}).`,
+            message: `CPU (${slots.cpu.socket}) không tương thích với MAINBOARD (${slots.mainboard.socket}).`,
           });
         }
       } else {
@@ -66,13 +85,14 @@ export class CompatibilityEngine {
           issues.push({
             ruleId: 'R2',
             severity: 'ERROR',
-            message: `RAM chuẩn ${slots.ram.ramType} không tương thích với bo mạch chủ hỗ trợ ${slots.mainboard.ramType}.`,
+            message: `RAM (${slots.ram.ramType}) không tương thích với MAINBOARD (${slots.mainboard.ramType}).`,
           });
-        } else if (slots.ram.ramSticks > slots.mainboard.ramSlots) {
+        }
+        if (slots.ram.ramSticks > slots.mainboard.ramSlots) {
           issues.push({
             ruleId: 'R2',
             severity: 'ERROR',
-            message: `Số thanh RAM (${slots.ram.ramSticks}) vượt quá số khe trên bo mạch chủ (${slots.mainboard.ramSlots}).`,
+            message: `RAM vượt quá số khe của MAINBOARD (${slots.ram.ramSticks}/${slots.mainboard.ramSlots} khe).`,
           });
         }
       } else {
@@ -90,7 +110,7 @@ export class CompatibilityEngine {
           issues.push({
             ruleId: 'R3',
             severity: 'ERROR',
-            message: `Vỏ máy không hỗ trợ kích cỡ bo mạch chủ ${slots.mainboard.formFactor}.`,
+            message: `MAINBOARD (${slots.mainboard.formFactor}) không vừa VỎ MÁY.`,
           });
         }
       } else {
@@ -103,15 +123,15 @@ export class CompatibilityEngine {
     // R4: include the retained internal expansion load in both graphics modes.
     const baseWatts = 70 + sumAddonsWatts(slots.addons);
     if (useIgpuMode) {
+      if (slots.cpu?.hasIntegratedGpu === false) {
+        issues.push({
+          ruleId: 'R4',
+          severity: 'ERROR',
+          message: 'CPU không có đồ họa tích hợp (iGPU), cần gắn GPU rời hoặc đổi CPU.',
+        });
+      }
       if (slots.cpu && slots.psu) {
-        if (slots.cpu.hasIntegratedGpu === false) {
-          checkedRules.push('R4');
-          issues.push({
-            ruleId: 'R4',
-            severity: 'ERROR',
-            message: `CPU "${slots.cpu.name}" không tích hợp đồ họa (iGPU), cần lắp card đồ họa rời hoặc đổi CPU có iGPU.`,
-          });
-        } else if (slots.cpu.hasIntegratedGpu == null) {
+        if (slots.cpu.hasIntegratedGpu == null) {
           hasUnverifiedRule = true;
         } else if (slots.psu.psuWattage !== null && slots.cpu.tdpWatts !== null) {
           checkedRules.push('R4');
@@ -120,15 +140,17 @@ export class CompatibilityEngine {
             issues.push({
               ruleId: 'R4',
               severity: 'ERROR',
-              message: `Công suất nguồn (${slots.psu.psuWattage}W) thấp hơn mức tải yêu cầu (${requiredWattage}W).`,
+              message: `NGUỒN (${slots.psu.psuWattage}W) không đủ tải hệ thống (cần ${requiredWattage}W).`,
             });
           }
         } else {
           hasUnverifiedRule = true;
-          warnings.push({
-            code: 'WARN_UNKNOWN_TDP',
-            message: 'Thiếu thông số công suất TDP của CPU nên chưa xác minh được tải nguồn.',
-          });
+          if (slots.cpu.tdpWatts === null) {
+            warnings.push({
+              code: 'WARN_UNKNOWN_TDP',
+              message: 'Thiếu công suất TDP của CPU nên chưa kiểm tra được tải NGUỒN.',
+            });
+          }
         }
       } else {
         hasUnverifiedRule = true;
@@ -145,15 +167,17 @@ export class CompatibilityEngine {
           issues.push({
             ruleId: 'R4',
             severity: 'ERROR',
-            message: `Công suất nguồn (${slots.psu.psuWattage}W) thấp hơn mức tải yêu cầu (${requiredWattage}W).`,
+            message: `NGUỒN (${slots.psu.psuWattage}W) không đủ tải hệ thống (cần ${requiredWattage}W).`,
           });
         }
       } else {
         hasUnverifiedRule = true;
-        warnings.push({
-          code: 'WARN_UNKNOWN_TDP',
-          message: 'Thiếu thông số công suất TDP của CPU hoặc GPU nên chưa xác minh được tải nguồn.',
-        });
+        if (slots.cpu.tdpWatts === null || slots.gpu.tdpWatts === null) {
+          warnings.push({
+            code: 'WARN_UNKNOWN_TDP',
+            message: 'Thiếu công suất TDP của CPU hoặc GPU nên chưa kiểm tra được tải NGUỒN.',
+          });
+        }
       }
     } else {
       hasUnverifiedRule = true;
@@ -168,7 +192,7 @@ export class CompatibilityEngine {
             issues.push({
               ruleId: 'R5',
               severity: 'ERROR',
-              message: 'Bộ nguồn thiếu đầu cắm cấp nguồn CPU EPS 8-pin.',
+              message: 'NGUỒN thiếu đầu cấp nguồn cho CPU (EPS 8-pin).',
             });
           }
         } else {
@@ -190,21 +214,22 @@ export class CompatibilityEngine {
           issues.push({
             ruleId: 'R5',
             severity: 'ERROR',
-            message: 'Bộ nguồn thiếu đầu cắm cấp nguồn CPU EPS 8-pin.',
+            message: 'NGUỒN thiếu đầu cấp nguồn cho CPU (EPS 8-pin).',
           });
-        } else if (slots.gpu.has12vhpwr) {
+        }
+        if (slots.gpu.has12vhpwr) {
           if (!slots.psu.has12vhpwr && slots.psu.pcie8PinCount < 2) {
             issues.push({
               ruleId: 'R5',
               severity: 'ERROR',
-              message: 'Bộ nguồn không có đầu cắm 12VHPWR hoặc đủ 2 đầu PCIe 8-pin cho card đồ họa.',
+              message: 'NGUỒN thiếu đầu cấp nguồn cho GPU (12VHPWR hoặc 2× PCIe 8-pin).',
             });
           }
         } else if (slots.psu.pcie8PinCount < slots.gpu.pcie8PinCount) {
           issues.push({
             ruleId: 'R5',
             severity: 'ERROR',
-            message: `Bộ nguồn chỉ có ${slots.psu.pcie8PinCount} đầu PCIe 8-pin, không đủ ${slots.gpu.pcie8PinCount} đầu cho card đồ họa.`,
+            message: `NGUỒN thiếu đầu cấp nguồn cho GPU (${slots.psu.pcie8PinCount}/${slots.gpu.pcie8PinCount} PCIe 8-pin).`,
           });
         }
       } else {
@@ -228,7 +253,7 @@ export class CompatibilityEngine {
           issues.push({
             ruleId: 'R6',
             severity: 'ERROR',
-            message: `Chiều dài card đồ họa (${slots.gpu.gpuLengthMm}mm) vượt quá không gian vỏ máy (${slots.casePart.maxGpuLengthMm}mm).`,
+            message: `GPU (${slots.gpu.gpuLengthMm}mm) không vừa VỎ MÁY (tối đa ${slots.casePart.maxGpuLengthMm}mm).`,
           });
         }
       } else {
@@ -239,49 +264,59 @@ export class CompatibilityEngine {
     }
 
     // R7: Cooler <-> CPU Socket & Case Height / Radiator Clearance
-    if (slots.cooler && slots.cpu && slots.casePart) {
-      const socketKnown = Boolean(slots.cpu.socket && slots.cooler.supportedSockets.length > 0);
-      const isAio = slots.cooler.coolerType === 'AIO';
-      const clearanceKnown = isAio
-        ? Boolean(
-            slots.cooler.radiatorSizeMm !== null &&
-              slots.casePart.supportedRadiatorSizesMm.length > 0,
-          )
-        : Boolean(
-            slots.cooler.coolerHeightMm !== null && slots.casePart.maxCoolerHeightMm !== null,
-          );
+    const isAio = slots.cooler?.coolerType === 'AIO';
+    const socketKnown = Boolean(
+      slots.cpu?.socket && slots.cooler && slots.cooler.supportedSockets.length > 0,
+    );
+    const clearanceKnown = Boolean(
+      slots.cooler &&
+        slots.casePart &&
+        slots.cooler.coolerType &&
+        (isAio
+          ? slots.cooler.radiatorSizeMm !== null &&
+            slots.casePart.supportedRadiatorSizesMm.length > 0
+          : slots.cooler.coolerHeightMm !== null && slots.casePart.maxCoolerHeightMm !== null),
+    );
 
-      if (socketKnown && clearanceKnown && slots.cooler.coolerType) {
-        checkedRules.push('R7');
-        if (slots.cpu.socket && !slots.cooler.supportedSockets.includes(slots.cpu.socket)) {
+    if (slots.cooler && slots.cpu && socketKnown && slots.cpu.socket) {
+      if (!slots.cooler.supportedSockets.includes(slots.cpu.socket)) {
+        issues.push({
+          ruleId: 'R7',
+          severity: 'ERROR',
+          message: `TẢN NHIỆT không tương thích với CPU (${slots.cpu.socket}).`,
+        });
+      }
+    }
+
+    if (slots.cooler && slots.casePart && slots.cooler.coolerType) {
+      if (
+        isAio &&
+        slots.cooler.radiatorSizeMm !== null &&
+        slots.casePart.supportedRadiatorSizesMm.length > 0
+      ) {
+        if (!slots.casePart.supportedRadiatorSizesMm.includes(slots.cooler.radiatorSizeMm)) {
           issues.push({
             ruleId: 'R7',
             severity: 'ERROR',
-            message: `Tản nhiệt không hỗ trợ chân cắm CPU ${slots.cpu.socket}.`,
-          });
-        } else if (isAio && slots.cooler.radiatorSizeMm !== null) {
-          if (!slots.casePart.supportedRadiatorSizesMm.includes(slots.cooler.radiatorSizeMm)) {
-            issues.push({
-              ruleId: 'R7',
-              severity: 'ERROR',
-              message: `Vỏ máy không hỗ trợ két nước kích thước ${slots.cooler.radiatorSizeMm}mm.`,
-            });
-          }
-        } else if (
-          !isAio &&
-          slots.cooler.coolerHeightMm !== null &&
-          slots.casePart.maxCoolerHeightMm !== null &&
-          slots.cooler.coolerHeightMm > slots.casePart.maxCoolerHeightMm
-        ) {
-          issues.push({
-            ruleId: 'R7',
-            severity: 'ERROR',
-            message: `Chiều cao tản nhiệt (${slots.cooler.coolerHeightMm}mm) vượt giới hạn vỏ máy (${slots.casePart.maxCoolerHeightMm}mm).`,
+            message: `TẢN NHIỆT nước (${slots.cooler.radiatorSizeMm}mm) không vừa VỎ MÁY.`,
           });
         }
-      } else {
-        hasUnverifiedRule = true;
+      } else if (
+        !isAio &&
+        slots.cooler.coolerHeightMm !== null &&
+        slots.casePart.maxCoolerHeightMm !== null &&
+        slots.cooler.coolerHeightMm > slots.casePart.maxCoolerHeightMm
+      ) {
+        issues.push({
+          ruleId: 'R7',
+          severity: 'ERROR',
+          message: `TẢN NHIỆT (${slots.cooler.coolerHeightMm}mm) cao hơn VỎ MÁY (tối đa ${slots.casePart.maxCoolerHeightMm}mm).`,
+        });
       }
+    }
+
+    if (slots.cooler && slots.cpu && slots.casePart && socketKnown && clearanceKnown && slots.cooler.coolerType) {
+      checkedRules.push('R7');
     } else {
       hasUnverifiedRule = true;
     }
@@ -298,7 +333,7 @@ export class CompatibilityEngine {
           issues.push({
             ruleId: 'R8',
             severity: 'ERROR',
-            message: `Số lượng ổ cứng HDD 3.5" (${hddQty}) vượt quá số khay chứa của vỏ máy (${slots.casePart.driveBays35}).`,
+            message: `Ổ cứng HDD vượt quá khay chứa của VỎ MÁY (${hddQty}/${slots.casePart.driveBays35} khay).`,
           });
         }
       } else {
@@ -316,7 +351,7 @@ export class CompatibilityEngine {
           issues.push({
             ruleId: 'R9',
             severity: 'ERROR',
-            message: `Số lượng quạt thùng máy (${fanQty}) vượt quá giới hạn vị trí lắp của vỏ máy (${slots.casePart.maxFans120mm}).`,
+            message: `Quạt thùng máy vượt quá chỗ lắp của VỎ MÁY (${fanQty}/${slots.casePart.maxFans120mm} vị trí).`,
           });
         }
       } else {
@@ -333,19 +368,19 @@ export class CompatibilityEngine {
           issues.push({
             ruleId: 'R10',
             severity: 'ERROR',
-            message: `Số card mở rộng (${expansionQty}) vượt quá số khe PCIe trống của bo mạch chủ (${slots.mainboard.availablePcieSlots}).`,
+            message: `Card mở rộng vượt quá khe PCIe của MAINBOARD (${expansionQty}/${slots.mainboard.availablePcieSlots} khe).`,
           });
         }
       } else {
         hasUnverifiedRule = true;
       }
       const hasWifiCard = expansionAddons.some((a) =>
-        (a.component.expansionType ?? a.component.name).toUpperCase().includes('WIFI'),
+        /WI-?FI/i.test(`${a.component.expansionType ?? ''} ${a.component.name}`),
       );
       if (hasWifiCard && slots.mainboard?.hasIntegratedWifi) {
         warnings.push({
           code: 'WARN_REDUNDANT_WIFI',
-          message: 'Bo mạch chủ đã tích hợp sẵn Wi-Fi, bạn có thể bỏ card Wi-Fi rời để tiết kiệm chi phí.',
+          message: 'MAINBOARD đã tích hợp sẵn Wi-Fi, không cần thêm Card mở rộng Wi-Fi.',
         });
       }
     }
@@ -355,7 +390,13 @@ export class CompatibilityEngine {
     for (const periph of peripherals) {
       if (periph.category === 'MONITOR') {
         const res = (periph.resolution ?? '').toUpperCase();
-        const isHighRes = res.includes('2K') || res.includes('1440') || res.includes('4K') || res.includes('2160');
+        const isHighRes =
+          res.includes('2K') ||
+          res.includes('1440') ||
+          res.includes('QHD') ||
+          res.includes('4K') ||
+          res.includes('2160') ||
+          res.includes('UHD');
         const isHighRefresh = (periph.refreshRateHz ?? 0) >= 144;
         const effectiveGpuScore = useIgpuMode
           ? (slots.cpu?.igpuBenchmarkScore ?? 0)
@@ -363,7 +404,7 @@ export class CompatibilityEngine {
         if ((isHighRes || isHighRefresh) && (useIgpuMode || (effectiveGpuScore > 0 && effectiveGpuScore < 7500))) {
           warnings.push({
             code: 'WARN_MONITOR_RES_GPU_MISMATCH',
-            message: `Màn hình "${periph.name}" có độ phân giải/tần số quét cao so với sức mạnh đồ họa hiện tại — trải nghiệm game nặng có thể không đạt hết khả năng màn hình.`,
+            message: 'Màn hình độ phân giải/tần số quét cao so với GPU hiện tại.',
           });
         }
       }
@@ -383,10 +424,14 @@ export class CompatibilityEngine {
       ...peripherals,
     ].filter((p): p is ComponentRecord => Boolean(p));
 
-    if (allParts.some((p) => p.isEstimated)) {
+    const estimatedParts = allParts.filter((p) => p.isEstimated);
+    if (estimatedParts.length > 0) {
+      const slotLabels = Array.from(
+        new Set(estimatedParts.map((p) => CATEGORY_VN_LABELS[p.category])),
+      );
       warnings.push({
         code: 'WARN_ESTIMATED_BENCHMARK',
-        message: 'Có linh kiện sử dụng điểm hiệu năng ước lượng theo dòng tương đương.',
+        message: `${slotLabels.join(', ')} đang dùng điểm hiệu năng ước lượng.`,
       });
     }
 

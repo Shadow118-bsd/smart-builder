@@ -3,11 +3,22 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { App } from '../app/App';
 import { StorefrontPage } from '../features/storefront/StorefrontPage';
+import { WorkbenchPage } from '../features/workbench/WorkbenchPage';
 import { useAppStore } from '../stores/app-store';
 
 describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance', () => {
   beforeEach(() => {
-    useAppStore.setState({ activePage: 'home', user: null, token: null, authModalOpen: false });
+    useAppStore.setState({
+      activePage: 'home',
+      user: null,
+      token: null,
+      authModalOpen: false,
+      workbenchSlots: {},
+      workbenchUseIgpu: false,
+      workbenchAddons: [],
+      workbenchPeripherals: [],
+      workbenchActiveTier: 'CORE',
+    });
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -422,5 +433,426 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
     });
     fireEvent.click(screen.getByRole('button', { name: 'Nhập vào kho' }));
     expect(await screen.findByText('Đã nhập 2 mới, cập nhật 1 linh kiện')).toBeInTheDocument();
+  });
+
+  it('displays Workbench conflict banner, opens detail modal, disables Save/Cart, and leaks zero internal codes', async () => {
+    const cpuNoIgpu = {
+      id: 'cpu-12400f',
+      externalSku: 'CPU-INT-12400F',
+      name: 'Intel Core i5-12400F',
+      brand: 'Intel',
+      category: 'CPU' as const,
+      slotGroup: 'CORE' as const,
+      priceVnd: 2990000,
+      stockQuantity: 10,
+      imageUrl: '/assets/parts/cpu.svg',
+      colorTheme: 'BLACK',
+      specVerified: true,
+      specSource: 'Intel',
+      socket: 'LGA1700',
+      tdpWatts: 65,
+      ramType: null,
+      ramCapacityGb: null,
+      formFactor: null,
+      psuWattage: null,
+      gpuLengthMm: null,
+      vramGb: null,
+      coolerHeightMm: null,
+      ssdCapacityGb: null,
+      hasIntegratedGpu: false,
+      isEstimated: false,
+    };
+    const makeCore = (id: string, category: string, name: string) => ({
+      ...cpuNoIgpu,
+      id,
+      externalSku: id,
+      name,
+      category: category as typeof cpuNoIgpu.category,
+      socket: category === 'MAINBOARD' ? 'LGA1700' : null,
+    });
+
+    useAppStore.setState({
+      workbenchSlots: {
+        CPU: cpuNoIgpu,
+        MAINBOARD: makeCore('mb-1', 'MAINBOARD', 'MSI B760M'),
+        RAM: makeCore('ram-1', 'RAM', 'Kingston 16GB'),
+        PSU: makeCore('psu-1', 'PSU', 'CM 650W'),
+        CASE: makeCore('case-1', 'CASE', 'Montech Air 100'),
+        COOLER: makeCore('clr-1', 'COOLER', 'PA120 SE'),
+        SSD: makeCore('ssd-1', 'SSD', 'WD SN770 1TB'),
+      },
+      workbenchUseIgpu: true,
+      workbenchAddons: [],
+      workbenchPeripherals: [],
+      workbenchActiveTier: 'CORE',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/compatibility/check')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                isCompatible: false,
+                verificationStatus: 'VERIFIED',
+                checkedRules: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'],
+                issues: [
+                  {
+                    ruleId: 'R4',
+                    message:
+                      'CPU "Intel Core i5-12400F" không tích hợp đồ họa (iGPU), cần lắp card đồ họa rời hoặc đổi CPU có iGPU.',
+                  },
+                ],
+                warnings: [],
+                totalPriceVnd: 12000000,
+                pcTotalPriceVnd: 12000000,
+                peripheralsTotalPriceVnd: 0,
+                filledSlotsCount: 8,
+                scores: null,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/catalog/components')) {
+          return new Response(JSON.stringify({ success: true, data: { items: [cpuNoIgpu] } }), {
+            status: 200,
+          });
+        }
+        return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+      }),
+    );
+
+    const freshClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={freshClient}>
+        <WorkbenchPage />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText(/không tích hợp đồ họa \(iGPU\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lưu cấu hình' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Thêm vào giỏ' })).toBeDisabled();
+
+    // No internal enum / rule jargon leaked on buyer UI
+    const uiText = document.body.textContent ?? '';
+    expect(uiText).not.toMatch(/\b(VERIFIED|PARTIAL|WARN_[A-Z_]+|R[1-9]|R10)\b/);
+
+    fireEvent.click(screen.getByRole('button', { name: /Xem chi tiết \(1\)/i }));
+    expect(await screen.findByText('Chi tiết cảnh báo tương thích')).toBeInTheDocument();
+  });
+
+  it('displays non-blocking soft warnings on verified 8/8 Workbench and keeps Save/Cart enabled', async () => {
+    const cpuIgpu = {
+      id: 'cpu-12400',
+      externalSku: 'CPU-INT-12400',
+      name: 'Intel Core i5-12400',
+      brand: 'Intel',
+      category: 'CPU' as const,
+      slotGroup: 'CORE' as const,
+      priceVnd: 3490000,
+      stockQuantity: 10,
+      imageUrl: '/assets/parts/cpu.svg',
+      colorTheme: 'BLACK',
+      specVerified: true,
+      specSource: 'Intel',
+      socket: 'LGA1700',
+      tdpWatts: 65,
+      ramType: null,
+      ramCapacityGb: null,
+      formFactor: null,
+      psuWattage: null,
+      gpuLengthMm: null,
+      vramGb: null,
+      coolerHeightMm: null,
+      ssdCapacityGb: null,
+      hasIntegratedGpu: true,
+      isEstimated: false,
+    };
+    const makeCore = (id: string, category: string, name: string) => ({
+      ...cpuIgpu,
+      id,
+      externalSku: id,
+      name,
+      category: category as typeof cpuIgpu.category,
+    });
+
+    const gpuEstimated = {
+      ...cpuIgpu,
+      id: 'gpu-4060ti',
+      externalSku: 'GPU-NV-4060TI-16G',
+      name: 'Gigabyte GeForce RTX 4060 Ti AERO OC 16GB (Trắng)',
+      category: 'GPU' as const,
+      isEstimated: true,
+    };
+
+    useAppStore.setState({
+      workbenchSlots: {
+        CPU: cpuIgpu,
+        MAINBOARD: makeCore('mb-1', 'MAINBOARD', 'MSI B760M WIFI'),
+        RAM: makeCore('ram-1', 'RAM', 'Kingston 16GB'),
+        GPU: gpuEstimated,
+        PSU: makeCore('psu-1', 'PSU', 'CM 650W'),
+        CASE: makeCore('case-1', 'CASE', 'Montech Air 100'),
+        COOLER: makeCore('clr-1', 'COOLER', 'PA120 SE'),
+        SSD: makeCore('ssd-1', 'SSD', 'WD SN770 1TB'),
+      },
+      workbenchUseIgpu: false,
+      workbenchAddons: [],
+      workbenchPeripherals: [],
+      workbenchActiveTier: 'CORE',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/compatibility/check')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                isCompatible: true,
+                verificationStatus: 'VERIFIED',
+                checkedRules: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R10'],
+                issues: [],
+                warnings: [
+                  {
+                    code: 'WARN_ESTIMATED_BENCHMARK',
+                    message: 'GPU đang dùng điểm hiệu năng ước lượng.',
+                  },
+                  {
+                    code: 'WARN_REDUNDANT_WIFI',
+                    message: 'MAINBOARD đã tích hợp sẵn Wi-Fi, không cần thêm Card mở rộng Wi-Fi.',
+                  },
+                ],
+                totalPriceVnd: 13000000,
+                pcTotalPriceVnd: 13000000,
+                peripheralsTotalPriceVnd: 0,
+                filledSlotsCount: 8,
+                scores: null,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ success: true, data: { items: [cpuIgpu] } }), {
+          status: 200,
+        });
+      }),
+    );
+
+    const freshClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={freshClient}>
+        <WorkbenchPage />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Tương thích 100%')).toBeInTheDocument();
+    expect(screen.getByText('Ước lượng')).toBeInTheDocument();
+    expect(
+      screen.getByText('GPU đang dùng điểm hiệu năng ước lượng.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lưu cấu hình' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Thêm vào giỏ' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Xem lưu ý \(2\)/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText('GPU đang dùng điểm hiệu năng ước lượng.'),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        'MAINBOARD đã tích hợp sẵn Wi-Fi, không cần thêm Card mở rộng Wi-Fi.',
+      ),
+    ).toBeInTheDocument();
+    expect(document.body.textContent ?? '').not.toMatch(
+      /WARN_ESTIMATED_BENCHMARK|WARN_REDUNDANT_WIFI|VERIFIED/,
+    );
+  });
+
+  it('locks Save/Cart and displays retry banner when /api/compatibility/check fails', async () => {
+    const cpuIgpu = {
+      id: 'cpu-12400',
+      externalSku: 'CPU-INT-12400',
+      name: 'Intel Core i5-12400',
+      brand: 'Intel',
+      category: 'CPU' as const,
+      slotGroup: 'CORE' as const,
+      priceVnd: 3490000,
+      stockQuantity: 10,
+      imageUrl: '/assets/parts/cpu.svg',
+      colorTheme: 'BLACK',
+      specVerified: true,
+      specSource: 'Intel',
+      socket: 'LGA1700',
+      tdpWatts: 65,
+      ramType: null,
+      ramCapacityGb: null,
+      formFactor: null,
+      psuWattage: null,
+      gpuLengthMm: null,
+      vramGb: null,
+      coolerHeightMm: null,
+      ssdCapacityGb: null,
+      hasIntegratedGpu: true,
+      isEstimated: false,
+    };
+    const makeCore = (id: string, category: string, name: string) => ({
+      ...cpuIgpu,
+      id,
+      externalSku: id,
+      name,
+      category: category as typeof cpuIgpu.category,
+    });
+
+    useAppStore.setState({
+      workbenchSlots: {
+        CPU: cpuIgpu,
+        MAINBOARD: makeCore('mb-1', 'MAINBOARD', 'MSI B760M'),
+        RAM: makeCore('ram-1', 'RAM', 'Kingston 16GB'),
+        PSU: makeCore('psu-1', 'PSU', 'CM 650W'),
+        CASE: makeCore('case-1', 'CASE', 'Montech Air 100'),
+        COOLER: makeCore('clr-1', 'COOLER', 'PA120 SE'),
+        SSD: makeCore('ssd-1', 'SSD', 'WD SN770 1TB'),
+      },
+      workbenchUseIgpu: true,
+      workbenchAddons: [],
+      workbenchPeripherals: [],
+      workbenchActiveTier: 'CORE',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/compatibility/check')) {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              error: { code: 'INTERNAL_ERROR', message: 'Server error' },
+            }),
+            { status: 500 },
+          );
+        }
+        return new Response(JSON.stringify({ success: true, data: { items: [cpuIgpu] } }), {
+          status: 200,
+        });
+      }),
+    );
+
+    const freshClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={freshClient}>
+        <WorkbenchPage />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText(/Không thể kiểm tra tương thích lúc này/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Thử lại' })).toBeInTheDocument();
+    expect(screen.queryByText('Tương thích 100%')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lưu cấu hình' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Thêm vào giỏ' })).toBeDisabled();
+  });
+
+  it('caps Expansion quantity at Case/Mainboard limit and displays a gentle inline note', async () => {
+    const basePart = {
+      id: 'case-1',
+      externalSku: 'CASE-MNT-AIR100',
+      name: 'Montech Air 100 Lite mATX',
+      brand: 'Montech',
+      category: 'CASE' as const,
+      slotGroup: 'CORE' as const,
+      priceVnd: 1190000,
+      stockQuantity: 10,
+      imageUrl: '/assets/parts/case.svg',
+      colorTheme: 'BLACK',
+      specVerified: true,
+      specSource: 'Montech',
+      socket: null,
+      tdpWatts: null,
+      ramType: null,
+      ramCapacityGb: null,
+      formFactor: null,
+      psuWattage: null,
+      gpuLengthMm: null,
+      vramGb: null,
+      coolerHeightMm: null,
+      ssdCapacityGb: null,
+      driveBays35: 2,
+      maxFans120mm: 6,
+      isEstimated: false,
+    };
+    const hddPart = {
+      ...basePart,
+      id: 'hdd-1',
+      externalSku: 'HDD-WD-BLUE-2TB',
+      name: 'WD Blue 2TB 3.5"',
+      brand: 'WD',
+      category: 'HDD' as const,
+      slotGroup: 'EXPANSION' as const,
+      priceVnd: 1590000,
+      driveBays35: null,
+      maxFans120mm: null,
+    };
+
+    useAppStore.setState({
+      workbenchSlots: { CASE: basePart },
+      workbenchAddons: [{ part: hddPart, quantity: 2 }],
+      workbenchPeripherals: [],
+      workbenchActiveTier: 'EXPANSION',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/compatibility/check')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                isCompatible: true,
+                verificationStatus: 'PARTIAL',
+                checkedRules: ['R8'],
+                issues: [],
+                warnings: [],
+                totalPriceVnd: 4370000,
+                pcTotalPriceVnd: 4370000,
+                peripheralsTotalPriceVnd: 0,
+                filledSlotsCount: 1,
+                scores: null,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ success: true, data: { items: [basePart, hddPart] } }), {
+          status: 200,
+        });
+      }),
+    );
+
+    const freshClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={freshClient}>
+        <WorkbenchPage />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText('VỎ MÁY chỉ lắp tối đa 2 ổ cứng HDD.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Tăng số lượng WD Blue 2TB 3.5"' }),
+    ).toBeDisabled();
   });
 });

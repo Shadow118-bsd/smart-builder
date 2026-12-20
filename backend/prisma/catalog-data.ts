@@ -698,7 +698,7 @@ export const SEED_COMPONENTS: SeedComponent[] = [
     eps8PinCount: 2,
   },
 
-  // ================= CASE (5) =================
+  // ================= CASE (6) =================
   {
     externalSku: 'CASE-XIG-NYX3F',
     name: 'Xigmatek NYX 3F mATX (Đen)',

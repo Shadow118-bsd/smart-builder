@@ -7,6 +7,7 @@ import {
   Cpu,
   Eye,
   GitCompare,
+  Info,
   Minus,
   Plus,
   RotateCcw,
@@ -89,19 +90,61 @@ interface CheckApiResponse {
   scores: ScoreBreakdown | null;
 }
 
+function sumAddonsWattsLocal(
+  addons: ReadonlyArray<{ part: ComponentItem; quantity: number }>,
+): number {
+  return addons.reduce((sum, { part, quantity }) => {
+    const watts =
+      part.category === 'HDD'
+        ? 8
+        : part.category === 'CASE_FAN'
+          ? 3
+          : part.category === 'EXPANSION_CARD'
+            ? 10
+            : 0;
+    return sum + watts * Math.max(1, quantity);
+  }, 0);
+}
+
 function quickCandidateCompat(
   part: ComponentItem,
   slots: Partial<Record<ComponentCategory, ComponentItem>>,
+  useIgpu = false,
+  addons: ReadonlyArray<{ part: ComponentItem; quantity: number }> = [],
 ): { ok: boolean; reason: string } {
   const cpu = slots.CPU;
   const main = slots.MAINBOARD;
   const ram = slots.RAM;
   const gpu = slots.GPU;
+  const psu = slots.PSU;
   const pcCase = slots.CASE;
+  const cooler = slots.COOLER;
+  const effectiveUseIgpu = Boolean(useIgpu && !gpu);
+  const addonWatts = sumAddonsWattsLocal(addons);
 
-  if (part.category === 'CPU' && main?.socket && part.socket && part.socket !== main.socket) {
-    return { ok: false, reason: `Khác socket ${main.socket}` };
+  // R1: CPU <-> Mainboard socket
+  if (part.category === 'CPU') {
+    if (main?.socket && part.socket && part.socket !== main.socket) {
+      return { ok: false, reason: `Khác socket ${main.socket}` };
+    }
+    if (effectiveUseIgpu && part.hasIntegratedGpu === false) {
+      return { ok: false, reason: 'CPU không có đồ họa tích hợp' };
+    }
+    if (cooler?.supportedSockets?.length && part.socket && !cooler.supportedSockets.includes(part.socket)) {
+      return { ok: false, reason: 'Tản nhiệt đang lắp không hỗ trợ socket này' };
+    }
+    if (psu?.psuWattage != null && part.tdpWatts != null) {
+      const req = effectiveUseIgpu
+        ? part.tdpWatts + 70 + addonWatts
+        : gpu?.tdpWatts != null
+          ? part.tdpWatts + gpu.tdpWatts + 70 + addonWatts
+          : null;
+      if (req !== null && psu.psuWattage < req) {
+        return { ok: false, reason: `Cần nguồn tối thiểu ${req}W (hiện có ${psu.psuWattage}W)` };
+      }
+    }
   }
+
   if (part.category === 'MAINBOARD') {
     if (cpu?.socket && part.socket && part.socket !== cpu.socket) {
       return { ok: false, reason: `Khác socket ${cpu.socket}` };
@@ -109,26 +152,140 @@ function quickCandidateCompat(
     if (ram?.ramType && part.ramType && part.ramType !== ram.ramType) {
       return { ok: false, reason: `Không khớp chuẩn ${ram.ramType}` };
     }
+    if (ram?.ramSticks != null && part.ramSlots != null && ram.ramSticks > part.ramSlots) {
+      return { ok: false, reason: `Không đủ khe cho ${ram.ramSticks} thanh RAM` };
+    }
+    if (pcCase?.supportedFormFactors?.length && part.formFactor && !pcCase.supportedFormFactors.includes(part.formFactor)) {
+      return { ok: false, reason: `Vỏ máy không hỗ trợ cỡ ${part.formFactor}` };
+    }
+    const cardQty = addons
+      .filter((a) => a.part.category === 'EXPANSION_CARD')
+      .reduce((s, a) => s + Math.max(1, a.quantity), 0);
+    if (cardQty > 0 && part.availablePcieSlots != null && cardQty > part.availablePcieSlots) {
+      return { ok: false, reason: `Không đủ khe mở rộng (${part.availablePcieSlots}/${cardQty})` };
+    }
   }
-  if (part.category === 'RAM' && main?.ramType && part.ramType && part.ramType !== main.ramType) {
-    return { ok: false, reason: `Bo mạch dùng ${main.ramType}` };
+
+  if (part.category === 'RAM') {
+    if (main?.ramType && part.ramType && part.ramType !== main.ramType) {
+      return { ok: false, reason: `Bo mạch dùng ${main.ramType}` };
+    }
+    if (main?.ramSlots != null && part.ramSticks != null && part.ramSticks > main.ramSlots) {
+      return { ok: false, reason: `Vượt quá ${main.ramSlots} khe RAM trên bo mạch` };
+    }
   }
-  if (
-    part.category === 'GPU' &&
-    pcCase?.maxGpuLengthMm &&
-    part.gpuLengthMm &&
-    part.gpuLengthMm > pcCase.maxGpuLengthMm
-  ) {
-    return { ok: false, reason: `Dài hơn khoang vỏ (${pcCase.maxGpuLengthMm}mm)` };
+
+  if (part.category === 'GPU') {
+    if (pcCase?.maxGpuLengthMm != null && part.gpuLengthMm != null && part.gpuLengthMm > pcCase.maxGpuLengthMm) {
+      return { ok: false, reason: `Dài hơn khoang vỏ (${pcCase.maxGpuLengthMm}mm)` };
+    }
+    if (psu?.psuWattage != null && cpu?.tdpWatts != null && part.tdpWatts != null) {
+      const req = cpu.tdpWatts + part.tdpWatts + 70 + addonWatts;
+      if (psu.psuWattage < req) {
+        return { ok: false, reason: `Cần nguồn tối thiểu ${req}W (hiện có ${psu.psuWattage}W)` };
+      }
+    }
+    if (psu && part.has12vhpwr != null && psu.has12vhpwr != null && psu.pcie8PinCount != null) {
+      if (part.has12vhpwr && !psu.has12vhpwr && psu.pcie8PinCount < 2) {
+        return { ok: false, reason: 'Nguồn thiếu đầu cắm 12VHPWR hoặc 2 đầu PCIe' };
+      }
+      if (!part.has12vhpwr && part.pcie8PinCount != null && psu.pcie8PinCount < part.pcie8PinCount) {
+        return { ok: false, reason: `Nguồn thiếu đầu PCIe 8-pin (${psu.pcie8PinCount}/${part.pcie8PinCount})` };
+      }
+    }
   }
-  if (
-    part.category === 'CASE' &&
-    gpu?.gpuLengthMm &&
-    part.maxGpuLengthMm &&
-    gpu.gpuLengthMm > part.maxGpuLengthMm
-  ) {
-    return { ok: false, reason: `Không vừa card ${gpu.gpuLengthMm}mm` };
+
+  if (part.category === 'PSU') {
+    if (part.eps8PinCount != null && part.eps8PinCount < 1) {
+      return { ok: false, reason: 'Thiếu đầu cấp nguồn CPU EPS 8-pin' };
+    }
+    if (part.psuWattage != null && cpu?.tdpWatts != null) {
+      const req = effectiveUseIgpu
+        ? cpu.tdpWatts + 70 + addonWatts
+        : gpu?.tdpWatts != null
+          ? cpu.tdpWatts + gpu.tdpWatts + 70 + addonWatts
+          : null;
+      if (req !== null && part.psuWattage < req) {
+        return { ok: false, reason: `Công suất ${part.psuWattage}W thấp hơn mức cần (${req}W)` };
+      }
+    }
+    if (!effectiveUseIgpu && gpu && gpu.has12vhpwr != null && part.has12vhpwr != null && part.pcie8PinCount != null) {
+      if (gpu.has12vhpwr && !part.has12vhpwr && part.pcie8PinCount < 2) {
+        return { ok: false, reason: 'Thiếu đầu cắm 12VHPWR hoặc 2 đầu PCIe cho card' };
+      }
+      if (!gpu.has12vhpwr && gpu.pcie8PinCount != null && part.pcie8PinCount < gpu.pcie8PinCount) {
+        return { ok: false, reason: `Thiếu đầu PCIe 8-pin (${part.pcie8PinCount}/${gpu.pcie8PinCount})` };
+      }
+    }
   }
+
+  if (part.category === 'CASE') {
+    if (main?.formFactor && part.supportedFormFactors?.length && !part.supportedFormFactors.includes(main.formFactor)) {
+      return { ok: false, reason: `Không hỗ trợ bo mạch cỡ ${main.formFactor}` };
+    }
+    if (gpu?.gpuLengthMm != null && part.maxGpuLengthMm != null && gpu.gpuLengthMm > part.maxGpuLengthMm) {
+      return { ok: false, reason: `Không vừa card ${gpu.gpuLengthMm}mm` };
+    }
+    if (cooler?.coolerType === 'AIO' && cooler.radiatorSizeMm != null && part.supportedRadiatorSizesMm?.length) {
+      if (!part.supportedRadiatorSizesMm.includes(cooler.radiatorSizeMm)) {
+        return { ok: false, reason: `Không hỗ trợ két nước ${cooler.radiatorSizeMm}mm` };
+      }
+    } else if (cooler?.coolerHeightMm != null && part.maxCoolerHeightMm != null && cooler.coolerHeightMm > part.maxCoolerHeightMm) {
+      return { ok: false, reason: `Không vừa tản cao ${cooler.coolerHeightMm}mm` };
+    }
+    const hddQty = addons
+      .filter((a) => a.part.category === 'HDD')
+      .reduce((s, a) => s + Math.max(1, a.quantity), 0);
+    if (hddQty > 0 && part.driveBays35 != null && hddQty > part.driveBays35) {
+      return { ok: false, reason: `Không đủ khay ổ cứng 3.5" (${part.driveBays35}/${hddQty})` };
+    }
+    const fanQty = addons
+      .filter((a) => a.part.category === 'CASE_FAN')
+      .reduce((s, a) => s + Math.max(1, a.quantity), 0);
+    if (fanQty > 0 && part.maxFans120mm != null && fanQty > part.maxFans120mm) {
+      return { ok: false, reason: `Không đủ chỗ lắp quạt (${part.maxFans120mm}/${fanQty})` };
+    }
+  }
+
+  if (part.category === 'COOLER') {
+    if (cpu?.socket && part.supportedSockets?.length && !part.supportedSockets.includes(cpu.socket)) {
+      return { ok: false, reason: `Không hỗ trợ socket ${cpu.socket}` };
+    }
+    if (part.coolerType === 'AIO' && part.radiatorSizeMm != null && pcCase?.supportedRadiatorSizesMm?.length) {
+      if (!pcCase.supportedRadiatorSizesMm.includes(part.radiatorSizeMm)) {
+        return { ok: false, reason: `Vỏ máy không hỗ trợ két nước ${part.radiatorSizeMm}mm` };
+      }
+    } else if (part.coolerHeightMm != null && pcCase?.maxCoolerHeightMm != null && part.coolerHeightMm > pcCase.maxCoolerHeightMm) {
+      return { ok: false, reason: `Cao hơn khoang vỏ (${pcCase.maxCoolerHeightMm}mm)` };
+    }
+  }
+
+  // R8–R10: Tier 2 internal expansion
+  if (part.category === 'HDD' && pcCase?.driveBays35 != null) {
+    const hddQty = addons
+      .filter((a) => a.part.category === 'HDD')
+      .reduce((s, a) => s + Math.max(1, a.quantity), 0);
+    if (hddQty + 1 > pcCase.driveBays35) {
+      return { ok: false, reason: `Hết khay ổ cứng 3.5" trên vỏ máy (${pcCase.driveBays35})` };
+    }
+  }
+  if (part.category === 'CASE_FAN' && pcCase?.maxFans120mm != null) {
+    const fanQty = addons
+      .filter((a) => a.part.category === 'CASE_FAN')
+      .reduce((s, a) => s + Math.max(1, a.quantity), 0);
+    if (fanQty + 1 > pcCase.maxFans120mm) {
+      return { ok: false, reason: `Hết vị trí lắp quạt trên vỏ máy (${pcCase.maxFans120mm})` };
+    }
+  }
+  if (part.category === 'EXPANSION_CARD' && main?.availablePcieSlots != null) {
+    const cardQty = addons
+      .filter((a) => a.part.category === 'EXPANSION_CARD')
+      .reduce((s, a) => s + Math.max(1, a.quantity), 0);
+    if (cardQty + 1 > main.availablePcieSlots) {
+      return { ok: false, reason: `Hết khe cắm mở rộng trên bo mạch (${main.availablePcieSlots})` };
+    }
+  }
+
   return { ok: true, reason: 'Khớp chuẩn linh kiện đang lắp' };
 }
 
@@ -171,6 +328,7 @@ export function WorkbenchPage() {
   const [conflictModal, setConflictModal] = useState<{
     title: string;
     messages: string[];
+    tone?: 'error' | 'warning';
   } | null>(null);
   const [detailPart, setDetailPart] = useState<ComponentItem | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -351,8 +509,32 @@ export function WorkbenchPage() {
   });
 
   const issues = checkQuery.data?.issues ?? [];
+  const softWarnings = (checkQuery.data?.warnings ?? []).filter(
+    (w) => w.code !== 'WARN_INCOMPLETE_SLOTS',
+  );
   const hasConflict = issues.length > 0;
-  const canCommitBuild = filledCoreCount === 8 && !hasConflict && !checkQuery.isFetching;
+  const hasExpansionConflict = issues.some((i) => i.ruleId === 'R8' || i.ruleId === 'R9' || i.ruleId === 'R10');
+  const checkError = hasAnyPart && checkQuery.isError;
+  const isVerifiedBuild =
+    filledCoreCount === 8 &&
+    !hasConflict &&
+    !checkQuery.isFetching &&
+    !checkError &&
+    Boolean(checkQuery.data?.isCompatible) &&
+    checkQuery.data?.verificationStatus === 'VERIFIED';
+  const isPartialBuild =
+    filledCoreCount === 8 &&
+    !hasConflict &&
+    !checkQuery.isFetching &&
+    !checkError &&
+    Boolean(checkQuery.data?.isCompatible) &&
+    checkQuery.data?.verificationStatus === 'PARTIAL';
+  const canCommitBuild =
+    filledCoreCount === 8 &&
+    Boolean(checkQuery.data?.isCompatible) &&
+    !hasConflict &&
+    !checkQuery.isFetching &&
+    !checkError;
 
   const pcPriceLocal =
     Object.values(workbenchSlots).reduce((s, p) => s + (p?.priceVnd ?? 0), 0) +
@@ -375,11 +557,12 @@ export function WorkbenchPage() {
       categoryStockParts.map((part) => ({
         part,
         compat:
-          getSlotGroup(selectedCategory) === 'CORE'
-            ? quickCandidateCompat(part, workbenchSlots)
+          getSlotGroup(selectedCategory) === 'CORE' ||
+          getSlotGroup(selectedCategory) === 'EXPANSION'
+            ? quickCandidateCompat(part, workbenchSlots, workbenchUseIgpu, workbenchAddons)
             : { ok: true, reason: 'Khớp chuẩn linh kiện đang lắp' },
       })),
-    [categoryStockParts, selectedCategory, workbenchSlots],
+    [categoryStockParts, selectedCategory, workbenchSlots, workbenchUseIgpu, workbenchAddons],
   );
 
   const hiddenIncompatibleCount = useMemo(
@@ -432,34 +615,54 @@ export function WorkbenchPage() {
     return workbenchPeripherals.some((p) => p.id === part.id);
   }
 
+  function getExpansionLimit(cat: ExpansionComponentCategory): {
+    limit: number | null;
+    hostLabel: string;
+    unitLabel: string;
+  } {
+    if (cat === 'HDD') {
+      return {
+        limit: workbenchSlots.CASE?.driveBays35 ?? null,
+        hostLabel: 'VỎ MÁY',
+        unitLabel: 'ổ cứng HDD',
+      };
+    }
+    if (cat === 'CASE_FAN') {
+      return {
+        limit: workbenchSlots.CASE?.maxFans120mm ?? null,
+        hostLabel: 'VỎ MÁY',
+        unitLabel: 'quạt thùng máy',
+      };
+    }
+    return {
+      limit: workbenchSlots.MAINBOARD?.availablePcieSlots ?? null,
+      hostLabel: 'MAINBOARD',
+      unitLabel: 'card mở rộng',
+    };
+  }
+
+  function handleMountPart(part: ComponentItem) {
+    if (getSlotGroup(part.category) === 'EXPANSION') {
+      const cat = part.category as ExpansionComponentCategory;
+      const { limit, hostLabel, unitLabel } = getExpansionLimit(cat);
+      const currentCatQty = workbenchAddons
+        .filter((a) => a.part.category === cat)
+        .reduce((sum, a) => sum + Math.max(1, a.quantity), 0);
+      if (limit !== null && currentCatQty >= limit) {
+        showToast(
+          limit === 0
+            ? `${hostLabel} không có vị trí lắp ${unitLabel}.`
+            : `${hostLabel} chỉ lắp tối đa ${limit} ${unitLabel}.`,
+        );
+        return;
+      }
+    }
+    putWorkbenchPart(part);
+  }
+
   const metrics = checkQuery.data?.scores?.metrics;
   const ringCircumference = 113.1;
   const ringOffset = ringCircumference * (1 - filledCoreCount / 8);
-
-  const mountedConstraints = [
-    workbenchSlots.CPU && selectedCategory !== 'CPU' && workbenchSlots.CPU.socket
-      ? `CPU ${workbenchSlots.CPU.socket}`
-      : null,
-    workbenchSlots.MAINBOARD && selectedCategory !== 'MAINBOARD'
-      ? `Main ${[workbenchSlots.MAINBOARD.socket, workbenchSlots.MAINBOARD.ramType].filter(Boolean).join('·')}`
-      : null,
-    workbenchSlots.RAM && selectedCategory !== 'RAM' && workbenchSlots.RAM.ramType
-      ? `RAM ${workbenchSlots.RAM.ramType}`
-      : null,
-    workbenchSlots.GPU && selectedCategory !== 'GPU' && workbenchSlots.GPU.gpuLengthMm
-      ? `GPU ${workbenchSlots.GPU.gpuLengthMm}mm`
-      : null,
-    workbenchSlots.CASE && selectedCategory !== 'CASE' && workbenchSlots.CASE.maxGpuLengthMm
-      ? `Vỏ ≤${workbenchSlots.CASE.maxGpuLengthMm}mm`
-      : null,
-  ].filter(Boolean);
-
-  const constraintHint =
-    workbenchActiveTier === 'PERIPHERAL'
-      ? 'Ngoại vi tách riêng đánh giá P/P thùng PC'
-      : mountedConstraints.length > 0
-        ? `Khớp với ${mountedConstraints.join(' · ')}`
-        : 'Bàn trống — tự do chọn linh kiện đầu tiên';
 
   function renderCoreSlotCard(cat: CoreComponentCategory, wide = false) {
     const part = workbenchSlots[cat];
@@ -489,13 +692,21 @@ export function WorkbenchPage() {
           {part && <PartThumbSm category={part.category} imageUrl={part.imageUrl} alt={part.name} />}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.04em] text-muted-foreground">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.04em] text-foreground/80">
                 {CATEGORY_SHORT[cat]}
               </span>
+              {part?.isEstimated && (
+                <span
+                  title="Linh kiện đang dùng điểm hiệu năng ước lượng"
+                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--warn-soft,rgba(245,158,11,0.14))] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warn,#d97706)]"
+                >
+                  Ước lượng
+                </span>
+              )}
               {cat === 'GPU' && (
                 <label
                   onClick={(e) => e.stopPropagation()}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-card px-2 py-0.5 text-[10px] font-medium text-foreground ring-1 ring-border"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-card px-2 py-0.5 text-[10px] font-medium text-foreground ring-1 ring-border"
                 >
                   <input
                     type="checkbox"
@@ -518,7 +729,7 @@ export function WorkbenchPage() {
                 <span>Đồ họa tích hợp CPU (0 ₫)</span>
               </div>
             ) : (
-              <div className="mt-0.5 truncate text-[12px] text-muted-foreground">
+              <div className="mt-0.5 truncate text-[11.5px] text-muted-foreground/50">
                 Chưa chọn {CATEGORY_LABELS[cat].toLowerCase()}
               </div>
             )}
@@ -669,20 +880,13 @@ export function WorkbenchPage() {
         {/* LEFT COLUMN (.wb-left): Open Borderless Component Picker Matching preview.html:4653-4729 */}
         <aside className="flex min-w-0 flex-col overflow-hidden bg-transparent lg:h-[696px]">
           <div className="flex-none pb-2">
-            {/* Slot Title + Constraint Hint + Chỉ món hợp Switch */}
-            <div className="mb-2.5 flex items-start justify-between gap-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="text-[11.5px] font-semibold text-[var(--accent-text)]">
-                  Chọn {CATEGORY_LABELS[selectedCategory]}
-                </div>
-                <div
-                  className="truncate text-[13.5px] font-semibold text-foreground"
-                  title={constraintHint}
-                >
-                  {constraintHint}
-                </div>
+            {/* Slot Title + Chỉ món hợp Switch */}
+            <div className="mb-2.5 flex items-center justify-between gap-2.5">
+              <div className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-[var(--accent-text)]">
+                Chọn {CATEGORY_LABELS[selectedCategory]}
               </div>
-              {getSlotGroup(selectedCategory) === 'CORE' && (
+              {(getSlotGroup(selectedCategory) === 'CORE' ||
+                getSlotGroup(selectedCategory) === 'EXPANSION') && (
                 <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-secondary px-2.5 py-1 text-[11.5px] font-medium text-foreground">
                   <span>Chỉ món hợp</span>
                   <Switch
@@ -766,7 +970,7 @@ export function WorkbenchPage() {
                 return (
                   <div
                     key={part.id}
-                    onClick={() => putWorkbenchPart(part)}
+                    onClick={() => handleMountPart(part)}
                     className={`flex cursor-pointer items-center justify-between gap-2.5 border-b border-border/60 px-1.5 py-2.5 transition-colors last:border-b-0 ${
                       !compat.ok
                         ? 'bg-[var(--err-soft)]'
@@ -856,34 +1060,36 @@ export function WorkbenchPage() {
                     role="tab"
                     aria-selected={active}
                     onClick={() => setWorkbenchActiveTier(tab.id)}
-                    className={`h-[30px] rounded-[6px] px-3 text-[12.5px] transition-all ${
+                    className={`inline-flex h-[30px] items-center gap-1 rounded-[6px] px-3 text-[12.5px] transition-all ${
                       active
                         ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
                         : 'font-medium text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    {tab.label}
+                    <span>{tab.label}</span>
+                    {tab.id === 'EXPANSION' && hasExpansionConflict && (
+                      <AlertTriangle
+                        size={11}
+                        className="text-[var(--err)]"
+                        aria-label="Có xung đột phần mở rộng"
+                      />
+                    )}
                   </button>
                 );
               })}
             </div>
 
             <div className="flex items-center gap-2 text-xs">
-              {hasConflict ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConflictModal({
-                      title: 'Danh sách xung đột cần xử lý',
-                      messages: issues.map((i) => i.message),
-                    })
-                  }
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--err-soft)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--err)]"
-                >
-                  <AlertTriangle size={12} />
-                  <span>{issues.length} xung đột</span>
-                </button>
-              ) : filledCoreCount === 8 ? (
+              {!hasConflict && !checkError && filledCoreCount === 8 && checkQuery.isFetching ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-1 text-[11.5px] font-medium text-muted-foreground">
+                  <span>Đang kiểm tra...</span>
+                </span>
+              ) : !hasConflict && !checkError && isPartialBuild ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--warn-soft,rgba(245,158,11,0.14))] px-2.5 py-1 text-[11.5px] font-medium text-[var(--warn,#d97706)]">
+                  <Info size={12} />
+                  <span>Chưa đủ thông số xác minh</span>
+                </span>
+              ) : !hasConflict && !checkError && isVerifiedBuild ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ok-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ok)]">
                   <Check size={12} />
                   <span>Tương thích 100%</span>
@@ -916,11 +1122,54 @@ export function WorkbenchPage() {
                   setConflictModal({
                     title: 'Chi tiết cảnh báo tương thích',
                     messages: issues.map((i) => i.message),
+                    tone: 'error',
                   })
                 }
                 className="shrink-0 font-semibold underline"
               >
                 Xem chi tiết ({issues.length})
+              </button>
+            </div>
+          )}
+
+          {/* Compatibility API Error Strip (REQ-FE-04) */}
+          {checkError && (
+            <div className="flex flex-none items-center justify-between gap-2 border-b border-[var(--err)]/25 bg-[var(--err-soft)] px-[18px] py-2 text-[12px] text-[var(--err)]">
+              <div className="flex min-w-0 items-center gap-2 truncate">
+                <AlertTriangle size={13} className="shrink-0" />
+                <span className="truncate font-medium">
+                  Không thể kiểm tra tương thích lúc này. Vui lòng thử lại.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void checkQuery.refetch()}
+                className="shrink-0 font-semibold underline"
+              >
+                Thử lại
+              </button>
+            </div>
+          )}
+
+          {/* Soft Warning Strip (Non-blocking advisories like redundant Wi-Fi / monitor mismatch) */}
+          {!checkError && softWarnings.length > 0 && (
+            <div className="flex flex-none items-center justify-between gap-2 border-b border-[var(--warn,#d97706)]/25 bg-[var(--warn-soft,rgba(245,158,11,0.12))] px-[18px] py-2 text-[12px] text-[var(--warn,#d97706)]">
+              <div className="flex min-w-0 items-center gap-2 truncate">
+                <Info size={13} className="shrink-0" />
+                <span className="truncate font-medium">{softWarnings[0]?.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setConflictModal({
+                    title: 'Lưu ý tối ưu cấu hình',
+                    messages: softWarnings.map((w) => w.message),
+                    tone: 'warning',
+                  })
+                }
+                className="shrink-0 font-semibold underline"
+              >
+                {softWarnings.length > 1 ? `Xem lưu ý (${softWarnings.length})` : 'Xem lưu ý'}
               </button>
             </div>
           )}
@@ -954,15 +1203,6 @@ export function WorkbenchPage() {
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[0.03em] text-muted-foreground">
                     <span>2. Khung vỏ · Tản nhiệt · Nguồn PSU</span>
-                    <span className="mono normal-case font-normal">
-                      {workbenchSlots.CASE
-                        ? `${workbenchSlots.CASE.name}${
-                            workbenchSlots.CASE.maxGpuLengthMm
-                              ? ` (VGA ≤ ${workbenchSlots.CASE.maxGpuLengthMm}mm)`
-                              : ''
-                          }`
-                        : 'Chờ Vỏ máy'}
-                    </span>
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {renderCoreSlotCard('CASE')}
@@ -1026,12 +1266,11 @@ export function WorkbenchPage() {
 
             {workbenchActiveTier === 'EXPANSION' && (
               <div className="flex flex-col gap-2">
-                <div className="pb-2 text-[12px] text-muted-foreground">
-                  Hệ thống tự đối chiếu số khay ổ cứng 3.5&quot;, số quạt thùng máy tối đa và khe cắm
-                  mở rộng còn trống của vỏ máy &amp; bo mạch chủ bạn đang chọn.
-                </div>
                 {EXPANSION_SLOTS.map((cat) => {
                   const installed = workbenchAddons.filter((a) => a.part.category === cat);
+                  const catQty = installed.reduce((sum, a) => sum + Math.max(1, a.quantity), 0);
+                  const { limit, hostLabel, unitLabel } = getExpansionLimit(cat);
+                  const atLimit = limit !== null && catQty >= limit;
                   const catIssues = getCategoryIssues(cat);
                   const isSelected = selectedCategory === cat;
                   return (
@@ -1050,7 +1289,7 @@ export function WorkbenchPage() {
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="text-[12.5px] font-semibold text-foreground">
+                        <div className="text-[12.5px] font-semibold text-foreground/80">
                           {CATEGORY_LABELS[cat]}
                         </div>
                         {catIssues.length > 0 && (
@@ -1072,7 +1311,7 @@ export function WorkbenchPage() {
                       </div>
 
                       {installed.length === 0 ? (
-                        <div className="mt-1.5 text-[12px] text-muted-foreground">
+                        <div className="mt-1.5 text-[11.5px] text-muted-foreground/50">
                           Chưa lắp — bấm để chọn {CATEGORY_LABELS[cat].toLowerCase()} ở cột trái.
                         </div>
                       ) : (
@@ -1083,8 +1322,18 @@ export function WorkbenchPage() {
                               className="flex items-center justify-between gap-2 rounded-lg bg-card px-3 py-1.5 text-xs"
                             >
                               <div className="min-w-0">
-                                <div className="truncate font-medium text-foreground">
-                                  {item.part.name}
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate font-medium text-foreground">
+                                    {item.part.name}
+                                  </span>
+                                  {item.part.isEstimated && (
+                                    <span
+                                      title="Linh kiện đang dùng điểm hiệu năng ước lượng"
+                                      className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--warn-soft,rgba(245,158,11,0.14))] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warn,#d97706)]"
+                                    >
+                                      Ước lượng
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="mono text-[11px] text-muted-foreground">
                                   {formatVnd(item.part.priceVnd * item.quantity)}
@@ -1106,11 +1355,14 @@ export function WorkbenchPage() {
                                 </span>
                                 <button
                                   type="button"
+                                  disabled={atLimit || item.quantity >= 12}
+                                  aria-label={`Tăng số lượng ${item.part.name}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    if (atLimit) return;
                                     setWorkbenchAddonQty(item.part.id, item.quantity + 1);
                                   }}
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-border bg-secondary text-foreground"
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-border bg-secondary text-foreground disabled:cursor-not-allowed disabled:opacity-35"
                                 >
                                   <Plus size={11} />
                                 </button>
@@ -1129,6 +1381,16 @@ export function WorkbenchPage() {
                           ))}
                         </div>
                       )}
+                      {atLimit && catIssues.length === 0 && (
+                        <div className="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <Info size={12} className="shrink-0" />
+                          <span>
+                            {limit === 0
+                              ? `${hostLabel} không có vị trí lắp ${unitLabel}.`
+                              : `${hostLabel} chỉ lắp tối đa ${limit} ${unitLabel}.`}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1137,9 +1399,6 @@ export function WorkbenchPage() {
 
             {workbenchActiveTier === 'PERIPHERAL' && (
               <div className="flex flex-col gap-2.5">
-                <div className="pb-1 text-[12px] text-muted-foreground">
-                  Chi phí Màn hình &amp; Ngoại vi được tách riêng để giữ chuẩn đánh giá hiệu năng trên giá của thùng PC.
-                </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {PERIPHERAL_SLOTS.map((cat) => {
                     const installed = workbenchPeripherals.find((p) => p.category === cat);
@@ -1158,9 +1417,19 @@ export function WorkbenchPage() {
                         }`}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                            {CATEGORY_LABELS[cat]}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-foreground/80">
+                              {CATEGORY_LABELS[cat]}
+                            </span>
+                            {installed?.isEstimated && (
+                              <span
+                                title="Linh kiện đang dùng điểm hiệu năng ước lượng"
+                                className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--warn-soft,rgba(245,158,11,0.14))] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warn,#d97706)]"
+                              >
+                                Ước lượng
+                              </span>
+                            )}
+                          </div>
                           {installed && (
                             <button
                               type="button"
@@ -1187,7 +1456,7 @@ export function WorkbenchPage() {
                             </div>
                           </div>
                         ) : (
-                          <div className="mt-1.5 text-[12px] text-muted-foreground">
+                          <div className="mt-1.5 text-[11.5px] text-muted-foreground/50">
                             Chưa chọn — bấm để xem {CATEGORY_LABELS[cat].toLowerCase()}
                           </div>
                         )}
@@ -1301,12 +1570,24 @@ export function WorkbenchPage() {
       <Dialog open={Boolean(conflictModal)} onOpenChange={(o) => !o && setConflictModal(null)}>
         <DialogContent className="border-border bg-card text-card-foreground sm:max-w-[460px]">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-[var(--err)]">
-              <AlertTriangle size={17} />
+            <DialogTitle
+              className={`flex items-center gap-2 ${
+                conflictModal?.tone === 'warning'
+                  ? 'text-[var(--warn,#d97706)]'
+                  : 'text-[var(--err)]'
+              }`}
+            >
+              {conflictModal?.tone === 'warning' ? (
+                <Info size={17} />
+              ) : (
+                <AlertTriangle size={17} />
+              )}
               <span>{conflictModal?.title}</span>
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Cần xử lý hết các điểm chưa khớp bên dưới trước khi lưu hoặc thêm trọn bộ vào giỏ hàng.
+              {conflictModal?.tone === 'warning'
+                ? 'Các lưu ý bên dưới chỉ mang tính khuyến nghị tối ưu và không chặn việc lưu hoặc đặt hàng.'
+                : 'Cần xử lý hết các điểm chưa khớp bên dưới trước khi lưu hoặc thêm trọn bộ vào giỏ hàng.'}
             </DialogDescription>
           </DialogHeader>
           <ul className="my-2 list-disc space-y-1.5 pl-5 text-xs text-foreground">
@@ -1407,12 +1688,14 @@ export function WorkbenchPage() {
         onClose={() => setDetailPart(null)}
         context="workbench"
         compatStatus={
-          detailPart && getSlotGroup(detailPart.category) === 'CORE'
-            ? quickCandidateCompat(detailPart, workbenchSlots)
+          detailPart &&
+          (getSlotGroup(detailPart.category) === 'CORE' ||
+            getSlotGroup(detailPart.category) === 'EXPANSION')
+            ? quickCandidateCompat(detailPart, workbenchSlots, workbenchUseIgpu, workbenchAddons)
             : undefined
         }
         addingToCart={addSinglePartCartMutation.isPending}
-        onMountInWorkbench={(part) => putWorkbenchPart(part)}
+        onMountInWorkbench={(part) => handleMountPart(part)}
         onAddToCart={(part, quantity) =>
           addSinglePartCartMutation.mutate({ componentId: part.id, quantity })
         }

@@ -91,6 +91,21 @@ function parseNumericInput(formatted: string): number {
   return digits ? Number(digits) : Number.NaN;
 }
 
+const SHIPPING_CARRIERS = [
+  'GHTK Express',
+  'Giao Hàng Nhanh (GHN)',
+  'Viettel Post',
+  'J&T Express',
+] as const;
+
+function canAdminCancelOrder(status: OrderView['orderStatus']): boolean {
+  return (
+    status === 'PENDING_CONFIRMATION' ||
+    status === 'CONFIRMED' ||
+    status === 'ASSEMBLING'
+  );
+}
+
 const ORDER_STATUS_TABS = [
   { id: 'ALL', label: 'Tất cả' },
   { id: 'PENDING_CONFIRMATION', label: 'Chờ duyệt' },
@@ -120,45 +135,175 @@ function orderStepIndex(status: string): number {
   }
 }
 
-const CHART_SERIES = {
-  '7d': {
-    labels: ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'],
-    bundles: [18.4, 24.5, 21.0, 29.8, 34.2, 41.5, 36.8],
-    singles: [6.2, 8.1, 7.4, 9.5, 11.2, 13.8, 10.6],
-    summary: 'Tổng 7 ngày gần nhất: 273,0 triệu ₫ · 75% đến từ Bộ PC đồng bộ',
-  },
-  '30d': {
-    labels: ['Tuần 1', 'Tuần 2', 'Tuần 3', 'Tuần 4'],
-    bundles: [148.0, 182.5, 206.2, 234.0],
-    singles: [48.2, 54.0, 62.5, 71.8],
-    summary: 'Tổng 30 ngày gần nhất: 1,007 tỷ ₫ · 76% đến từ Bộ PC đồng bộ',
-  },
-} as const;
+function formatDateInput(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
-function RevenueAreaChart({ period }: { period: '7d' | '30d' }) {
-  const data = CHART_SERIES[period];
+function parseDateInput(raw: string): Date | null {
+  const trimmed = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const [yStr, mStr, dStr] = trimmed.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  const dt = new Date(y, m - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) {
+    return null;
+  }
+  return dt;
+}
+
+function shiftDays(date: Date, delta: number): Date {
+  const next = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  next.setDate(next.getDate() + delta);
+  return next;
+}
+
+function formatShortViDate(date: Date): string {
+  const d = String(date.getDate()).padStart(2, '0');
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  return `${d}/${m}`;
+}
+
+function formatFullViDate(date: Date): string {
+  const d = String(date.getDate()).padStart(2, '0');
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  return `${d}/${m}/${date.getFullYear()}`;
+}
+
+const MAX_CHART_DAYS = 90;
+
+interface RevenueSeriesResult {
+  error: string | null;
+  labels: string[];
+  bundles: number[];
+  singles: number[];
+  totalVnd: number;
+  orderCount: number;
+  summary: string;
+}
+
+function buildRevenueSeries(
+  orders: OrderView[],
+  fromStr: string,
+  toStr: string,
+): RevenueSeriesResult {
+  const emptyBase = { labels: [], bundles: [], singles: [], totalVnd: 0, orderCount: 0, summary: '' };
+  if (!fromStr.trim() || !toStr.trim()) {
+    return { ...emptyBase, error: 'Vui lòng chọn đầy đủ Từ ngày và Đến ngày để xem biểu đồ.' };
+  }
+  const fromDate = parseDateInput(fromStr);
+  const toDate = parseDateInput(toStr);
+  if (!fromDate || !toDate) {
+    return { ...emptyBase, error: 'Định dạng ngày không hợp lệ. Vui lòng chọn lại ngày trên lịch.' };
+  }
+  if (fromDate.getTime() > toDate.getTime()) {
+    return {
+      ...emptyBase,
+      error: 'Ngày bắt đầu không được lớn hơn ngày kết thúc. Vui lòng chọn lại khoảng ngày hợp lệ.',
+    };
+  }
+  const dayCount = Math.round((toDate.getTime() - fromDate.getTime()) / 86_400_000) + 1;
+  if (dayCount > MAX_CHART_DAYS) {
+    return {
+      ...emptyBase,
+      error: `Khoảng thời gian tối đa là ${MAX_CHART_DAYS} ngày (hiện đang chọn ${dayCount} ngày). Vui lòng thu hẹp khoảng ngày.`,
+    };
+  }
+
+  const dayKeys: string[] = [];
+  const labels: string[] = [];
+  const bundleByDay = new Map<string, number>();
+  const singleByDay = new Map<string, number>();
+
+  for (let i = 0; i < dayCount; i++) {
+    const cur = shiftDays(fromDate, i);
+    const key = formatDateInput(cur);
+    dayKeys.push(key);
+    labels.push(formatShortViDate(cur));
+    bundleByDay.set(key, 0);
+    singleByDay.set(key, 0);
+  }
+
+  let totalVnd = 0;
+  let bundleTotalVnd = 0;
+  let orderCount = 0;
+
+  for (const ord of orders) {
+    if (ord.orderStatus === 'CANCELLED') continue;
+    const created = new Date(ord.createdAt);
+    if (Number.isNaN(created.getTime())) continue;
+    const key = formatDateInput(created);
+    if (!bundleByDay.has(key)) continue;
+
+    orderCount += 1;
+    totalVnd += ord.totalAmountVnd;
+    if (ord.items.length >= 6) {
+      bundleTotalVnd += ord.totalAmountVnd;
+      bundleByDay.set(key, (bundleByDay.get(key) ?? 0) + ord.totalAmountVnd / 1_000_000);
+    } else {
+      singleByDay.set(key, (singleByDay.get(key) ?? 0) + ord.totalAmountVnd / 1_000_000);
+    }
+  }
+
+  const bundles = dayKeys.map((k) => Number((bundleByDay.get(k) ?? 0).toFixed(2)));
+  const singles = dayKeys.map((k) => Number((singleByDay.get(k) ?? 0).toFixed(2)));
+  const bundlePct = totalVnd > 0 ? Math.round((bundleTotalVnd / totalVnd) * 100) : 0;
+
+  return {
+    error: null,
+    labels,
+    bundles,
+    singles,
+    totalVnd,
+    orderCount,
+    summary:
+      orderCount > 0
+        ? `Từ ${formatFullViDate(fromDate)} đến ${formatFullViDate(toDate)}: ${formatVnd(totalVnd)} · ${orderCount} đơn hiệu lực (${bundlePct}% từ Bộ PC đồng bộ)`
+        : `Từ ${formatFullViDate(fromDate)} đến ${formatFullViDate(toDate)}: 0 ₫ · Chưa có đơn hàng hiệu lực trong khoảng ngày này`,
+  };
+}
+
+function RevenueAreaChart({
+  labels,
+  bundles,
+  singles,
+}: {
+  labels: readonly string[];
+  bundles: readonly number[];
+  singles: readonly number[];
+}) {
   const width = 640;
   const height = 180;
   const padX = 28;
   const padY = 18;
-  const maxVal = Math.max(...data.bundles, ...data.singles) * 1.15;
+  const rawMax = Math.max(0, ...bundles, ...singles);
+  const maxVal = rawMax > 0 ? rawMax * 1.15 : 1;
 
   const toPoints = (vals: readonly number[]) =>
     vals.map((v, i) => {
-      const x = padX + (i * (width - padX * 2)) / Math.max(1, vals.length - 1);
+      const x =
+        vals.length <= 1
+          ? width / 2
+          : padX + (i * (width - padX * 2)) / (vals.length - 1);
       const y = height - padY - (v / maxVal) * (height - padY * 2);
       return { x, y, v };
     });
 
-  const bundlePts = toPoints(data.bundles);
-  const singlePts = toPoints(data.singles);
+  const bundlePts = toPoints(bundles);
+  const singlePts = toPoints(singles);
   const linePath = (pts: Array<{ x: number; y: number }>) =>
     pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
   const areaPath = (pts: Array<{ x: number; y: number }>) => {
+    if (pts.length === 0) return '';
     const first = pts[0]!;
     const last = pts[pts.length - 1]!;
     return `${linePath(pts)} L ${last.x.toFixed(1)} ${(height - padY).toFixed(1)} L ${first.x.toFixed(1)} ${(height - padY).toFixed(1)} Z`;
   };
+  const labelStep = Math.max(1, Math.ceil(labels.length / 8));
 
   return (
     <div className="w-full overflow-x-auto">
@@ -187,33 +332,57 @@ function RevenueAreaChart({ period }: { period: '7d' | '30d' }) {
         })}
 
         {/* Bundle Revenue Smooth Area */}
-        <path d={areaPath(bundlePts)} fill="url(#spcRevFill)" />
-        <path d={linePath(bundlePts)} fill="none" stroke="var(--primary)" strokeWidth="2.2" />
+        {bundlePts.length > 1 && (
+          <>
+            <path d={areaPath(bundlePts)} fill="url(#spcRevFill)" />
+            <path d={linePath(bundlePts)} fill="none" stroke="var(--primary)" strokeWidth="2.2" />
+          </>
+        )}
 
         {/* Single Components Line */}
-        <path
-          d={linePath(singlePts)}
-          fill="none"
-          stroke="var(--muted-foreground)"
-          strokeWidth="1.6"
-          strokeDasharray="4 3"
-        />
+        {singlePts.length > 1 && (
+          <path
+            d={linePath(singlePts)}
+            fill="none"
+            stroke="var(--muted-foreground)"
+            strokeWidth="1.6"
+            strokeDasharray="4 3"
+          />
+        )}
 
         {/* Data Dots & X Axis Labels */}
-        {bundlePts.map((pt, idx) => (
-          <g key={data.labels[idx]}>
-            <circle cx={pt.x} cy={pt.y} r="3.5" fill="var(--card)" stroke="var(--primary)" strokeWidth="2" />
-            <text
-              x={pt.x}
-              y={height + 10}
-              textAnchor="middle"
-              fill="var(--muted-foreground)"
-              fontSize="11"
-            >
-              {data.labels[idx]}
-            </text>
-          </g>
-        ))}
+        {bundlePts.map((pt, idx) => {
+          const showLabel = idx === 0 || idx === labels.length - 1 || idx % labelStep === 0;
+          const singlePt = singlePts[idx];
+          return (
+            <g key={`${labels[idx]}-${idx}`}>
+              {singlePt && singlePt.v > 0 && (
+                <circle
+                  cx={singlePt.x}
+                  cy={singlePt.y}
+                  r="2.8"
+                  fill="var(--card)"
+                  stroke="var(--muted-foreground)"
+                  strokeWidth="1.6"
+                />
+              )}
+              {(labels.length <= 14 || pt.v > 0) && (
+                <circle cx={pt.x} cy={pt.y} r="3.5" fill="var(--card)" stroke="var(--primary)" strokeWidth="2" />
+              )}
+              {showLabel && (
+                <text
+                  x={pt.x}
+                  y={height + 10}
+                  textAnchor="middle"
+                  fill="var(--muted-foreground)"
+                  fontSize="11"
+                >
+                  {labels[idx]}
+                </text>
+              )}
+            </g>
+          );
+        })}
       </svg>
     </div>
   );
@@ -223,7 +392,11 @@ export function AdminPage() {
   const queryClient = useQueryClient();
   const { user, adminSection, setAdminSection, setAuthModalOpen, showToast } = useAppStore();
 
-  const [chartPeriod, setChartPeriod] = useState<'7d' | '30d'>('7d');
+  const [chartPeriod, setChartPeriod] = useState<'7d' | '30d' | 'custom'>('7d');
+  const [chartFromDate, setChartFromDate] = useState<string>(() =>
+    formatDateInput(shiftDays(new Date(), -6)),
+  );
+  const [chartToDate, setChartToDate] = useState<string>(() => formatDateInput(new Date()));
   const [onlyLowStock, setOnlyLowStock] = useState(false);
   const [showInactive, setShowInactive] = useState(false);
   const [tierFilter, setTierFilter] = useState<'ALL' | SlotGroup>('ALL');
@@ -245,10 +418,12 @@ export function AdminPage() {
   const [editSpecVerified, setEditSpecVerified] = useState(false);
   const [softDeleteTarget, setSoftDeleteTarget] = useState<ComponentItem | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
-  const [shipCarrier, setShipCarrier] = useState('GHTK Express');
+  const [shipCarrier, setShipCarrier] = useState<string>(SHIPPING_CARRIERS[0]);
   const [shipTrackingCode, setShipTrackingCode] = useState('');
   const [shipEta, setShipEta] = useState('2–3 ngày làm việc');
+  const [cancelOrderTarget, setCancelOrderTarget] = useState<OrderView | null>(null);
   const [cancelOrderReason, setCancelOrderReason] = useState('');
+  const [cancelReasonError, setCancelReasonError] = useState<string | null>(null);
   const [orderConfirmAction, setOrderConfirmAction] = useState<{
     title: string;
     description: string;
@@ -459,9 +634,15 @@ export function AdminPage() {
       if (updated.orderStatus === 'CANCELLED') {
         void queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
         void queryClient.invalidateQueries({ queryKey: ['catalog'] });
+        setCancelOrderTarget(null);
+        setCancelOrderReason('');
+        setCancelReasonError(null);
       }
-      setShipTrackingCode('');
-      setCancelOrderReason('');
+      if (updated.orderStatus === 'SHIPPING') {
+        setShipCarrier(SHIPPING_CARRIERS[0]);
+        setShipTrackingCode('');
+        setShipEta('2–3 ngày làm việc');
+      }
       showToast(`Đã cập nhật đơn ${updated.orderCode} sang "${friendlyOrderStatus(updated.orderStatus).label}"`);
     },
     onError: (err) =>
@@ -510,21 +691,37 @@ export function AdminPage() {
     });
   }
 
-  function requestAdminCancelOrder(ord: OrderView, reason?: string) {
-    setOrderConfirmAction({
-      title: `Hủy đơn ${ord.orderCode} & hoàn tồn kho?`,
-      description:
-        'Đơn hàng sẽ chuyển sang Đã hủy và toàn bộ tồn kho linh kiện đã giữ sẽ được hoàn trả tự động.',
-      confirmLabel: 'Xác nhận hủy & hoàn kho',
-      destructive: true,
-      onConfirm: () => {
-        updateOrderStatusMutation.mutate({
-          orderId: ord.id,
-          status: 'CANCELLED',
-          note: reason?.trim() || 'Quản trị viên hủy đơn và hoàn kho',
-        });
-        setOrderConfirmAction(null);
-      },
+  function openAdminCancelDialog(ord: OrderView) {
+    if (!canAdminCancelOrder(ord.orderStatus)) {
+      showToast('Không thể hủy đơn hàng đang giao hoặc đã giao');
+      return;
+    }
+    setCancelOrderTarget(ord);
+    setCancelOrderReason('');
+    setCancelReasonError(null);
+  }
+
+  function handleConfirmCancelOrder(e: FormEvent) {
+    e.preventDefault();
+    if (!cancelOrderTarget) return;
+    if (!canAdminCancelOrder(cancelOrderTarget.orderStatus)) {
+      setCancelReasonError('Đơn hàng này không thể hủy do đã bàn giao vận chuyển hoặc đã giao.');
+      return;
+    }
+    const trimmed = cancelOrderReason.trim();
+    if (!trimmed) {
+      setCancelReasonError('Vui lòng nhập lý do hủy đơn trước khi xác nhận.');
+      return;
+    }
+    if (trimmed.length < 3) {
+      setCancelReasonError('Lý do hủy đơn cần tối thiểu 3 ký tự.');
+      return;
+    }
+    setCancelReasonError(null);
+    updateOrderStatusMutation.mutate({
+      orderId: cancelOrderTarget.id,
+      status: 'CANCELLED',
+      note: trimmed,
     });
   }
 
@@ -569,6 +766,18 @@ export function AdminPage() {
   const activeOrders = allOrders.filter((o) => o.orderStatus !== 'CANCELLED');
   const activeOrdersRevenue = activeOrders.reduce((sum, o) => sum + o.totalAmountVnd, 0);
   const avgOrderValue = activeOrders.length > 0 ? Math.round(activeOrdersRevenue / activeOrders.length) : 0;
+
+  const revenueSeries = useMemo(
+    () => buildRevenueSeries(allOrders, chartFromDate, chartToDate),
+    [allOrders, chartFromDate, chartToDate],
+  );
+
+  function applyChartPreset(preset: '7d' | '30d') {
+    const today = new Date();
+    setChartPeriod(preset);
+    setChartToDate(formatDateInput(today));
+    setChartFromDate(formatDateInput(shiftDays(today, preset === '7d' ? -6 : -29)));
+  }
 
   if (!isAdmin) {
     return (
@@ -705,8 +914,23 @@ export function AdminPage() {
           <div className="mono mt-2 text-[22px] font-bold tracking-tight text-[var(--warn)]">
             {lowStockCount}
           </div>
-          <div className="mt-1 text-[11.5px] text-muted-foreground">
-            Trên tổng <span className="mono">{allParts.length}</span> SKU 3 tầng
+          <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+            <span>
+              Trên tổng <span className="mono">{allParts.length}</span> SKU 3 tầng
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setTierFilter('ALL');
+                setCatFilter('ALL');
+                setSearchQuery('');
+                setOnlyLowStock(true);
+                setAdminSection('inventory');
+              }}
+              className="border-0 bg-transparent p-0 text-[11.5px] font-semibold text-[var(--accent-text)] hover:underline"
+            >
+              Xem chi tiết →
+            </button>
           </div>
         </div>
 
@@ -730,16 +954,18 @@ export function AdminPage() {
       {adminSection === 'overview' && (
         <div className="flex flex-col gap-5">
           <div className="rounded-[14px] bg-card p-5">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="m-0 text-[15px] font-semibold text-foreground">
                   Biểu đồ dòng doanh thu
                 </h2>
-                <div className="mono mt-0.5 text-[12px] text-muted-foreground">
-                  {CHART_SERIES[chartPeriod].summary}
-                </div>
+                {!revenueSeries.error && (
+                  <div className="mono mt-0.5 text-[12px] text-muted-foreground">
+                    {revenueSeries.summary}
+                  </div>
+                )}
               </div>
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <div className="flex items-center gap-3 text-[11.5px] text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
                     <i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-primary" />
@@ -750,13 +976,43 @@ export function AdminPage() {
                     Linh kiện lẻ
                   </span>
                 </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <label className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                    <span>Từ</span>
+                    <input
+                      type="date"
+                      aria-label="Từ ngày"
+                      value={chartFromDate}
+                      onChange={(e) => {
+                        setChartFromDate(e.target.value);
+                        setChartPeriod('custom');
+                      }}
+                      className="mono h-[30px] rounded-[7px] border border-input bg-background px-2 text-[12px] text-foreground outline-none focus:border-primary"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                    <span>Đến</span>
+                    <input
+                      type="date"
+                      aria-label="Đến ngày"
+                      value={chartToDate}
+                      onChange={(e) => {
+                        setChartToDate(e.target.value);
+                        setChartPeriod('custom');
+                      }}
+                      className="mono h-[30px] rounded-[7px] border border-input bg-background px-2 text-[12px] text-foreground outline-none focus:border-primary"
+                    />
+                  </label>
+                </div>
+
                 <div className="inline-flex gap-0.5 rounded-[8px] border border-border bg-secondary p-[3px]">
                   {(['7d', '30d'] as const).map((p) => (
                     <button
                       key={p}
                       type="button"
-                      onClick={() => setChartPeriod(p)}
-                      className={`h-[28px] rounded-[6px] px-3 text-[12px] transition-all ${
+                      onClick={() => applyChartPreset(p)}
+                      className={`h-[26px] rounded-[6px] px-2.5 text-[12px] transition-all ${
                         chartPeriod === p
                           ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
                           : 'font-medium text-muted-foreground hover:text-foreground'
@@ -768,7 +1024,21 @@ export function AdminPage() {
                 </div>
               </div>
             </div>
-            <RevenueAreaChart period={chartPeriod} />
+
+            {revenueSeries.error ? (
+              <div
+                role="alert"
+                className="rounded-xl border border-[var(--warn)]/45 bg-[var(--warn-soft)] px-4 py-3 text-xs font-medium text-[var(--warn)]"
+              >
+                {revenueSeries.error}
+              </div>
+            ) : (
+              <RevenueAreaChart
+                labels={revenueSeries.labels}
+                bundles={revenueSeries.bundles}
+                singles={revenueSeries.singles}
+              />
+            )}
           </div>
 
           <div className="rounded-[14px] bg-card p-5">
@@ -1225,6 +1495,19 @@ export function AdminPage() {
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-right">
                         <div className="flex justify-end gap-1.5">
+                          {canAdminCancelOrder(ord.orderStatus) && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 rounded-full border-[var(--err)]/40 px-3 text-xs text-[var(--err)] hover:bg-[var(--err-soft)]"
+                              disabled={updateOrderStatusMutation.isPending}
+                              onClick={() => openAdminCancelDialog(ord)}
+                            >
+                              <XCircle size={12} aria-hidden="true" />
+                              <span>Hủy &amp; Hoàn kho</span>
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             variant="outline"
@@ -1769,13 +2052,18 @@ export function AdminPage() {
                       <label className="field-label" htmlFor="adm-ship-carrier">
                         Đơn vị vận chuyển
                       </label>
-                      <Input
+                      <select
                         id="adm-ship-carrier"
-                        className="h-8 bg-background text-xs"
+                        className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
                         value={shipCarrier}
                         onChange={(e) => setShipCarrier(e.target.value)}
-                        placeholder="VD: GHTK Express"
-                      />
+                      >
+                        {SHIPPING_CARRIERS.map((carrier) => (
+                          <option key={carrier} value={carrier}>
+                            {carrier}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label className="field-label" htmlFor="adm-ship-code">
@@ -1805,42 +2093,7 @@ export function AdminPage() {
                 </div>
               )}
 
-              {(orderDetailQuery.data.orderStatus === 'PENDING_CONFIRMATION' ||
-                orderDetailQuery.data.orderStatus === 'CONFIRMED' ||
-                orderDetailQuery.data.orderStatus === 'ASSEMBLING') && (
-                <div>
-                  <label className="field-label" htmlFor="adm-cancel-reason">
-                    Lý do hủy đơn (nếu hủy)
-                  </label>
-                  <Input
-                    id="adm-cancel-reason"
-                    className="h-8 bg-background text-xs"
-                    value={cancelOrderReason}
-                    onChange={(e) => setCancelOrderReason(e.target.value)}
-                    placeholder="VD: Khách yêu cầu đổi cấu hình / tạm hết linh kiện"
-                  />
-                </div>
-              )}
-
               <DialogFooter className="flex-wrap gap-2">
-                {(orderDetailQuery.data.orderStatus === 'PENDING_CONFIRMATION' ||
-                  orderDetailQuery.data.orderStatus === 'CONFIRMED' ||
-                  orderDetailQuery.data.orderStatus === 'ASSEMBLING') && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="mr-auto border-[var(--err)]/40 text-[var(--err)] hover:bg-[var(--err-soft)]"
-                    disabled={updateOrderStatusMutation.isPending}
-                    onClick={() =>
-                      requestAdminCancelOrder(orderDetailQuery.data!, cancelOrderReason)
-                    }
-                  >
-                    <XCircle size={14} />
-                    <span>Hủy &amp; Hoàn kho</span>
-                  </Button>
-                )}
-
                 {orderDetailQuery.data.orderStatus === 'PENDING_CONFIRMATION' && (
                   <Button
                     type="button"
@@ -1992,6 +2245,75 @@ export function AdminPage() {
               </Button>
               <Button type="submit" disabled={importBatchMutation.isPending}>
                 {importBatchMutation.isPending ? 'Đang nhập...' : 'Nhập vào kho'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* AlertDialog: Admin Cancel Order with Required Reason (BR-009, BR-010) */}
+      <Dialog
+        open={Boolean(cancelOrderTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setCancelOrderTarget(null);
+            setCancelOrderReason('');
+            setCancelReasonError(null);
+          }
+        }}
+      >
+        <DialogContent
+          role="alertdialog"
+          className="border-border bg-card text-card-foreground sm:max-w-[460px]"
+        >
+          <DialogHeader>
+            <DialogTitle className="text-[var(--err)]">
+              Hủy đơn {cancelOrderTarget?.orderCode} &amp; Hoàn kho
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Đơn hàng sẽ chuyển sang trạng thái Đã hủy và toàn bộ tồn kho linh kiện đã giữ sẽ được hoàn trả tự động.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleConfirmCancelOrder} className="mt-1 flex flex-col gap-3">
+            <div>
+              <label className="field-label" htmlFor="adm-cancel-reason">
+                Lý do hủy đơn <span className="text-[var(--err)]">*</span>
+              </label>
+              <Input
+                id="adm-cancel-reason"
+                className="h-9 bg-background text-xs"
+                value={cancelOrderReason}
+                onChange={(e) => {
+                  setCancelOrderReason(e.target.value);
+                  if (cancelReasonError) setCancelReasonError(null);
+                }}
+                placeholder="VD: Khách yêu cầu đổi cấu hình / tạm hết linh kiện"
+                autoFocus
+              />
+              {cancelReasonError && (
+                <p className="mt-1.5 mb-0 text-xs text-[var(--err)]" role="alert">
+                  {cancelReasonError}
+                </p>
+              )}
+            </div>
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setCancelOrderTarget(null);
+                  setCancelOrderReason('');
+                  setCancelReasonError(null);
+                }}
+              >
+                Quay lại
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={!cancelOrderReason.trim() || updateOrderStatusMutation.isPending}
+              >
+                {updateOrderStatusMutation.isPending ? 'Đang xử lý...' : 'Hủy & Hoàn kho'}
               </Button>
             </DialogFooter>
           </form>

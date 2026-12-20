@@ -360,11 +360,28 @@ describe('Member 1 Frontend Flows (Profile API, Hybrid AI Chat & 6-Status Order 
     expect(await screen.findByText('SPCBADM01')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Giao hàng/i }));
 
-    const trackingInput = await screen.findByLabelText('Mã vận đơn');
+    // Carrier is a combobox with 4 carriers and detail dialog has NO cancel reason input
+    const carrierSelect = (await screen.findByLabelText('Đơn vị vận chuyển')) as HTMLSelectElement;
+    expect(carrierSelect.tagName).toBe('SELECT');
+    expect(carrierSelect.options.length).toBe(4);
+    fireEvent.change(carrierSelect, { target: { value: 'Viettel Post' } });
+
+    const submitShipBtn = screen.getByRole('button', { name: /Bàn giao vận chuyển/i });
+    expect(submitShipBtn).toBeDisabled();
+
+    const trackingInput = screen.getByLabelText('Mã vận đơn');
     fireEvent.change(trackingInput, { target: { value: 'GHTK778899' } });
-    fireEvent.click(screen.getByRole('button', { name: /Bàn giao vận chuyển/i }));
+    expect(submitShipBtn).not.toBeDisabled();
+    fireEvent.click(submitShipBtn);
 
     await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/admin/orders/ord-adm-1/status',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: expect.stringContaining('"carrier":"Viettel Post"'),
+        }),
+      );
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/admin/orders/ord-adm-1/status',
         expect.objectContaining({
@@ -373,5 +390,257 @@ describe('Member 1 Frontend Flows (Profile API, Hybrid AI Chat & 6-Status Order 
         }),
       );
     });
+  });
+
+  it('AdminPage shows external "Hủy & Hoàn kho" left of "Chi tiết" only for pre-shipping orders, requires reason, hides it on DELIVERED, and handles backend error', async () => {
+    useAppStore.setState({
+      token: 'admin-jwt',
+      user: {
+        id: 'admin-1',
+        email: 'admin@smartpc.example',
+        fullName: 'Quản trị viên',
+        role: 'ADMIN',
+      },
+      adminSection: 'orders',
+    });
+
+    const pendingOrder = {
+      id: 'ord-pend-1',
+      orderCode: 'SPCBPEND01',
+      shippingAddress: 'Q1, TP.HCM',
+      phone: '0909000111',
+      carrier: null,
+      trackingCode: null,
+      eta: null,
+      paymentMethod: 'COD',
+      paymentStatus: 'UNPAID',
+      orderStatus: 'PENDING_CONFIRMATION',
+      totalAmountVnd: 15_000_000,
+      vietQrUrl: null,
+      createdAt: new Date().toISOString(),
+      items: [],
+      statusHistories: [],
+    };
+    const deliveredOrder = {
+      ...pendingOrder,
+      id: 'ord-deliv-1',
+      orderCode: 'SPCBDELIV1',
+      orderStatus: 'DELIVERED',
+      carrier: 'Viettel Post',
+      trackingCode: 'VTP001',
+    };
+
+    let patchAttempt = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/admin/orders/ord-pend-1/status') && init?.method === 'PATCH') {
+        patchAttempt++;
+        if (patchAttempt === 1) {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              error: { code: 'CONFLICT', message: 'Lỗi tạm thời khi hoàn kho' },
+            }),
+            { status: 500 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: { ...pendingOrder, orderStatus: 'CANCELLED' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/orders')) {
+        return new Response(
+          JSON.stringify({ success: true, data: { items: [pendingOrder, deliveredOrder] } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithQuery(<AdminPage />);
+
+    expect(await screen.findByText('SPCBPEND01')).toBeInTheDocument();
+    expect(screen.getByText('SPCBDELIV1')).toBeInTheDocument();
+
+    // Only 1 "Hủy & Hoàn kho" button exists (for PENDING_CONFIRMATION, NOT for DELIVERED)
+    const cancelBtns = screen.getAllByRole('button', { name: /Hủy & Hoàn kho/i });
+    expect(cancelBtns).toHaveLength(1);
+
+    // Positioned to the LEFT of "Chi tiết" in the same row
+    const pendingRow = screen.getByText('SPCBPEND01').closest('tr')!;
+    const rowButtons = Array.from(pendingRow.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(rowButtons.indexOf('Hủy & Hoàn kho')).toBeLessThan(rowButtons.indexOf('Chi tiết'));
+
+    // Open cancel modal
+    fireEvent.click(cancelBtns[0]!);
+    const reasonInput = await screen.findByLabelText(/Lý do hủy đơn/i);
+    const dialogSubmitBtn = screen
+      .getAllByRole('button', { name: /Hủy & Hoàn kho/i })
+      .find((b) => b.getAttribute('type') === 'submit')!;
+
+    // Whitespace-only keeps submit disabled
+    fireEvent.change(reasonInput, { target: { value: '   ' } });
+    expect(dialogSubmitBtn).toBeDisabled();
+
+    // Too short (< 3 chars) shows inline validation error & 0 PATCH calls
+    fireEvent.change(reasonInput, { target: { value: 'ab' } });
+    fireEvent.click(dialogSubmitBtn);
+    expect(await screen.findByText(/tối thiểu 3 ký tự/i)).toBeInTheDocument();
+    expect(patchAttempt).toBe(0);
+
+    // Valid reason -> 1st attempt fails 500 -> keeps dialog open & preserves typed reason
+    fireEvent.change(reasonInput, { target: { value: 'Khách yêu cầu đổi cấu hình' } });
+    fireEvent.click(dialogSubmitBtn);
+    await waitFor(() => expect(patchAttempt).toBe(1));
+    expect((reasonInput as HTMLInputElement).value).toBe('Khách yêu cầu đổi cấu hình');
+
+    // 2nd attempt succeeds -> sends note & closes dialog
+    fireEvent.click(dialogSubmitBtn);
+    await waitFor(() => expect(patchAttempt).toBe(2));
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/admin/orders/ord-pend-1/status',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: 'CANCELLED',
+          note: 'Khách yêu cầu đổi cấu hình',
+        }),
+      }),
+    );
+  });
+
+  it('AdminPage Overview: "Xem chi tiết →" jumps to Inventory with low-stock filter ON, and Revenue chart validates date ranges & renders real order totals', async () => {
+    useAppStore.setState({
+      token: 'admin-jwt',
+      user: {
+        id: 'admin-1',
+        email: 'admin@smartpc.example',
+        fullName: 'Quản trị viên',
+        role: 'ADMIN',
+      },
+      adminSection: 'overview',
+    });
+
+    const todayIso = new Date().toISOString();
+    const parts = [
+      {
+        id: 'p-low',
+        externalSku: 'GPU-LOW-01',
+        name: 'RTX 4070 Sắp Hết',
+        brand: 'ASUS',
+        category: 'GPU',
+        slotGroup: 'CORE',
+        priceVnd: 16_000_000,
+        stockQuantity: 2,
+        imageUrl: '/assets/parts/gpu.svg',
+        colorTheme: 'BLACK',
+        specVerified: true,
+        isEstimated: false,
+      },
+      {
+        id: 'p-ok',
+        externalSku: 'CPU-OK-01',
+        name: 'Intel i5 Còn Nhiều',
+        brand: 'Intel',
+        category: 'CPU',
+        slotGroup: 'CORE',
+        priceVnd: 3_000_000,
+        stockQuantity: 20,
+        imageUrl: '/assets/parts/cpu.svg',
+        colorTheme: 'BLACK',
+        specVerified: true,
+        isEstimated: false,
+      },
+    ];
+    const orders = [
+      {
+        id: 'ord-rev-1',
+        orderCode: 'SPCBREV001',
+        shippingAddress: 'Q1',
+        phone: '0909111222',
+        paymentMethod: 'COD',
+        paymentStatus: 'UNPAID',
+        orderStatus: 'CONFIRMED',
+        totalAmountVnd: 20_000_000,
+        vietQrUrl: null,
+        createdAt: todayIso,
+        items: [{ id: 'i1', componentId: 'p-low', componentNameSnapshot: 'RTX 4070', categorySnapshot: 'GPU', quantity: 1, unitPriceVnd: 20_000_000 }],
+        statusHistories: [],
+      },
+      {
+        id: 'ord-rev-cancel',
+        orderCode: 'SPCBCANC99',
+        shippingAddress: 'Q1',
+        phone: '0909111222',
+        paymentMethod: 'COD',
+        paymentStatus: 'UNPAID',
+        orderStatus: 'CANCELLED',
+        totalAmountVnd: 50_000_000,
+        vietQrUrl: null,
+        createdAt: todayIso,
+        items: [],
+        statusHistories: [],
+      },
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/catalog/components')) {
+        return new Response(JSON.stringify({ success: true, data: { items: parts } }), { status: 200 });
+      }
+      if (url.includes('/api/orders')) {
+        return new Response(JSON.stringify({ success: true, data: { items: orders } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithQuery(<AdminPage />);
+
+    // Wait for real revenue summary (excludes CANCELLED 50M, shows 20.000.000 ₫ & 1 đơn hiệu lực)
+    expect(await screen.findByText(/20\.000\.000 ₫ · 1 đơn hiệu lực/i)).toBeInTheDocument();
+
+    const fromInput = screen.getByLabelText('Từ ngày') as HTMLInputElement;
+    const toInput = screen.getByLabelText('Đến ngày') as HTMLInputElement;
+
+    // Edge case 1: from > to -> warning alert shown
+    fireEvent.change(fromInput, { target: { value: '2026-12-25' } });
+    fireEvent.change(toInput, { target: { value: '2026-12-20' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Ngày bắt đầu không được lớn hơn ngày kết thúc/i,
+    );
+
+    // Edge case 2: range > 90 days -> warning alert shown
+    fireEvent.change(fromInput, { target: { value: '2026-01-01' } });
+    fireEvent.change(toInput, { target: { value: '2026-12-20' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/tối đa là 90 ngày/i);
+
+    // Edge case 3: empty date -> warning alert shown
+    fireEvent.change(fromInput, { target: { value: '' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/đầy đủ Từ ngày và Đến ngày/i);
+
+    // Edge case 4: single-day range (from === to) -> renders chart cleanly without NaN
+    fireEvent.change(fromInput, { target: { value: '2026-12-20' } });
+    fireEvent.change(toInput, { target: { value: '2026-12-20' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    const chartSvg = screen.getByRole('img', { name: 'Biểu đồ dòng doanh thu' });
+    expect(chartSvg.innerHTML).not.toContain('NaN');
+
+    // Preset "30 ngày" restores valid 30-day range
+    fireEvent.click(screen.getByRole('button', { name: '30 ngày' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // Clicking "Xem chi tiết →" on Sắp/hết hàng card navigates to inventory with onlyLowStock=true
+    fireEvent.click(screen.getByRole('button', { name: /Xem chi tiết/i }));
+    expect(useAppStore.getState().adminSection).toBe('inventory');
+    expect(await screen.findByText('RTX 4070 Sắp Hết')).toBeInTheDocument();
+    expect(screen.queryByText('Intel i5 Còn Nhiều')).not.toBeInTheDocument();
   });
 });

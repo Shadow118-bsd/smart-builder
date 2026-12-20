@@ -3,7 +3,7 @@
 > **Phạm vi chính (Member 1):** `auth`, `requirement`, `aiAssistant`, `commerce` (Backend + Frontend + Tests).  
 > **Mở rộng & Đồng bộ nhóm:** Nâng cấp nút **Gợi ý tối ưu thông minh (3 nhánh)** tại `WorkbenchPage.tsx`, nâng cấp **Dashboard Tổng quan & Đơn hàng Admin**, Cache Solver + xử lý lỗi `422`, và đã merge đầy đủ code mới nhất từ `origin/Huy` (`5ee3604` + `c7b9b47`).  
 > **Nhánh Git:** `Khoi` (tracking `origin/Khoi`)  
-> **Cập nhật lần cuối:** `2026-12-20`
+> **Cập nhật lần cuối:** `2026-12-21`
 
 ---
 
@@ -47,6 +47,14 @@
 ### 1.5. Script & Tài liệu
 - **Thêm mới `start-dev.bat`:** Tự động dừng container Docker `backend`/`frontend` cũ & giải phóng cổng `3001`/`5173`, tạo `backend/.env` trỏ cổng DB `5433`, bật PostgreSQL, chạy Backend trước (kiểm tra `/health`), rồi chạy Frontend (kiểm tra `localhost:5173` / `127.0.0.1:5173`).
 - **Thêm mới `docs/member1/member1_demo_and_test.md`:** Bảng test chi tiết từng chức năng + kịch bản demo 5 bước.
+
+### 1.6. Đồng bộ nhánh `origin/Huy` (`4eabf81`) & `origin/Dat` (`18989bb` → `1afed1d`)
+- **Merge `origin/Huy` (`4eabf81`):** Fast-forward cập nhật xử lý conflict ở `WorkbenchPage.tsx` và `app-ui.test.tsx`.
+- **Merge `origin/Dat` (`18989bb`):** Tích hợp luồng **PC Upgrade cô lập** (`UpgradePage.tsx`, `upgrade.service.ts`, `scoring-engine.ts`) và **retry transaction `P2034` chống xung đột khi thêm giỏ hàng đồng thời** (`commerce.service.ts`), đồng thời xử lý conflict theo hướng giữ phần chặt chẽ hơn:
+  - Giữ `qtyToAdd` khi xuất cấu hình sang giỏ hàng (thay vì hardcode `1`), giữ trọn bộ `R1–R10`, `sumAddonsWatts`, `assertCoreCategory` của Huy (`compatibility-engine.ts`, `compatibility.routes.ts`) và khôi phục `addon-power.ts`, `core-quantity.ts`.
+  - Khôi phục bước kiểm tra chống IDOR (`BUILD_OWNER_MISMATCH`) trong `history.service.ts` và `suite4-auth-mutation.test.ts`.
+  - Gộp đầy đủ 10 test trong `suite5-commerce-sepay.test.ts` (API 6 trạng thái/SePay + test concurrent cart adds) và đồng bộ assertion R4 trong `suite6-upgrade.test.ts`, xóa `installedQuantity` cũ ở `WorkbenchPage.tsx`.
+  - **Kiểm thử sau merge:** Backend `typecheck` 0 lỗi, **83/83 tests PASS**; Frontend `typecheck` 0 lỗi, **26/26 tests PASS**, `vite build` **PASS**; Live smoke test toàn bộ API (`3001`) + Frontend (`5173`) hoạt động ổn định.
 
 ---
 

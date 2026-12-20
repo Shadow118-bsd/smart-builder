@@ -10,8 +10,21 @@ import {
   type ComponentRecord,
   type CoreComponentCategory,
 } from '../../catalog/index.js';
-import { OptimizationSolver } from '../../optimization/index.js';
+import { OptimizationSolver, type CandidateBuild } from '../../optimization/index.js';
 import { HistoryService } from '../../buildHistory/index.js';
+
+const SOLVER_CACHE_TTL_MS = 15_000;
+const SOLVER_CACHE_MAX_ENTRIES = 100;
+
+function computeCatalogFingerprint(components: ComponentRecord[]): string {
+  let stockSum = 0;
+  let priceSum = 0;
+  for (const c of components) {
+    stockSum += c.stockQuantity;
+    priceSum += c.priceVnd;
+  }
+  return `${components.length}:${stockSum}:${priceSum}`;
+}
 
 const AllCategoryEnum = z.enum([
   'CPU',
@@ -69,6 +82,7 @@ export function createRecommendationsRouter(prisma: PrismaClient) {
   const catalog = new PrismaCatalogRepository(prisma);
   const solver = new OptimizationSolver();
   const history = new HistoryService(prisma, catalog);
+  const solverCache = new Map<string, { expiresAt: number; candidates: CandidateBuild[] }>();
 
   router.post(
     '/generate',
@@ -83,20 +97,45 @@ export function createRecommendationsRouter(prisma: PrismaClient) {
         }
 
         const components = await catalog.findComponents({ inStockOnly: true });
-        const candidates = solver.solve({
-          components,
-          workload,
-          budgetVnd: body.budget,
+        const cacheKey = JSON.stringify({
+          fp: computeCatalogFingerprint(components),
+          budget: body.budget,
+          workloadId: body.workloadId,
           objectivePolicy: body.objectivePolicy,
-          softPreferences: body.softPreferences,
-          useIgpu: body.useIgpu,
-          includePeripherals: body.includePeripherals,
-          pinnedSlots: body.pinnedSlots,
-          pinnedAddons: body.pinnedAddons,
-          pinnedPeripheralIds: body.pinnedPeripheralIds,
-          inStockOnly: true,
-          topK: 3,
+          useIgpu: body.useIgpu ?? null,
+          includePeripherals: body.includePeripherals ?? null,
+          pinnedSlots: body.pinnedSlots ?? null,
+          pinnedAddons: body.pinnedAddons ?? null,
+          pinnedPeripheralIds: body.pinnedPeripheralIds ?? null,
+          softPreferences: body.softPreferences ?? null,
         });
+
+        const now = Date.now();
+        const cached = solverCache.get(cacheKey);
+        let candidates: CandidateBuild[];
+        if (cached && cached.expiresAt > now) {
+          candidates = cached.candidates;
+        } else {
+          candidates = solver.solve({
+            components,
+            workload,
+            budgetVnd: body.budget,
+            objectivePolicy: body.objectivePolicy,
+            softPreferences: body.softPreferences,
+            useIgpu: body.useIgpu,
+            includePeripherals: body.includePeripherals,
+            pinnedSlots: body.pinnedSlots,
+            pinnedAddons: body.pinnedAddons,
+            pinnedPeripheralIds: body.pinnedPeripheralIds,
+            inStockOnly: true,
+            topK: 3,
+          });
+          if (solverCache.size >= SOLVER_CACHE_MAX_ENTRIES) {
+            const firstKey = solverCache.keys().next().value;
+            if (firstKey !== undefined) solverCache.delete(firstKey);
+          }
+          solverCache.set(cacheKey, { expiresAt: now + SOLVER_CACHE_TTL_MS, candidates });
+        }
 
         const session = await prisma.recommendationSession.create({
           data: {

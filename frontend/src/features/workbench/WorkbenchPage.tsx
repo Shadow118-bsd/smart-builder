@@ -132,6 +132,97 @@ function quickCandidateCompat(
   return { ok: true, reason: 'Khớp chuẩn linh kiện đang lắp' };
 }
 
+function computeWorkbenchSignature(
+  slots: Partial<Record<ComponentCategory, ComponentItem>>,
+  useIgpu: boolean,
+  addons: Array<{ part: ComponentItem; quantity: number }>,
+  peripherals: ComponentItem[],
+): string {
+  const coreSig = CORE_SLOTS.map((cat) => {
+    const p = slots[cat];
+    return p ? `${cat}:${p.id}:${p.installedQuantity ?? 1}` : `${cat}:-`;
+  }).join('|');
+  const addonSig = [...addons]
+    .sort((a, b) => a.part.id.localeCompare(b.part.id))
+    .map((a) => `${a.part.id}:${a.quantity}`)
+    .join(',');
+  const periphSig = [...peripherals]
+    .map((p) => p.id)
+    .sort()
+    .join(',');
+  return `${coreSig}#igpu:${useIgpu}#add:${addonSig}#per:${periphSig}`;
+}
+
+function getLocalCoreConflicts(
+  slots: Partial<Record<ComponentCategory, ComponentItem>>,
+  useIgpu: boolean,
+): Array<{ ruleId: string; message: string }> {
+  const list: Array<{ ruleId: string; message: string }> = [];
+  const cpu = slots.CPU;
+  const main = slots.MAINBOARD;
+  const ram = slots.RAM;
+  const gpu = slots.GPU;
+  const pcCase = slots.CASE;
+  const cooler = slots.COOLER;
+
+  if (cpu?.socket && main?.socket && cpu.socket !== main.socket) {
+    list.push({
+      ruleId: 'R1',
+      message: `CPU ${cpu.name} (${cpu.socket}) không khớp socket với bo mạch chủ ${main.name} (${main.socket}).`,
+    });
+  }
+  if (ram?.ramType && main?.ramType && ram.ramType !== main.ramType) {
+    list.push({
+      ruleId: 'R2',
+      message: `RAM ${ram.name} (${ram.ramType}) không tương thích chuẩn bộ nhớ của bo mạch chủ (${main.ramType}).`,
+    });
+  }
+  if (ram?.ramSticks && main?.ramSlots && ram.ramSticks > main.ramSlots) {
+    list.push({
+      ruleId: 'R2',
+      message: `Số thanh RAM (${ram.ramSticks}) vượt quá số khe cắm trên bo mạch chủ (${main.ramSlots}).`,
+    });
+  }
+  if (gpu?.gpuLengthMm && pcCase?.maxGpuLengthMm && gpu.gpuLengthMm > pcCase.maxGpuLengthMm) {
+    list.push({
+      ruleId: 'R4',
+      message: `Card đồ họa ${gpu.name} (${gpu.gpuLengthMm}mm) dài hơn khoang vỏ máy (${pcCase.maxGpuLengthMm}mm).`,
+    });
+  }
+  if (cooler?.coolerHeightMm && pcCase?.maxCoolerHeightMm && cooler.coolerHeightMm > pcCase.maxCoolerHeightMm) {
+    list.push({
+      ruleId: 'R5',
+      message: `Tản nhiệt ${cooler.name} (${cooler.coolerHeightMm}mm) cao hơn giới hạn vỏ máy (${pcCase.maxCoolerHeightMm}mm).`,
+    });
+  }
+  if (
+    main?.formFactor &&
+    pcCase?.supportedFormFactors &&
+    pcCase.supportedFormFactors.length > 0 &&
+    !pcCase.supportedFormFactors.includes(main.formFactor)
+  ) {
+    list.push({
+      ruleId: 'R6',
+      message: `Bo mạch chủ chuẩn ${main.formFactor} không lắp vừa vỏ máy ${pcCase.name}.`,
+    });
+  }
+  if (useIgpu && cpu && cpu.hasIntegratedGpu === false) {
+    list.push({
+      ruleId: 'R7',
+      message: `CPU ${cpu.name} không có đồ họa tích hợp sẵn — cần gắn card rời hoặc đổi sang CPU có iGPU.`,
+    });
+  }
+  return list;
+}
+
+const PRESET_BUDGETS = [15_000_000, 22_000_000, 25_000_000, 32_000_000] as const;
+
+type AutoSuggestDialogState =
+  | { type: 'conflict'; messages: string[] }
+  | { type: 'keep-or-replace'; pinnedCount: number; filledAllCore: boolean }
+  | { type: 'pinned-failed'; reason: string; minFeasiblePriceVnd?: number }
+  | { type: 'budget-too-low'; reason: string; minFeasiblePriceVnd?: number };
+
 export function WorkbenchPage() {
   const queryClient = useQueryClient();
   const {
@@ -177,6 +268,11 @@ export function WorkbenchPage() {
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
   const [saveNotes, setSaveNotes] = useState('');
+  const [lastAutoSuggest, setLastAutoSuggest] = useState<{
+    paramsKey: string;
+    buildSignature: string;
+  } | null>(null);
+  const [suggestDialog, setSuggestDialog] = useState<AutoSuggestDialogState | null>(null);
 
   // Keep selectedCategory synced with active 3-Tier tab
   useEffect(() => {
@@ -249,26 +345,129 @@ export function WorkbenchPage() {
   });
 
   const autoSuggestMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (vars: {
+      mode: 'fresh' | 'keep-pinned';
+      budgetVnd: number;
+      targetWorkloadId: string;
+      targetObjectivePolicy: ObjectivePolicy;
+      useIgpu: boolean;
+      pinnedSlots?: Partial<Record<ComponentCategory, string>>;
+      pinnedAddons?: Array<{ componentId: string; quantity: number }>;
+      pinnedPeripheralIds?: string[];
+    }) =>
       apiRequest<{ builds: BuildSnapshot[] }>('/recommendations/generate', {
         method: 'POST',
         body: JSON.stringify({
-          budget: autoBudget,
-          workloadId: workbenchUseIgpu ? 'office_igpu' : workloadId,
-          objectivePolicy,
-          useIgpu: workbenchUseIgpu,
+          budget: vars.budgetVnd,
+          workloadId: vars.targetWorkloadId,
+          objectivePolicy: vars.targetObjectivePolicy,
+          useIgpu: vars.useIgpu,
+          ...(vars.pinnedSlots && Object.keys(vars.pinnedSlots).length > 0
+            ? { pinnedSlots: vars.pinnedSlots }
+            : {}),
+          ...(vars.pinnedAddons && vars.pinnedAddons.length > 0
+            ? { pinnedAddons: vars.pinnedAddons }
+            : {}),
+          ...(vars.pinnedPeripheralIds && vars.pinnedPeripheralIds.length > 0
+            ? { pinnedPeripheralIds: vars.pinnedPeripheralIds }
+            : {}),
         }),
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       const best = res.builds[0];
-      if (!best) return;
+      if (!best) {
+        showToast('Không tìm thấy cấu hình phù hợp trong kho hiện tại');
+        return;
+      }
       cloneBuildToWorkbench(best, allParts);
-      showToast('Đã điền cấu hình gợi ý tối ưu vào bàn Tự lắp');
+      const nextState = useAppStore.getState();
+      const nextSignature = computeWorkbenchSignature(
+        nextState.workbenchSlots,
+        nextState.workbenchUseIgpu,
+        nextState.workbenchAddons,
+        nextState.workbenchPeripherals,
+      );
+      setLastAutoSuggest({
+        paramsKey: JSON.stringify({
+          workloadId: vars.targetWorkloadId,
+          autoBudget: vars.budgetVnd,
+          objectivePolicy: vars.targetObjectivePolicy,
+        }),
+        buildSignature: nextSignature,
+      });
+      setSuggestDialog(null);
+      showToast(
+        vars.mode === 'keep-pinned'
+          ? 'Đã giữ linh kiện bạn chọn và tối ưu phần còn lại'
+          : 'Đã điền cấu hình gợi ý tối ưu vào bàn Tự lắp',
+      );
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (err instanceof ApiClientError && (err.code === 'BUDGET_EXCEEDED' || err.code === 'NO_CATALOG_SOLUTION')) {
+        const details = err.details as { minFeasiblePriceVnd?: number } | undefined;
+        if (vars.mode === 'keep-pinned') {
+          setSuggestDialog({
+            type: 'pinned-failed',
+            reason: err.message,
+            minFeasiblePriceVnd: details?.minFeasiblePriceVnd,
+          });
+          return;
+        }
+        if (err.code === 'BUDGET_EXCEEDED') {
+          setSuggestDialog({
+            type: 'budget-too-low',
+            reason: err.message,
+            minFeasiblePriceVnd: details?.minFeasiblePriceVnd,
+          });
+          return;
+        }
+      }
       showToast(err instanceof ApiClientError ? err.message : 'Không thể tự động gợi ý cấu hình');
     },
   });
+
+  function runFreshAutoSuggest(budgetOverride?: number, useIgpuOverride?: boolean) {
+    const budgetVnd = budgetOverride ?? autoBudget;
+    if (budgetOverride !== undefined && budgetOverride !== autoBudget) {
+      setAutoBudget(budgetOverride);
+    }
+    autoSuggestMutation.mutate({
+      mode: 'fresh',
+      budgetVnd,
+      targetWorkloadId: workloadId,
+      targetObjectivePolicy: objectivePolicy,
+      useIgpu: useIgpuOverride ?? workloadId === 'office_igpu',
+    });
+  }
+
+  function runPinnedAutoSuggest(budgetOverride?: number) {
+    const budgetVnd = budgetOverride ?? autoBudget;
+    if (budgetOverride !== undefined && budgetOverride !== autoBudget) {
+      setAutoBudget(budgetOverride);
+    }
+    const pinnedSlots: Partial<Record<ComponentCategory, string>> = {};
+    for (const cat of CORE_SLOTS) {
+      const part = workbenchSlots[cat];
+      if (part) pinnedSlots[cat] = part.id;
+    }
+    const pinnedAddons = workbenchAddons.map((a) => ({
+      componentId: a.part.id,
+      quantity: a.quantity,
+    }));
+    const pinnedPeripheralIds = workbenchPeripherals.map((p) => p.id);
+    const keepIgpu = pinnedSlots.GPU ? false : workbenchUseIgpu || workloadId === 'office_igpu';
+
+    autoSuggestMutation.mutate({
+      mode: 'keep-pinned',
+      budgetVnd,
+      targetWorkloadId: workloadId,
+      targetObjectivePolicy: objectivePolicy,
+      useIgpu: keepIgpu,
+      pinnedSlots,
+      pinnedAddons,
+      pinnedPeripheralIds,
+    });
+  }
 
   const createCustomSnapshot = async () => {
     return apiRequest<BuildSnapshot>('/builds/custom', {
@@ -350,9 +549,90 @@ export function WorkbenchPage() {
     },
   });
 
-  const issues = checkQuery.data?.issues ?? [];
+  const localCoreConflicts = useMemo(
+    () => getLocalCoreConflicts(workbenchSlots, workbenchUseIgpu),
+    [workbenchSlots, workbenchUseIgpu],
+  );
+  const issues =
+    checkQuery.isSuccess && checkQuery.data ? checkQuery.data.issues : localCoreConflicts;
   const hasConflict = issues.length > 0;
-  const canCommitBuild = filledCoreCount === 8 && !hasConflict && !checkQuery.isFetching;
+  const isVerifiedCompatible =
+    filledCoreCount === 8 &&
+    !hasConflict &&
+    checkQuery.isSuccess &&
+    Boolean(checkQuery.data?.isCompatible);
+  const canCommitBuild = isVerifiedCompatible && !checkQuery.isFetching;
+
+  const currentWorkbenchSignature = useMemo(
+    () =>
+      computeWorkbenchSignature(
+        workbenchSlots,
+        workbenchUseIgpu,
+        workbenchAddons,
+        workbenchPeripherals,
+      ),
+    [workbenchSlots, workbenchUseIgpu, workbenchAddons, workbenchPeripherals],
+  );
+
+  const budgetOptions = useMemo(() => {
+    const set = new Set<number>(PRESET_BUDGETS);
+    set.add(autoBudget);
+    return Array.from(set).sort((a, b) => a - b);
+  }, [autoBudget]);
+
+  function handleAutoSuggestClick() {
+    if (autoSuggestMutation.isPending) return;
+    if (catalogQuery.isError) {
+      void catalogQuery.refetch();
+      showToast('Không tải được kho linh kiện, đang thử kết nối lại...');
+      return;
+    }
+    if (catalogQuery.isLoading || allParts.length === 0) {
+      showToast('Đang tải danh sách linh kiện từ kho, vui lòng thử lại sau giây lát');
+      return;
+    }
+
+    const currentParamsKey = JSON.stringify({
+      workloadId,
+      autoBudget,
+      objectivePolicy,
+      ...(hasAnyPart ? {} : { emptyUseIgpu: workbenchUseIgpu }),
+    });
+
+    // TH1a: Bàn trống -> chạy gợi ý mới luôn (tôn trọng checkbox iGPU nếu khách chủ động tích sẵn)
+    if (!hasAnyPart) {
+      runFreshAutoSuggest(undefined, workloadId === 'office_igpu' || workbenchUseIgpu);
+      return;
+    }
+
+    // TH1b: Cấu hình hiện tại là bản gợi ý trước đó và người dùng chưa chỉnh tay món nào
+    if (lastAutoSuggest && currentWorkbenchSignature === lastAutoSuggest.buildSignature) {
+      if (currentParamsKey === lastAutoSuggest.paramsKey) {
+        showToast('Cấu hình hiện tại đã là phương án tối ưu cho tiêu chí này');
+        return;
+      }
+      runFreshAutoSuggest();
+      return;
+    }
+
+    // TH2: Người dùng tự chọn linh kiện VÀ đang có xung đột
+    if (hasConflict) {
+      setSuggestDialog({
+        type: 'conflict',
+        messages: issues.map((i) => i.message),
+      });
+      return;
+    }
+
+    // TH3: Người dùng tự chọn linh kiện VÀ không có xung đột
+    const pinnedCount =
+      Object.keys(workbenchSlots).length + workbenchAddons.length + workbenchPeripherals.length;
+    setSuggestDialog({
+      type: 'keep-or-replace',
+      pinnedCount,
+      filledAllCore: filledCoreCount === 8,
+    });
+  }
 
   const pcPriceLocal =
     Object.values(workbenchSlots).reduce((s, p) => s + (p?.priceVnd ?? 0), 0) +
@@ -634,10 +914,13 @@ export function WorkbenchPage() {
             onChange={(e) => setAutoBudget(Number(e.target.value))}
             className="mono h-[34px] rounded-full border border-input bg-card px-3 text-[12.5px] font-medium text-foreground outline-none transition-colors hover:border-primary focus:border-primary"
           >
-            <option value={15_000_000}>15 triệu</option>
-            <option value={22_000_000}>22 triệu</option>
-            <option value={25_000_000}>25 triệu</option>
-            <option value={32_000_000}>32 triệu</option>
+            {budgetOptions.map((val) => (
+              <option key={val} value={val}>
+                {val % 1_000_000 === 0
+                  ? `${val / 1_000_000} triệu`
+                  : formatVnd(val)}
+              </option>
+            ))}
           </select>
 
           <select
@@ -655,7 +938,7 @@ export function WorkbenchPage() {
           <button
             type="button"
             disabled={autoSuggestMutation.isPending}
-            onClick={() => autoSuggestMutation.mutate()}
+            onClick={handleAutoSuggestClick}
             className="inline-flex h-[34px] items-center gap-1.5 rounded-full bg-primary px-3.5 text-[12.5px] font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <Sparkles size={13} aria-hidden="true" />
@@ -883,7 +1166,16 @@ export function WorkbenchPage() {
                   <AlertTriangle size={12} />
                   <span>{issues.length} xung đột</span>
                 </button>
-              ) : filledCoreCount === 8 ? (
+              ) : hasAnyPart && checkQuery.isFetching ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-1 text-[11.5px] font-medium text-muted-foreground">
+                  <span>Đang kiểm tra...</span>
+                </span>
+              ) : hasAnyPart && checkQuery.isError ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--warn-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--warn)]">
+                  <AlertTriangle size={12} />
+                  <span>Chưa kiểm tra được</span>
+                </span>
+              ) : isVerifiedCompatible ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ok-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ok)]">
                   <Check size={12} />
                   <span>Tương thích 100%</span>
@@ -1418,6 +1710,169 @@ export function WorkbenchPage() {
         }
       />
 
+      {/* Smart Auto-Suggest Decision & Fallback AlertDialog */}
+      <Dialog
+        open={Boolean(suggestDialog)}
+        onOpenChange={(open) => !open && setSuggestDialog(null)}
+      >
+        <DialogContent
+          role="alertdialog"
+          className="border-border bg-card text-card-foreground sm:max-w-[460px]"
+        >
+          {suggestDialog?.type === 'conflict' && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2 text-[var(--err)]">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>Phát hiện linh kiện xung đột</span>
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground">
+                  Hiện tại có các linh kiện đang bị xung đột, bạn có muốn đổi sang phương án tối ưu khác không?
+                </DialogDescription>
+              </DialogHeader>
+              {suggestDialog.messages.length > 0 && (
+                <ul className="my-1 flex list-none flex-col gap-1.5 rounded-lg bg-[var(--err-soft)] p-3 text-xs text-[var(--err)]">
+                  {suggestDialog.messages.slice(0, 3).map((msg, idx) => (
+                    <li key={idx}>• {msg}</li>
+                  ))}
+                </ul>
+              )}
+              <DialogFooter className="mt-2 gap-2">
+                <Button type="button" variant="outline" onClick={() => setSuggestDialog(null)}>
+                  Không
+                </Button>
+                <Button
+                  type="button"
+                  disabled={autoSuggestMutation.isPending}
+                  onClick={() => {
+                    setSuggestDialog(null);
+                    runFreshAutoSuggest();
+                  }}
+                >
+                  Có
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+
+          {suggestDialog?.type === 'keep-or-replace' && (
+            <>
+              <DialogHeader>
+                <DialogTitle>Giữ lại linh kiện đã chọn?</DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground">
+                  Bạn đang chọn {suggestDialog.pinnedCount} linh kiện trên bàn lắp. Bạn có muốn giữ lại những linh kiện trước đó đã chọn rồi hay không?
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter className="mt-2 gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={autoSuggestMutation.isPending}
+                  onClick={() => {
+                    setSuggestDialog(null);
+                    runFreshAutoSuggest();
+                  }}
+                >
+                  Không
+                </Button>
+                <Button
+                  type="button"
+                  disabled={autoSuggestMutation.isPending}
+                  onClick={() => {
+                    setSuggestDialog(null);
+                    runPinnedAutoSuggest();
+                  }}
+                >
+                  Có
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+
+          {suggestDialog?.type === 'pinned-failed' && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2 text-[var(--warn)]">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>Không thể giữ toàn bộ linh kiện đã chọn</span>
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground">
+                  {suggestDialog.reason}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="rounded-lg bg-secondary/60 p-3 text-xs text-foreground">
+                {suggestDialog.minFeasiblePriceVnd
+                  ? `Cấu hình giữ lại các món hiện tại cần ngân sách tối thiểu ${formatVnd(suggestDialog.minFeasiblePriceVnd)}. Bạn muốn nâng ngân sách hay bỏ các món cũ để tạo cấu hình mới hoàn toàn?`
+                  : 'Bạn muốn tự chỉnh lại các món đang chọn hay bỏ các món cũ để hệ thống tạo cấu hình mới hoàn toàn?'}
+              </div>
+              <DialogFooter className="mt-2 flex-wrap gap-2">
+                <Button type="button" variant="outline" onClick={() => setSuggestDialog(null)}>
+                  Để tôi tự chỉnh lại
+                </Button>
+                {suggestDialog.minFeasiblePriceVnd &&
+                  suggestDialog.minFeasiblePriceVnd > autoBudget && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={autoSuggestMutation.isPending}
+                      onClick={() => {
+                        const nextBudget = Math.ceil(suggestDialog.minFeasiblePriceVnd! / 1_000_000) * 1_000_000;
+                        setSuggestDialog(null);
+                        runPinnedAutoSuggest(nextBudget);
+                      }}
+                    >
+                      Nâng lên {Math.ceil(suggestDialog.minFeasiblePriceVnd / 1_000_000)} triệu
+                    </Button>
+                  )}
+                <Button
+                  type="button"
+                  disabled={autoSuggestMutation.isPending}
+                  onClick={() => {
+                    setSuggestDialog(null);
+                    runFreshAutoSuggest();
+                  }}
+                >
+                  Tạo cấu hình mới hoàn toàn
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+
+          {suggestDialog?.type === 'budget-too-low' && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2 text-[var(--warn)]">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>Ngân sách chưa đủ cho cấu hình tối thiểu</span>
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground">
+                  {suggestDialog.reason}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter className="mt-2 flex-wrap gap-2">
+                <Button type="button" variant="outline" onClick={() => setSuggestDialog(null)}>
+                  Đóng
+                </Button>
+                {suggestDialog.minFeasiblePriceVnd &&
+                  suggestDialog.minFeasiblePriceVnd > autoBudget && (
+                    <Button
+                      type="button"
+                      disabled={autoSuggestMutation.isPending}
+                      onClick={() => {
+                        const nextBudget = Math.ceil(suggestDialog.minFeasiblePriceVnd! / 1_000_000) * 1_000_000;
+                        setSuggestDialog(null);
+                        runFreshAutoSuggest(nextBudget);
+                      }}
+                    >
+                      Nâng ngân sách lên {Math.ceil(suggestDialog.minFeasiblePriceVnd / 1_000_000)} triệu
+                    </Button>
+                  )}
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
       {/* Confirm Reset Workbench AlertDialog */}
       <Dialog open={clearConfirmOpen} onOpenChange={setClearConfirmOpen}>
         <DialogContent
@@ -1439,6 +1894,7 @@ export function WorkbenchPage() {
               variant="destructive"
               onClick={() => {
                 clearWorkbench();
+                setLastAutoSuggest(null);
                 setClearConfirmOpen(false);
                 showToast('Đã làm mới bàn Tự lắp');
               }}

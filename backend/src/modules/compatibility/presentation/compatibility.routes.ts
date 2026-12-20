@@ -1,4 +1,3 @@
-import { quantitiesSchema, aggregate } from '../../../shared/utils/core-quantity.js';
 import { Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
@@ -23,7 +22,6 @@ const CheckCompatibilitySchema = z
         ssdId: z.string().uuid().optional(),
       })
       .strict(),
-    quantities: quantitiesSchema.optional(),
     useIgpu: z.boolean().optional(),
     addons: z
       .array(
@@ -48,7 +46,7 @@ export function createCompatibilityRouter(prisma: PrismaClient) {
 
   router.post('/check', validateBody(CheckCompatibilitySchema), async (req, res, next) => {
     try {
-      const { componentIds, quantities, useIgpu, addons = [], peripheralIds = [], workloadId } =
+      const { componentIds, useIgpu, addons = [], peripheralIds = [], workloadId } =
         req.body as z.infer<typeof CheckCompatibilitySchema>;
       const coreIds = Object.values(componentIds).filter((v): v is string => Boolean(v));
       const addonIds = addons.map((a) => a.componentId);
@@ -68,12 +66,12 @@ export function createCompatibilityRouter(prisma: PrismaClient) {
 
       const cpu = componentIds.cpuId ? byId.get(componentIds.cpuId) : undefined;
       const mainboard = componentIds.mainId ? byId.get(componentIds.mainId) : undefined;
-      const ram = componentIds.ramId ? aggregate(byId.get(componentIds.ramId)!, quantities) : undefined;
+      const ram = componentIds.ramId ? byId.get(componentIds.ramId) : undefined;
       const gpu = componentIds.gpuId ? byId.get(componentIds.gpuId) : undefined;
       const psu = componentIds.psuId ? byId.get(componentIds.psuId) : undefined;
       const casePart = componentIds.caseId ? byId.get(componentIds.caseId) : undefined;
       const cooler = componentIds.coolerId ? byId.get(componentIds.coolerId) : undefined;
-      const ssd = componentIds.ssdId ? aggregate(byId.get(componentIds.ssdId)!, quantities) : undefined;
+      const ssd = componentIds.ssdId ? byId.get(componentIds.ssdId) : undefined;
       const resolvedAddons = addons
         .map((a) => ({ component: byId.get(a.componentId)!, quantity: a.quantity }))
         .filter((a) => Boolean(a.component));

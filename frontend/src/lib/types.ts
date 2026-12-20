@@ -27,7 +27,6 @@ export type ObjectivePolicy =
   | 'MAX_UPGRADEABILITY';
 
 export interface ComponentItem {
-  installedQuantity?: number;
   id: string;
   externalSku: string | null;
   name: string;

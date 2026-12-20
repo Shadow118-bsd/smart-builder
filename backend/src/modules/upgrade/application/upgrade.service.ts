@@ -1,5 +1,3 @@
-import { aggregate } from '../../../shared/utils/core-quantity.js';
-import { sumAddonsWatts } from '../../../shared/utils/addon-power.js';
 import type { CatalogQueryPort, ComponentRecord, WorkloadRecord } from '../../catalog/contracts/index.js';
 import { EXPANSION_CATEGORIES, PERIPHERAL_CATEGORIES } from '../../catalog/contracts/index.js';
 import type { BuildSlotsInput, CompatibilityCheckOutput, RuleId } from '../../compatibility/contracts/index.js';
@@ -34,15 +32,47 @@ function summary(part: ComponentRecord, quantity = 1): UpgradePart {
   return { id: part.id, name: part.name, category: part.category, quantity };
 }
 
+function estimatedWatts(build: BuildSlotsInput): number | undefined {
+  const cpuWatts = build.cpu?.tdpWatts;
+  const gpuWatts = build.useIgpu && !build.gpu ? 0 : build.gpu?.tdpWatts;
+  if (cpuWatts == null || gpuWatts == null) return undefined;
+  const addonWatts = (build.addons ?? []).reduce((total, { component, quantity }) => {
+    const watts = component.category === 'HDD' ? 8 : component.category === 'CASE_FAN' ? 3 :
+      component.category === 'EXPANSION_CARD' ? 10 : 0;
+    return total + watts * Math.max(1, quantity);
+  }, 0);
+  return 70 + cpuWatts + gpuWatts + addonWatts;
+}
+
+// Applies the upgrade-specific load check without changing the shared engine.
+export function checkUpgradePower(build: BuildSlotsInput, result: CompatibilityCheckOutput): CompatibilityCheckOutput {
+  const required = estimatedWatts(build);
+  const available = build.psu?.psuWattage;
+  if (required == null || available == null || required <= available || result.issues.some(issue => issue.ruleId === 'R4')) {
+    return result;
+  }
+  return {
+    ...result,
+    isCompatible: false,
+    issues: [...result.issues, {
+      ruleId: 'R4', severity: 'ERROR',
+      message: `Nguồn ${available} W thấp hơn tải ước tính ${required} W, đã tính linh kiện mở rộng.`,
+    }],
+  };
+}
+
 function compareSpecs(a: ScoringInput, b: ScoringInput) {
-  const watts = (x: ScoringInput) => 70 + x.cpu.tdpWatts! + (x.gpu?.tdpWatts ?? 0) + sumAddonsWatts(x.addons);
+  const watts = (build: ScoringInput) => {
+    const value = estimatedWatts(build);
+    return value == null ? 'Chưa rõ' : value + ' W';
+  };
   const fields: [string, (x: ScoringInput) => string][] = [
     ['CPU · điểm chuẩn', x => String(x.cpu.benchmarkScore)],
     ['Đồ họa · điểm chuẩn', x => String(x.gpu?.benchmarkScore ?? x.cpu.igpuBenchmarkScore)],
     ['Bộ nhớ đồ họa', x => !x.gpu ? 'Dùng chung' : x.gpu.vramGb ? x.gpu.vramGb + ' GB' : 'Chưa rõ'],
     ['RAM', x => x.ram.ramCapacityGb + ' GB'],
     ['SSD', x => x.ssd.ssdCapacityGb + ' GB'],
-    ['Tải ước tính', x => watts(x) + ' W'],
+    ['Tải ước tính', watts],
     ['Nguồn', x => x.psu.psuWattage + ' W'],
   ];
   return fields.map(([label, read]) => ({ label, before: read(a), after: read(b) }));
@@ -83,6 +113,7 @@ export class UpgradeService {
 
   // Implements: BR-011
   async search(input: UpgradeRequest): Promise<UpgradeResult> {
+    const check = (build: ScoringInput) => checkUpgradePower(build, this.compatibility(build));
     const ids = [...Object.values(input.components), ...input.addons.map((a) => a.componentId), ...input.peripheralIds]
       .filter((id): id is string => Boolean(id));
     const byId = new Map((await this.catalog.findComponentsByIds(ids)).map((item) => [item.id, item]));
@@ -100,10 +131,6 @@ export class UpgradeService {
     }
     const addons = input.addons.map((a) => ({ component: resolve(a.componentId, EXPANSION_CATEGORIES), quantity: a.quantity }));
     const peripherals = input.peripheralIds.map((id) => resolve(id, PERIPHERAL_CATEGORIES));
-    const quantity = (slot: UpgradeSlot) => slot === 'RAM' || slot === 'SSD' ? input.quantities?.[slot] ?? 1 : 1;
-    for (const slot of ['RAM','SSD'] as const) {
-      if (owned[slot]) owned[slot] = aggregate(owned[slot], input.quantities);
-    }
     const missing = upgradeSlots.filter((slot) => !owned[slot] && !(slot === 'GPU' && input.useIgpu));
     if (missing.length) {
       return { status: 'incomplete', baselineScore: null, plans: [], limited: false,
@@ -125,7 +152,7 @@ export class UpgradeService {
       useIgpu: input.useIgpu && !parts.GPU, addons, peripherals, workload,
     });
     const baseline = build(owned);
-    const current = this.compatibility(baseline);
+    const current = check(baseline);
     if (!current.isCompatible) {
       return { status: 'blocked', baselineScore: null, plans: [], limited: false,
         reasons: ['Hãy kiểm tra lại cấu hình máy đang dùng.', ...current.issues.map(issue => issue.message)] };
@@ -169,7 +196,7 @@ export class UpgradeService {
     let evaluated = 0;
     const plans: UpgradePlan[] = [];
     const singleGains = new Map<Swap, number>();
-    const slots = [...primarySlots, ...companionSlots].filter((slot) => owned[slot] || (slot === 'GPU' && input.addSlots?.includes('GPU')));
+    const slots = [...primarySlots, ...companionSlots].filter((slot) => owned[slot] || (slot === 'GPU' && input.useIgpu && input.allowDiscreteGpu));
     const options = slots.map((slot) => {
       const options = catalog.filter((part) => part.category === slot && part.id !== owned[slot]?.id && part.isActive)
         .sort((a, b) => Number(a.stockQuantity < 1 || a.priceVnd > input.budgetVnd) -
@@ -253,14 +280,12 @@ export class UpgradeService {
           gain < 3 || rate < 1 ? 'Cần cân nhắc' : 'Đáng nâng cấp',
         id: swaps.map(({ slot, to }) => `${slot}:${to.id}`).sort().join('|'),
         kept: [
-          ...upgradeSlots.flatMap((slot) => owned[slot] && !changedSlots.has(slot) ? [summary(owned[slot]!, quantity(slot))] : []),
+          ...upgradeSlots.flatMap((slot) => owned[slot] && !changedSlots.has(slot) ? [summary(owned[slot]!)] : []),
           ...addons.map(({ component, quantity }) => summary(component, quantity)), ...peripherals.map((part) => summary(part)),
         ],
-        changes: swaps.map(({ slot, to, addition }) => ({ slot, addition, from: addition ? null : summary(owned[slot]!, quantity(slot)), to: summary(to), priceVnd: to.priceVnd })),
+        changes: swaps.map(({ slot, to, addition }) => ({ slot, addition, from: addition ? null : summary(owned[slot]!), to: summary(to), priceVnd: to.priceVnd })),
         costVnd, scoreBefore: baselineScore, scoreAfter, gain,
-        warnings: [...result.warnings.map(({ message }) => message),
-          ...swaps.flatMap(s => s.addition && s.slot === 'SSD' ? ['Khe SSD trống do bạn xác nhận.'] :
-            s.addition && s.slot === 'RAM' ? ['Kiểm tra giới hạn dung lượng và khả năng chạy chung hai bộ RAM trước khi mua.'] : [])],
+        warnings: result.warnings.map(({ message }) => message),
         rankingReason: costVnd ? `Tăng khoảng ${rate.toLocaleString('vi-VN', { maximumFractionDigits: 2 })} điểm mỗi triệu đồng.` : 'Không tốn thêm chi phí.',
       });
     };
@@ -269,21 +294,10 @@ export class UpgradeService {
       for (const swap of group) {
         if (swap.slot === 'PSU' || swap.slot === 'MAINBOARD') continue;
         const next = build({ ...owned, [swap.slot]: swap.to });
-        const result = this.compatibility(next);
+        const result = check(next);
         swap.needsCompanion = !result.isCompatible;
         review([swap], result, next);
       }
-    }
-    for (const slot of ['RAM','SSD'] as const) {
-      if (!input.addSlots?.includes(slot) || quantity(slot) !== 1) continue;
-      const to = catalog.find(c => c.id === owned[slot]?.id && c.isActive);
-      if (!to) continue;
-      if (slot === 'RAM' && (!to.ramSticks || !baseline.mainboard.ramSlots || to.ramSticks * 2 > baseline.mainboard.ramSlots)) {
-        incompatibilities.add('Không đủ khe hoặc thiếu số khe cho bộ RAM thứ hai.');
-        continue;
-      }
-      const next = build({ ...owned, [slot]: aggregate(to, { [slot]: 2 }) });
-      review([{ slot, to, addition: true, needsCompanion: false }], this.compatibility(next), next);
     }
     for (const [index, group] of options.entries()) {
       for (const other of options.slice(index + 1)) {
@@ -292,7 +306,7 @@ export class UpgradeService {
             const secondIsCompanion = second.slot === 'PSU' || second.slot === 'MAINBOARD';
             if ((first.slot === 'PSU' || first.slot === 'MAINBOARD') || (secondIsCompanion && !first.needsCompanion)) continue;
             const next = build({ ...owned, [first.slot]: first.to, [second.slot]: second.to });
-            review([first, second], this.compatibility(next), next);
+            review([first, second], check(next), next);
           }
         }
       }
@@ -306,7 +320,7 @@ export class UpgradeService {
         for (const ram of groupFor('RAM')) {
           if (ram.to.ramType !== board.to.ramType) continue;
           const next = build({ ...owned, CPU: cpu.to, MAINBOARD: board.to, RAM: ram.to });
-          review([cpu, board, ram], this.compatibility(next), next);
+          review([cpu, board, ram], check(next), next);
         }
       }
     }
@@ -318,10 +332,6 @@ export class UpgradeService {
     const messages = status === 'found' ? [] : status === 'keep'
       ? ['Giữ máy hiện tại. Không tìm thấy phương án cải thiện trong phạm vi đã xét.']
       : reasons.size ? [...reasons] : [...incomplete, ...incompatibilities];
-    if (input.workload === 'storage' && !plans.length && quantity('SSD') === 1 &&
-        !input.addSlots?.includes('SSD') && !input.lockedSlots.includes('SSD') && baseline.ssd.ssdCapacityGb! < 2000) {
-      messages.unshift('Nếu còn khe tương thích, hãy xác nhận cho phép thêm SSD cùng mã rồi tìm lại.');
-    }
     if (status === 'blocked' && !messages.length) messages.push('Chưa có linh kiện thay thế phù hợp trong danh mục đã xét.');
     if (minimum <= 1_000_000_000) suggestions.set('budget', {
       budget: minimum, label: `Tăng thêm ${(minimum - input.budgetVnd).toLocaleString('vi-VN')} ₫ lên ${minimum.toLocaleString('vi-VN')} ₫`,

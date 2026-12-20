@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import type { BuildHistoryPort } from '../src/modules/buildHistory/contracts/index.js';
 import type { CatalogQueryPort, InventoryPort } from '../src/modules/catalog/contracts/index.js';
 import { CommerceService, SepayAdapter } from '../src/modules/commerce/index.js';
@@ -7,6 +7,33 @@ import { ConflictAppError } from '../src/shared/errors/app-error.js';
 import { env } from '../src/shared/infrastructure/env.js';
 
 describe('Suite 5: Commerce ACID Stock, Export Revalidate & SePay Idempotency', () => {
+  it('retries a concurrent upgrade write and preserves the item already added', async () => {
+    const part = { id: 'gpu', isActive: true, stockQuantity: 1, priceVnd: 3000000 };
+    const row = { id: 'item', componentId: part.id, quantity: 1, bundleBuildId: null };
+    const create = vi.fn();
+    const transaction = vi.fn()
+      .mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('Write conflict', {
+        code: 'P2034', clientVersion: 'test',
+      }))
+      .mockImplementationOnce(async callback => callback({
+        cartItem: { findMany: async () => [row], create },
+      }));
+    const prisma = {
+      cart: { findUnique: async () => ({ id: 'cart' }) },
+      cartItem: { findMany: async () => [row] },
+      $transaction: transaction,
+    } as unknown as PrismaClient;
+    const catalog = { findComponentsByIds: async () => [part] } as unknown as CatalogQueryPort;
+    const service = new CommerceService(prisma, catalog, {} as InventoryPort, {} as BuildHistoryPort);
+
+    const result = await service.addUpgrade({ userId: 'test' }, [{ componentId: part.id, priceVnd: part.priceVnd }]);
+
+    expect(transaction).toHaveBeenCalledTimes(2);
+    expect(create).not.toHaveBeenCalled();
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]?.quantity).toBe(1);
+  });
+
   it('rejects duplicate, stale or unavailable upgrade items before touching a cart', async () => {
     const item = { componentId: 'gpu', priceVnd: 3000000 };
     const part = { id: 'gpu', isActive: true, stockQuantity: 1, priceVnd: item.priceVnd };

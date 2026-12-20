@@ -217,7 +217,6 @@ export function WorkbenchPage() {
   // Live Backend Compatibility (R1–R10 + iGPU) + Partial Live Benchmark
   const checkPayload = useMemo(
     () => ({
-      quantities: { RAM: workbenchSlots.RAM?.installedQuantity, SSD: workbenchSlots.SSD?.installedQuantity },
       componentIds: {
         ...(workbenchSlots.CPU ? { cpuId: workbenchSlots.CPU.id } : {}),
         ...(workbenchSlots.MAINBOARD ? { mainId: workbenchSlots.MAINBOARD.id } : {}),
@@ -275,7 +274,6 @@ export function WorkbenchPage() {
       method: 'POST',
       body: JSON.stringify({
         useIgpu: workbenchUseIgpu,
-        quantities: { RAM: workbenchSlots.RAM?.installedQuantity, SSD: workbenchSlots.SSD?.installedQuantity },
         componentIds: {
           cpuId: workbenchSlots.CPU!.id,
           mainId: workbenchSlots.MAINBOARD!.id,

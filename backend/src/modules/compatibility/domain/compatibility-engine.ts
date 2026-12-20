@@ -1,4 +1,3 @@
-import { sumAddonsWatts } from '../../../shared/utils/addon-power.js';
 import type { ComponentRecord } from '../../catalog/contracts/index.js';
 import type {
   BuildSlotsInput,
@@ -100,8 +99,7 @@ export class CompatibilityEngine {
       hasUnverifiedRule = true;
     }
 
-    // R4: include the retained internal expansion load in both graphics modes.
-    const baseWatts = 70 + sumAddonsWatts(slots.addons);
+    // R4: PSU <-> System Power Load (CPU TDP + GPU TDP + 70W Base) + iGPU verification
     if (useIgpuMode) {
       if (slots.cpu && slots.psu) {
         if (slots.cpu.hasIntegratedGpu === false) {
@@ -115,7 +113,7 @@ export class CompatibilityEngine {
           hasUnverifiedRule = true;
         } else if (slots.psu.psuWattage !== null && slots.cpu.tdpWatts !== null) {
           checkedRules.push('R4');
-          const requiredWattage = slots.cpu.tdpWatts + baseWatts;
+          const requiredWattage = slots.cpu.tdpWatts + 70;
           if (slots.psu.psuWattage < requiredWattage) {
             issues.push({
               ruleId: 'R4',
@@ -140,7 +138,7 @@ export class CompatibilityEngine {
         slots.gpu.tdpWatts !== null
       ) {
         checkedRules.push('R4');
-        const requiredWattage = slots.cpu.tdpWatts + slots.gpu.tdpWatts + baseWatts;
+        const requiredWattage = slots.cpu.tdpWatts + slots.gpu.tdpWatts + 70;
         if (slots.psu.psuWattage < requiredWattage) {
           issues.push({
             ruleId: 'R4',

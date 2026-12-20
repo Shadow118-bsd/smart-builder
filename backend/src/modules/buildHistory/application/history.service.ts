@@ -1,4 +1,3 @@
-import { aggregate, type Quantities } from '../../../shared/utils/core-quantity.js';
 import { Prisma, PrismaClient } from '@prisma/client';
 import {
   ConflictAppError,
@@ -52,8 +51,7 @@ function hydrateBuildSlots(
     if (!part) continue;
     const tier = slot.tier ?? getCategorySlotGroup(slot.category);
     if (tier === 'CORE') {
-      core[slot.category as CoreComponentCategory] = slot.quantity === 2
-        ? aggregate(part, { [slot.category]: 2 }) : part;
+      core[slot.category as CoreComponentCategory] = part;
     } else if (tier === 'EXPANSION') {
       addons.push({ component: part, quantity: Math.max(1, slot.quantity ?? 1) });
     } else {
@@ -97,7 +95,6 @@ export class HistoryService implements BuildHistoryPort {
     workloadId: string;
     objectivePolicy: ObjectivePolicy;
     useIgpu?: boolean;
-    quantities?: Quantities;
     slots: Partial<Record<CoreComponentCategory, ComponentRecord | null>>;
     addons?: BuildAddonInput[];
     peripherals?: ComponentRecord[];
@@ -105,9 +102,6 @@ export class HistoryService implements BuildHistoryPort {
     compatibility: ReturnType<CompatibilityEngine['evaluate']>;
   }): Promise<BuildSnapshotDto> {
     const slotSnapshots = buildSlotSnapshots(input.slots, input.addons, input.peripherals);
-    for (const slot of slotSnapshots) {
-      if (slot.category === 'RAM' || slot.category === 'SSD') slot.quantity = input.quantities?.[slot.category] ?? 1;
-    }
     const pcTotalPriceVnd = slotSnapshots
       .filter((s) => (s.tier ?? getCategorySlotGroup(s.category)) !== 'PERIPHERAL')
       .reduce((sum, s) => sum + s.priceVnd * (s.quantity ?? 1), 0);
@@ -152,9 +146,6 @@ export class HistoryService implements BuildHistoryPort {
   ): Promise<SavedBuildDto> {
     const build = await this.getBuildSnapshot(buildId);
 
-    if (build.userId && build.userId !== userId) {
-      throw new ForbiddenAppError('BUILD_OWNER_MISMATCH', 'Bạn không có quyền lưu cấu hình này.');
-    }
     if (input.confirmationToken !== undefined) {
       const payload = verifyConfirmationToken(input.confirmationToken);
       if (!payload || payload.buildId !== buildId || (payload.userId && payload.userId !== userId)) {
@@ -551,7 +542,6 @@ export class HistoryService implements BuildHistoryPort {
   }
 
   async createCustomBuildSnapshot(input: {
-    quantities?: Quantities;
     userId?: string | null;
     parentBuildId?: string | null;
     workloadId?: string;
@@ -638,17 +628,15 @@ export class HistoryService implements BuildHistoryPort {
       resolvedPeripherals.push(part);
     }
 
-    const ram = aggregate(slots.RAM!, input.quantities);
-    const ssd = aggregate(slots.SSD!, input.quantities);
     const compat = this.compatibility.evaluate({
       cpu: slots.CPU,
       mainboard: slots.MAINBOARD,
-      ram,
+      ram: slots.RAM,
       gpu: slots.GPU ?? null,
       psu: slots.PSU,
       casePart: slots.CASE,
       cooler: slots.COOLER,
-      ssd,
+      ssd: slots.SSD,
       useIgpu: useIgpuMode,
       addons: resolvedAddons,
       peripherals: resolvedPeripherals,
@@ -671,12 +659,12 @@ export class HistoryService implements BuildHistoryPort {
     const scores = this.scoring.score({
       cpu: slots.CPU!,
       mainboard: slots.MAINBOARD!,
-      ram,
+      ram: slots.RAM!,
       gpu: slots.GPU ?? null,
       psu: slots.PSU!,
       casePart: slots.CASE!,
       cooler: slots.COOLER!,
-      ssd,
+      ssd: slots.SSD!,
       useIgpu: useIgpuMode,
       addons: resolvedAddons,
       peripherals: resolvedPeripherals,
@@ -695,7 +683,6 @@ export class HistoryService implements BuildHistoryPort {
       workloadId: workload.id,
       objectivePolicy: 'BEST_BALANCED',
       useIgpu: useIgpuMode,
-      quantities: input.quantities,
       slots,
       addons: resolvedAddons,
       peripherals: resolvedPeripherals,
@@ -795,15 +782,7 @@ export class HistoryService implements BuildHistoryPort {
       workloadId: parent.workloadId,
       objectivePolicy: parent.objectivePolicy,
       useIgpu: useIgpuMode,
-      slots: {
-        ...nextCore,
-        RAM: slot === 'RAM' ? replacement : byId.get(nextCore.RAM!.id),
-        SSD: slot === 'SSD' ? replacement : byId.get(nextCore.SSD!.id),
-      },
-      quantities: {
-        RAM: slot !== 'RAM' && parent.slots.some(s => s.category === 'RAM' && s.quantity === 2) ? 2 : 1,
-        SSD: slot !== 'SSD' && parent.slots.some(s => s.category === 'SSD' && s.quantity === 2) ? 2 : 1,
-      },
+      slots: nextCore,
       addons: nextAddons,
       peripherals: nextPeripherals,
       scores,

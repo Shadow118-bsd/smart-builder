@@ -98,20 +98,29 @@ export class CommerceService {
       }
       return part;
     });
-    const cart = await this.getOrCreateCart(owner);
-    await this.prisma.$transaction(async tx => {
-      const rows = await tx.cartItem.findMany({ where: { cartId: cart.id, componentId: { in: ids } } });
-      for (const part of purchases) {
-        const matches = rows.filter(row => row.componentId === part.id);
-        const loose = matches.some(row => !row.bundleBuildId);
-        if (matches.reduce((sum,row) => sum + row.quantity, loose ? 0 : 1) > part.stockQuantity) {
-          throw new ConflictAppError('OUT_OF_STOCK', 'Không đủ hàng cho tổng số lượng trong giỏ.');
-        }
-        if (!loose) await tx.cartItem.create({ data: {
-          cartId: cart.id, componentId: part.id, quantity: 1, unitPriceSnapshotVnd: part.priceVnd,
-        } });
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const cart = await this.getOrCreateCart(owner);
+        await this.prisma.$transaction(async tx => {
+          const rows = await tx.cartItem.findMany({ where: { cartId: cart.id, componentId: { in: ids } } });
+          for (const part of purchases) {
+            const matches = rows.filter(row => row.componentId === part.id);
+            const loose = matches.some(row => !row.bundleBuildId);
+            if (matches.reduce((sum, row) => sum + row.quantity, loose ? 0 : 1) > part.stockQuantity) {
+              throw new ConflictAppError('OUT_OF_STOCK', 'Không đủ hàng cho tổng số lượng trong giỏ.');
+            }
+            if (!loose) await tx.cartItem.create({ data: {
+              cartId: cart.id, componentId: part.id, quantity: 1, unitPriceSnapshotVnd: part.priceVnd,
+            } });
+          }
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        break;
+      } catch (error) {
+        const writeConflict = error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034';
+        if (!writeConflict && !isPrismaUniqueError(error)) throw error;
+        if (attempt === 3) throw new ConflictAppError('CART_BUSY', 'Giỏ hàng vừa thay đổi. Vui lòng thử thêm lại.');
       }
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }
     return this.getCart(owner);
   }
 
@@ -189,14 +198,14 @@ export class CommerceService {
       if (existing) {
         await this.prisma.cartItem.update({
           where: { id: existing.id },
-          data: { quantity: existing.quantity + (item.quantity ?? 1), unitPriceSnapshotVnd: item.newPriceVnd },
+          data: { quantity: existing.quantity + 1, unitPriceSnapshotVnd: item.newPriceVnd },
         });
       } else {
         await this.prisma.cartItem.create({
           data: {
             cartId: cart.id,
             componentId: item.componentId,
-            quantity: item.quantity ?? 1,
+            quantity: 1,
             bundleBuildId: buildId,
             unitPriceSnapshotVnd: item.newPriceVnd,
           },

@@ -71,6 +71,8 @@
 
 ## 4. Các Luồng Quan Trọng Nhất (Key Runtime Flows)
 
+* **Tư vấn nâng cấp PC:** Module `upgrade` sử dụng Danh mục, Tương thích và Chấm điểm qua các hợp đồng, không sở hữu bảng dữ liệu. Bộ sinh ứng viên giới hạn hai món thay vì dùng bộ tối ưu dựng cả máy. Quyền nạp bản đã lưu đi qua luồng của Build History hiện có.
+
 * **ChatGPT Canvas & Fresh-Solve Flow:**
   * `POST /api/recommendations/generate` (hoặc chat `solveFreshBuild`) giải mới hoàn toàn 8 khe `VERIFIED`, trả **1 cấu hình tối ưu nhất** kèm Benchmark tác vụ & Ưu/Nhược điểm; bản cũ ngay trước đó được giữ ở ô **Bản tạm trước đó** trong phiên. Khi muốn so sánh 2–3 cấu hình lâu dài, user lưu vào `saved_builds` để đối chiếu tại trang **Đã lưu** (`compareBuilds`).
 * **Export Build to Cart & Checkout Flow (COD / Chuyển khoản):**

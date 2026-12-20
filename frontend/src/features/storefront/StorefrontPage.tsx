@@ -53,16 +53,16 @@ export function StorefrontPage() {
   const [priceRange, setPriceRange] = useState('ALL');
   const [sortBy, setSortBy] = useState<'default' | 'price-asc' | 'price-desc'>('default');
   const [searchText, setSearchText] = useState('');
-  const [inStockOnly, setInStockOnly] = useState(true);
+  const [showOutOfStock, setShowOutOfStock] = useState(false);
   const [recentlyAddedId, setRecentlyAddedId] = useState<string | null>(null);
   const [detailPart, setDetailPart] = useState<ComponentItem | null>(null);
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['catalog', 'storefront', searchText, inStockOnly],
+    queryKey: ['catalog', 'storefront', searchText, showOutOfStock],
     queryFn: ({ signal }) => {
       const params = new URLSearchParams();
       if (searchText.trim()) params.set('q', searchText.trim());
-      if (inStockOnly) params.set('inStockOnly', 'true');
+      if (!showOutOfStock) params.set('inStockOnly', 'true');
       return apiRequest<{ items: ComponentItem[]; total: number }>(
         `/catalog/components?${params.toString()}`,
         { signal },
@@ -202,7 +202,7 @@ export function StorefrontPage() {
             </span>
           </div>
 
-          {/* Row 2: Search + Brand + Price + Sort Left | Chỉ còn hàng Right */}
+          {/* Row 2: Search + Brand + Price + Sort Left | Hiện sản phẩm hết hàng Right */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-1 flex-wrap items-center gap-2">
               <div className="relative min-w-[220px] flex-1 sm:max-w-[290px]">
@@ -262,10 +262,10 @@ export function StorefrontPage() {
               <input
                 type="checkbox"
                 className="h-3.5 w-3.5 rounded accent-primary"
-                checked={inStockOnly}
-                onChange={(e) => setInStockOnly(e.target.checked)}
+                checked={showOutOfStock}
+                onChange={(e) => setShowOutOfStock(e.target.checked)}
               />
-              <span>Chỉ còn hàng</span>
+              <span>Hiện sản phẩm hết hàng</span>
             </label>
           </div>
         </div>

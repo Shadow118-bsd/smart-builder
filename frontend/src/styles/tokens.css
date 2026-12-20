@@ -132,6 +132,13 @@ body {
     color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* Prevent Radix Select/Dialog scroll-lock (injected later at runtime) from shifting layout */
+html body[data-scroll-locked] {
+  --removed-body-scroll-bar-size: 0px !important;
+  margin-right: 0px !important;
+  padding-right: 0px !important;
+}
+
 h1,
 h2,
 h3,

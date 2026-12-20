@@ -135,10 +135,13 @@ export interface WorkloadRecord {
 
 export interface CatalogFilter {
   category?: ComponentCategory;
+  slotGroup?: SlotGroup;
+  tier?: SlotGroup;
   brand?: string;
   minPrice?: number;
   maxPrice?: number;
   inStockOnly?: boolean;
+  includeInactive?: boolean;
   q?: string;
   specVerified?: boolean;
   isEstimated?: boolean;

@@ -8,7 +8,7 @@
     {
       "name": "storefront",
       "shell": "top-nav-commerce",
-      "routes": ["Storefront", "Workbench (2-Col Fixed Builder)", "Saved (+ Compare Sheet 2–3 Builds)", "Cart (+ 10m VietQR)"]
+      "routes": ["Storefront", "Workbench (2-Col Fixed Builder)", "PC Upgrade", "Saved (+ Compare Sheet 2–3 Builds)", "Cart (+ 10m VietQR)"]
     },
     {
       "name": "assistant",

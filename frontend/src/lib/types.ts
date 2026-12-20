@@ -27,6 +27,7 @@ export type ObjectivePolicy =
   | 'MAX_UPGRADEABILITY';
 
 export interface ComponentItem {
+  installedQuantity?: number;
   id: string;
   externalSku: string | null;
   name: string;
@@ -37,6 +38,7 @@ export interface ComponentItem {
   stockQuantity: number;
   imageUrl: string;
   colorTheme: string;
+  isActive?: boolean;
   specVerified: boolean;
   specSource: string | null;
   socket: string | null;
@@ -78,6 +80,8 @@ export interface ComponentItem {
   panelType?: string | null;
   srgbCoverage?: number | null;
   benchmarkScore?: number | null;
+  benchmarkSource?: string | null;
+  estimationMethod?: string | null;
   isEstimated: boolean;
 }
 

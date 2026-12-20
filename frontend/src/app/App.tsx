@@ -28,6 +28,7 @@ import { HomePage } from '../features/home/HomePage';
 import { StorefrontPage } from '../features/storefront/StorefrontPage';
 import { ConfiguratorPage } from '../features/configurator/ConfiguratorPage';
 import { WorkbenchPage } from '../features/workbench/WorkbenchPage';
+import { UpgradePage } from '../features/upgrade/UpgradePage';
 import { ComparePage } from '../features/comparison/ComparePage';
 import { SavedBuildsPage } from '../features/builds/SavedBuildsPage';
 import { CartCheckoutPage } from '../features/commerce/CartCheckoutPage';
@@ -44,6 +45,7 @@ const STOREFRONT_TABS: Array<{ id: PageTab; label: string }> = [
   { id: 'storefront', label: 'Gian hàng' },
   { id: 'configurator', label: 'Tư vấn cấu hình' },
   { id: 'workbench', label: 'Tự lắp thủ công' },
+  { id: 'upgrade', label: 'Nâng cấp PC' },
   { id: 'saved', label: 'Đã lưu' },
 ];
 
@@ -117,6 +119,7 @@ function AppShell() {
         {activePage === 'storefront' && <StorefrontPage />}
         {activePage === 'configurator' && <ConfiguratorPage />}
         {activePage === 'workbench' && <WorkbenchPage />}
+        {activePage === 'upgrade' && <UpgradePage />}
         {activePage === 'compare' && <ComparePage />}
         {activePage === 'saved' && <SavedBuildsPage />}
         {activePage === 'cart' && <CartCheckoutPage />}

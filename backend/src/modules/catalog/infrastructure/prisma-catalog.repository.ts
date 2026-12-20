@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient, type Component, type Workload } from '@prisma/client';
-import { ConflictAppError } from '../../../shared/errors/app-error.js';
+import { ConflictAppError, ValidationAppError } from '../../../shared/errors/app-error.js';
 import type {
   CatalogFilter,
   CatalogQueryPort,
@@ -9,7 +9,7 @@ import type {
   WorkloadRecord,
 } from '../contracts/index.js';
 
-function mapComponent(row: Component): ComponentRecord {
+export function mapComponent(row: Component): ComponentRecord {
   return {
     id: row.id,
     externalSku: row.externalSku,
@@ -91,8 +91,10 @@ export class PrismaCatalogRepository implements CatalogQueryPort, InventoryPort 
   constructor(private readonly prisma: PrismaClient) {}
 
   async findComponents(filter: CatalogFilter = {}): Promise<ComponentRecord[]> {
-    const where: Prisma.ComponentWhereInput = { isActive: true };
+    const where: Prisma.ComponentWhereInput = filter.includeInactive ? {} : { isActive: true };
+    const targetGroup = filter.slotGroup ?? filter.tier;
     if (filter.category) where.category = filter.category;
+    if (targetGroup) where.slotGroup = targetGroup;
     if (filter.brand) where.brand = { equals: filter.brand, mode: 'insensitive' };
     if (filter.inStockOnly) where.stockQuantity = { gt: 0 };
     if (filter.specVerified !== undefined) where.specVerified = filter.specVerified;
@@ -107,6 +109,7 @@ export class PrismaCatalogRepository implements CatalogQueryPort, InventoryPort 
       where.OR = [
         { name: { contains: filter.q, mode: 'insensitive' } },
         { brand: { contains: filter.q, mode: 'insensitive' } },
+        { externalSku: { contains: filter.q, mode: 'insensitive' } },
       ];
     }
     const rows = await this.prisma.component.findMany({
@@ -139,51 +142,98 @@ export class PrismaCatalogRepository implements CatalogQueryPort, InventoryPort 
     return rows.map(mapWorkload);
   }
 
+  async updateComponent(id: string, data: Prisma.ComponentUpdateInput): Promise<ComponentRecord> {
+    const updated = await this.prisma.component.update({
+      where: { id },
+      data,
+    });
+    return mapComponent(updated);
+  }
+
+  async softDeleteComponent(id: string): Promise<ComponentRecord> {
+    const updated = await this.prisma.component.update({
+      where: { id },
+      data: { isActive: false },
+    });
+    return mapComponent(updated);
+  }
+
+  // Implements: BR-008
   async reserveStockAtomic(tx: unknown, orderId: string, items: StockReserveItem[]): Promise<void> {
     const client = tx as Prisma.TransactionClient;
+
+    // Aggregate duplicate componentIds & validate positive integer quantities
+    const aggregated = new Map<string, { quantity: number; componentName?: string }>();
     for (const item of items) {
+      if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+        throw new ValidationAppError(
+          'INVALID_QUANTITY',
+          `Số lượng giữ tồn kho không hợp lệ cho "${item.componentName ?? item.componentId}".`,
+          { componentId: item.componentId, quantity: item.quantity },
+        );
+      }
+      const prev = aggregated.get(item.componentId);
+      if (prev) {
+        prev.quantity += item.quantity;
+        if (!prev.componentName && item.componentName) prev.componentName = item.componentName;
+      } else {
+        aggregated.set(item.componentId, {
+          quantity: item.quantity,
+          componentName: item.componentName,
+        });
+      }
+    }
+
+    // Sort deterministically by componentId to prevent PostgreSQL deadlocks under concurrent orders
+    const sortedEntries = [...aggregated.entries()].sort(([a], [b]) => a.localeCompare(b));
+
+    for (const [componentId, info] of sortedEntries) {
       const updated = await client.component.updateMany({
         where: {
-          id: item.componentId,
+          id: componentId,
           isActive: true,
-          stockQuantity: { gte: item.quantity },
+          stockQuantity: { gte: info.quantity },
         },
         data: {
-          stockQuantity: { decrement: item.quantity },
+          stockQuantity: { decrement: info.quantity },
         },
       });
       if (updated.count === 0) {
         throw new ConflictAppError(
           'OUT_OF_STOCK',
-          `Linh kiện "${item.componentName ?? item.componentId}" không đủ tồn kho.`,
-          { componentId: item.componentId, componentName: item.componentName },
+          `Linh kiện "${info.componentName ?? componentId}" không đủ tồn kho.`,
+          { componentId, componentName: info.componentName },
         );
       }
       await client.stockReservation.create({
         data: {
           orderId,
-          componentId: item.componentId,
-          quantity: item.quantity,
+          componentId,
+          quantity: info.quantity,
           status: 'RESERVED',
         },
       });
     }
   }
 
+  // Implements: BR-009
   async releaseStock(tx: unknown, orderId: string): Promise<void> {
     const client = tx as Prisma.TransactionClient;
     const reservations = await client.stockReservation.findMany({
       where: { orderId, status: 'RESERVED' },
     });
     for (const res of reservations) {
-      await client.component.update({
-        where: { id: res.componentId },
-        data: { stockQuantity: { increment: res.quantity } },
-      });
-      await client.stockReservation.update({
-        where: { id: res.id },
+      // Atomic claim-then-increment prevents double-restock on concurrent cancel requests
+      const claimed = await client.stockReservation.updateMany({
+        where: { id: res.id, status: 'RESERVED' },
         data: { status: 'RELEASED' },
       });
+      if (claimed.count === 1) {
+        await client.component.update({
+          where: { id: res.componentId },
+          data: { stockQuantity: { increment: res.quantity } },
+        });
+      }
     }
   }
 }

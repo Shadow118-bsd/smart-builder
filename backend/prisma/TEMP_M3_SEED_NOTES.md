@@ -1,3 +1,29 @@
+# Ghi Chú Dữ Liệu Seed Mẫu Tạm (Member 3 Testing) — ĐÃ HOÀN TẤT BÀN GIAO (COMPLETED)
+
+> [!TIP]
+> **Trạng thái: ĐÃ HOÀN TẤT (Member 2).** Toàn bộ dữ liệu tạm `-TMP` trong `TEMP_SEED_COMPONENTS_M3` đã được chuẩn hóa, loại bỏ bản ghi trùng lặp và sáp nhập chính thức vào `SEED_COMPONENTS` trong [catalog-data.ts](./catalog-data.ts). `ALL_SEED_COMPONENTS` vẫn được giữ làm alias trỏ về `SEED_COMPONENTS` để tương thích ngược. `suite2-scoring-solver.test.ts` đã được cập nhật đồng bộ sang các mã SKU chính thức bên dưới.
+
+## Bảng ánh xạ SKU Tạm → SKU Chính thức
+| SKU Tạm (`-TMP`) | SKU Chính thức | Ghi chú |
+| :--- | :--- | :--- |
+| `CPU-INT-12400-TMP` | `CPU-INT-12400` | Đã bổ sung `hasIntegratedGpu` cho toàn bộ 6 CPU gốc |
+| `CPU-AMD-8600G-TMP` | `CPU-AMD-8600G` | Chính thức trong `SEED_COMPONENTS` |
+| `MB-MSI-B760M-WIFI-TMP` | `MB-MSI-B760M-D4` | **Đã gỡ bản ghi trùng** (đã tồn tại sẵn trong `SEED_COMPONENTS`) |
+| `CASE-DC-CH370-TMP` | `CASE-DC-CH370` | Chính thức trong `SEED_COMPONENTS` |
+| `HDD-WD-BLUE-2TB-TMP` | `HDD-WD-BLUE-2TB` | Tầng 2 (`EXPANSION`) |
+| `FAN-ARCTIC-P12-TMP` | `FAN-ARCTIC-P12` | Tầng 2 (`EXPANSION`) |
+| `WIFI-TP-AX3000-TMP` | `WIFI-TP-AX3000` | Tầng 2 (`EXPANSION`) |
+| `MON-LG-24FHD-144-TMP` | `MON-LG-24FHD-144` | Tầng 3 (`PERIPHERAL`) |
+| `MON-DELL-27QHD-SRGB-TMP` | `MON-DELL-27QHD-SRGB` | Tầng 3 (`PERIPHERAL`) |
+| `MON-ASUS-27QHD-180-TMP` | `MON-ASUS-27QHD-180` | Tầng 3 (`PERIPHERAL`) |
+| `KB-KEYCHRON-K2-TMP` | `KB-KEYCHRON-K2` | Tầng 3 (`PERIPHERAL`) |
+| `MS-LOGI-G304-TMP` | `MS-LOGI-G304` | Tầng 3 (`PERIPHERAL`) |
+| `AUD-HYPERX-CLOUD2-TMP` | `AUD-HYPERX-CLOUD2` | Tầng 3 (`PERIPHERAL`) |
+
+---
+
+> *(Nội dung bàn giao gốc được giữ lại bên dưới để tham khảo lịch sử.)*
+
 # Ghi Chú Dữ Liệu Seed Mẫu Tạm (Member 3 Testing) — Handoff Cho Member 2 & Member 1
 
 > [!NOTE]

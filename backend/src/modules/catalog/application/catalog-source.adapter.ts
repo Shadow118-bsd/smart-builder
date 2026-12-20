@@ -1,6 +1,11 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import { ValidationAppError } from '../../../shared/errors/app-error.js';
+import { getCategorySlotGroup } from '../contracts/index.js';
+import {
+  BenchmarkResolverService,
+  type BenchmarkPeer,
+} from '../domain/benchmark-resolver.service.js';
 
 const SafeImageUrlSchema = z
   .string()
@@ -96,85 +101,359 @@ export const BulkImportPayloadSchema = z
   })
   .strict();
 
-export class CatalogSourceAdapter {
-  constructor(private readonly prisma: PrismaClient) {}
+const CsvImportEnvelopeSchema = z
+  .object({
+    sourceName: z.string().trim().min(1).max(100).default('CSV Import'),
+    csvText: z.string().trim().min(1).max(500_000),
+  })
+  .strict();
 
+const NUMERIC_CSV_FIELDS = new Set([
+  'priceVnd',
+  'stockQuantity',
+  'tdpWatts',
+  'ramSlots',
+  'ramSticks',
+  'ramCapacityGb',
+  'psuWattage',
+  'pcie8PinCount',
+  'eps8PinCount',
+  'gpuLengthMm',
+  'maxGpuLengthMm',
+  'vramGb',
+  'coolerHeightMm',
+  'maxCoolerHeightMm',
+  'radiatorSizeMm',
+  'ssdCapacityGb',
+  'igpuBenchmarkScore',
+  'driveBays35',
+  'maxFans120mm',
+  'availablePcieSlots',
+  'hddCapacityGb',
+  'fanSizeMm',
+  'screenSizeInch',
+  'refreshRateHz',
+  'srgbCoverage',
+  'benchmarkScore',
+]);
+
+const BOOLEAN_CSV_FIELDS = new Set([
+  'specVerified',
+  'has12vhpwr',
+  'hasIntegratedGpu',
+  'hasIntegratedWifi',
+  'isEstimated',
+]);
+
+const STRING_ARRAY_CSV_FIELDS = new Set(['supportedFormFactors', 'supportedSockets']);
+const NUMBER_ARRAY_CSV_FIELDS = new Set(['supportedRadiatorSizesMm']);
+
+function parseCsvRows(csvText: string): string[][] {
+  const cleaned = csvText.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentCell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i]!;
+    const next = cleaned[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        currentCell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        currentCell += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      currentRow.push(currentCell);
+      currentCell = '';
+    } else if (ch === '\r' && next === '\n') {
+      currentRow.push(currentCell);
+      rows.push(currentRow);
+      currentRow = [];
+      currentCell = '';
+      i++;
+    } else if (ch === '\n' || ch === '\r') {
+      currentRow.push(currentCell);
+      rows.push(currentRow);
+      currentRow = [];
+      currentCell = '';
+    } else {
+      currentCell += ch;
+    }
+  }
+
+  if (inQuotes) {
+    throw new ValidationAppError('INVALID_CSV_FORMAT', 'Dữ liệu CSV có dấu ngoặc kép chưa được đóng đúng cách');
+  }
+
+  if (currentCell.length > 0 || currentRow.length > 0) {
+    currentRow.push(currentCell);
+    rows.push(currentRow);
+  }
+
+  return rows.filter((row) => row.some((cell) => cell.trim().length > 0));
+}
+
+function coerceCsvCell(header: string, rawCell: string): unknown {
+  const trimmed = rawCell.trim();
+  if (trimmed === '') return undefined;
+  if (trimmed.toLowerCase() === 'null') return null;
+
+  if (NUMBER_ARRAY_CSV_FIELDS.has(header)) {
+    const parts = trimmed
+      .split(/[|;]/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    return parts.map((p) => Number(p));
+  }
+
+  if (STRING_ARRAY_CSV_FIELDS.has(header)) {
+    return trimmed
+      .split(/[|;]/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+  }
+
+  if (BOOLEAN_CSV_FIELDS.has(header)) {
+    const lower = trimmed.toLowerCase();
+    if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+    if (lower === 'false' || lower === '0' || lower === 'no') return false;
+    return trimmed; // let Zod reject with descriptive error
+  }
+
+  if (NUMERIC_CSV_FIELDS.has(header)) {
+    const num = Number(trimmed);
+    return Number.isNaN(num) ? trimmed : num;
+  }
+
+  return trimmed;
+}
+
+export function parseCatalogCsv(csvText: string): Record<string, unknown>[] {
+  const rows = parseCsvRows(csvText);
+  if (rows.length < 2) {
+    throw new ValidationAppError(
+      'INVALID_CSV_FORMAT',
+      'CSV phải có ít nhất 1 dòng tiêu đề và 1 dòng dữ liệu linh kiện',
+    );
+  }
+
+  const headers = rows[0]!.map((h) => h.trim());
+  if (headers.some((h) => h.length === 0)) {
+    throw new ValidationAppError('INVALID_CSV_FORMAT', 'Dòng tiêu đề CSV không được có cột trống');
+  }
+
+  return rows.slice(1).map((row) => {
+    const record: Record<string, unknown> = {};
+    for (let i = 0; i < headers.length; i++) {
+      const header = headers[i]!;
+      const value = coerceCsvCell(header, row[i] ?? '');
+      if (value !== undefined) {
+        record[header] = value;
+      }
+    }
+    return record;
+  });
+}
+
+export class CatalogSourceAdapter {
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly benchmarkResolver = new BenchmarkResolverService(),
+  ) {}
+
+  // Implements: FR-006, BR-004
   async importBatch(rawPayload: unknown) {
-    const parsed = BulkImportPayloadSchema.safeParse(rawPayload);
+    let normalizedPayload: unknown = rawPayload;
+
+    if (typeof rawPayload === 'string') {
+      normalizedPayload = {
+        sourceName: 'CSV Import',
+        items: parseCatalogCsv(rawPayload),
+      };
+    } else if (
+      rawPayload &&
+      typeof rawPayload === 'object' &&
+      'csvText' in rawPayload &&
+      !('items' in rawPayload)
+    ) {
+      const csvParsed = CsvImportEnvelopeSchema.safeParse(rawPayload);
+      if (!csvParsed.success) {
+        throw new ValidationAppError(
+          'INVALID_IMPORT_PAYLOAD',
+          'Dữ liệu CSV nhập kho không hợp lệ',
+          csvParsed.error.issues,
+        );
+      }
+      normalizedPayload = {
+        sourceName: csvParsed.data.sourceName,
+        items: parseCatalogCsv(csvParsed.data.csvText),
+      };
+    }
+
+    const parsed = BulkImportPayloadSchema.safeParse(normalizedPayload);
     if (!parsed.success) {
-      throw new ValidationAppError('INVALID_IMPORT_PAYLOAD', 'Dữ liệu nhập kho không hợp lệ', parsed.error.issues);
+      throw new ValidationAppError(
+        'INVALID_IMPORT_PAYLOAD',
+        'Dữ liệu nhập kho không hợp lệ',
+        parsed.error.issues,
+      );
     }
 
     const { sourceName, items } = parsed.data;
     const now = new Date();
-    let created = 0;
-    let updated = 0;
 
-    for (const item of items) {
-      const existing = await this.prisma.component.findUnique({
-        where: { externalSku: item.externalSku },
-      });
+    const runUpserts = async (client: Prisma.TransactionClient) => {
+      let created = 0;
+      let updated = 0;
 
-      const data = {
-        name: item.name,
-        brand: item.brand,
-        category: item.category,
-        priceVnd: item.priceVnd,
-        stockQuantity: item.stockQuantity,
-        imageUrl: item.imageUrl,
-        colorTheme: item.colorTheme,
-        specVerified: item.specVerified,
-        specSource: item.specSource ?? sourceName,
-        priceSyncedAt: now,
-        socket: item.socket ?? null,
-        tdpWatts: item.tdpWatts ?? null,
-        ramType: item.ramType ?? null,
-        ramSlots: item.ramSlots ?? null,
-        ramSticks: item.ramSticks ?? null,
-        ramCapacityGb: item.ramCapacityGb ?? null,
-        formFactor: item.formFactor ?? null,
-        supportedFormFactors: item.supportedFormFactors ?? [],
-        psuWattage: item.psuWattage ?? null,
-        psuEfficiency: item.psuEfficiency ?? null,
-        pcie8PinCount: item.pcie8PinCount ?? null,
-        has12vhpwr: item.has12vhpwr ?? null,
-        eps8PinCount: item.eps8PinCount ?? null,
-        gpuLengthMm: item.gpuLengthMm ?? null,
-        maxGpuLengthMm: item.maxGpuLengthMm ?? null,
-        vramGb: item.vramGb ?? null,
-        coolerType: item.coolerType ?? null,
-        coolerHeightMm: item.coolerHeightMm ?? null,
-        maxCoolerHeightMm: item.maxCoolerHeightMm ?? null,
-        radiatorSizeMm: item.radiatorSizeMm ?? null,
-        supportedRadiatorSizesMm: item.supportedRadiatorSizesMm ?? [],
-        supportedSockets: item.supportedSockets ?? [],
-        ssdCapacityGb: item.ssdCapacityGb ?? null,
-        ssdInterface: item.ssdInterface ?? null,
-        benchmarkScore: item.benchmarkScore ?? null,
-        benchmarkSource: item.benchmarkSource ?? null,
-        benchmarkVersion: item.benchmarkVersion ?? null,
-        isEstimated: item.isEstimated ?? false,
-        estimationMethod: item.estimationMethod ?? null,
-        referenceComponentId: item.referenceComponentId ?? null,
-      };
-
-      if (existing) {
-        // Keep admin-verified specs intact if incoming payload is unverified
-        await this.prisma.component.update({
-          where: { id: existing.id },
-          data: existing.specVerified && !item.specVerified
-            ? { priceVnd: item.priceVnd, stockQuantity: item.stockQuantity, imageUrl: item.imageUrl, priceSyncedAt: now }
-            : data,
+      // Load verified CPU/GPU peers once if any incoming item needs automatic benchmark resolution
+      const needsAutoBenchmark = items.some(
+        (item) => (item.category === 'CPU' || item.category === 'GPU') && item.benchmarkScore == null,
+      );
+      let peers: BenchmarkPeer[] = [];
+      if (needsAutoBenchmark && typeof client.component.findMany === 'function') {
+        const rows = await client.component.findMany({
+          where: {
+            category: { in: ['CPU', 'GPU'] },
+            isActive: true,
+            isEstimated: false,
+            benchmarkScore: { not: null },
+          },
         });
-        updated++;
-      } else {
-        await this.prisma.component.create({
-          data: { externalSku: item.externalSku, ...data },
-        });
-        created++;
+        peers = rows.map((r) => ({
+          id: r.id,
+          externalSku: r.externalSku,
+          name: r.name,
+          category: r.category,
+          priceVnd: r.priceVnd,
+          benchmarkScore: r.benchmarkScore,
+          isEstimated: r.isEstimated,
+        }));
       }
-    }
 
-    return { sourceName, totalProcessed: items.length, created, updated };
+      for (const item of items) {
+        const existing = await client.component.findUnique({
+          where: { externalSku: item.externalSku },
+        });
+
+        const canonicalSlotGroup = getCategorySlotGroup(item.category);
+
+        const shouldAutoResolve =
+          (item.category === 'CPU' || item.category === 'GPU') && item.benchmarkScore == null;
+        const resolved = shouldAutoResolve
+          ? this.benchmarkResolver.resolve(
+              {
+                name: item.name,
+                category: item.category,
+                priceVnd: item.priceVnd,
+                hasIntegratedGpu: item.hasIntegratedGpu,
+              },
+              peers,
+            )
+          : null;
+
+        const data = {
+          name: item.name,
+          brand: item.brand,
+          category: item.category,
+          slotGroup: canonicalSlotGroup,
+          priceVnd: item.priceVnd,
+          stockQuantity: item.stockQuantity,
+          imageUrl: item.imageUrl,
+          colorTheme: item.colorTheme,
+          specVerified: item.specVerified,
+          specSource: item.specSource ?? sourceName,
+          priceSyncedAt: now,
+          socket: item.socket ?? null,
+          tdpWatts: item.tdpWatts ?? null,
+          ramType: item.ramType ?? null,
+          ramSlots: item.ramSlots ?? null,
+          ramSticks: item.ramSticks ?? null,
+          ramCapacityGb: item.ramCapacityGb ?? null,
+          formFactor: item.formFactor ?? null,
+          supportedFormFactors: item.supportedFormFactors ?? [],
+          psuWattage: item.psuWattage ?? null,
+          psuEfficiency: item.psuEfficiency ?? null,
+          pcie8PinCount: item.pcie8PinCount ?? null,
+          has12vhpwr: item.has12vhpwr ?? null,
+          eps8PinCount: item.eps8PinCount ?? null,
+          gpuLengthMm: item.gpuLengthMm ?? null,
+          maxGpuLengthMm: item.maxGpuLengthMm ?? null,
+          vramGb: item.vramGb ?? null,
+          coolerType: item.coolerType ?? null,
+          coolerHeightMm: item.coolerHeightMm ?? null,
+          maxCoolerHeightMm: item.maxCoolerHeightMm ?? null,
+          radiatorSizeMm: item.radiatorSizeMm ?? null,
+          supportedRadiatorSizesMm: item.supportedRadiatorSizesMm ?? [],
+          supportedSockets: item.supportedSockets ?? [],
+          ssdCapacityGb: item.ssdCapacityGb ?? null,
+          ssdInterface: item.ssdInterface ?? null,
+          // iGPU, Tier 2 (R8–R10) & Tier 3 peripheral specs
+          hasIntegratedGpu: item.hasIntegratedGpu ?? null,
+          igpuBenchmarkScore:
+            item.igpuBenchmarkScore ?? (resolved?.igpuBenchmarkScore ?? null),
+          driveBays35: item.driveBays35 ?? null,
+          maxFans120mm: item.maxFans120mm ?? null,
+          availablePcieSlots: item.availablePcieSlots ?? null,
+          hasIntegratedWifi: item.hasIntegratedWifi ?? null,
+          hddCapacityGb: item.hddCapacityGb ?? null,
+          fanSizeMm: item.fanSizeMm ?? null,
+          expansionType: item.expansionType ?? null,
+          screenSizeInch: item.screenSizeInch ?? null,
+          resolution: item.resolution ?? null,
+          refreshRateHz: item.refreshRateHz ?? null,
+          panelType: item.panelType ?? null,
+          srgbCoverage: item.srgbCoverage ?? null,
+          benchmarkScore: resolved ? resolved.benchmarkScore : (item.benchmarkScore ?? null),
+          benchmarkSource: resolved ? resolved.benchmarkSource : (item.benchmarkSource ?? null),
+          benchmarkVersion: resolved ? resolved.benchmarkVersion : (item.benchmarkVersion ?? null),
+          isEstimated: resolved ? resolved.isEstimated : (item.isEstimated ?? false),
+          estimationMethod: resolved ? resolved.estimationMethod : (item.estimationMethod ?? null),
+          referenceComponentId: resolved
+            ? resolved.referenceComponentId
+            : (item.referenceComponentId ?? null),
+        };
+
+        if (existing) {
+          // Keep admin-verified specs intact if incoming payload is unverified
+          await client.component.update({
+            where: { id: existing.id },
+            data:
+              existing.specVerified && !item.specVerified
+                ? {
+                    priceVnd: item.priceVnd,
+                    stockQuantity: item.stockQuantity,
+                    imageUrl: item.imageUrl,
+                    priceSyncedAt: now,
+                  }
+                : data,
+          });
+          updated++;
+        } else {
+          await client.component.create({
+            data: { externalSku: item.externalSku, ...data },
+          });
+          created++;
+        }
+      }
+
+      return { sourceName, totalProcessed: items.length, created, updated };
+    };
+
+    if (typeof this.prisma.$transaction === 'function') {
+      return this.prisma.$transaction((tx) => runUpserts(tx));
+    }
+    return runUpserts(this.prisma as unknown as Prisma.TransactionClient);
   }
 }

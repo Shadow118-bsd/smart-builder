@@ -96,6 +96,8 @@ describe('Suite 4: Auth RBAC, confirmationToken WRITE Gate & Optimistic Locking'
 
     const history = new HistoryService(mockPrisma, {} as CatalogQueryPort);
 
+    await expect(history.saveBuild('user-2', 'build-1', { customName: 'Copy' }))
+      .rejects.toMatchObject({ code: 'BUILD_OWNER_MISMATCH' });
     await expect(
       history.saveBuild('user-1', 'build-1', {
         customName: 'Hijacked',

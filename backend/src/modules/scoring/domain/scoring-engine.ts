@@ -1,3 +1,4 @@
+import { sumAddonsWatts } from '../../../shared/utils/addon-power.js';
 import type { ComponentRecord } from '../../catalog/contracts/index.js';
 import type {
   PartialScoringInput,
@@ -23,16 +24,6 @@ function clamp(n: number, min: number, max: number): number {
 
 function sumAddonsPrice(addons?: ScoringAddonInput[]): number {
   return (addons ?? []).reduce((sum, a) => sum + a.component.priceVnd * Math.max(1, a.quantity), 0);
-}
-
-function sumAddonsWatts(addons?: ScoringAddonInput[]): number {
-  return (addons ?? []).reduce((sum, a) => {
-    const qty = Math.max(1, a.quantity);
-    if (a.component.category === 'HDD') return sum + 8 * qty;
-    if (a.component.category === 'CASE_FAN') return sum + 3 * qty;
-    if (a.component.category === 'EXPANSION_CARD') return sum + 10 * qty;
-    return sum;
-  }, 0);
 }
 
 function computeWorkloadMetrics(params: {

@@ -1,4 +1,3 @@
-import { quantitiesSchema } from '../../../shared/utils/core-quantity.js';
 import { z } from 'zod';
 
 const uuid = z.string().uuid();
@@ -12,8 +11,7 @@ export const upgradeRequestSchema = z.object({
   addons: z.array(z.object({ componentId: uuid, quantity: z.number().int().min(1).max(12) }).strict()).max(24),
   peripheralIds: z.array(uuid).max(16),
   workload: z.enum(['gaming', 'office', 'gaming_2k_aaa', 'video_editing_4k', 'web_dev_docker', 'storage', 'ai', 'design', 'vm', 'multitask']),
-  quantities: quantitiesSchema.optional(),
-  addSlots: z.array(z.enum(['RAM','SSD','GPU'])).max(3).optional(),
+  allowDiscreteGpu: z.boolean().optional(),
   budgetVnd: z.number().int().positive().max(1_000_000_000),
   lockedSlots: z.array(z.enum(upgradeSlots)).max(upgradeSlots.length),
   allowedCompanions: z.array(z.enum(['PSU', 'MAINBOARD'])).max(2),

@@ -110,6 +110,9 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
     vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       if (!String(url).includes('/builds/saved')) return previous(url, init);
       return new Response(JSON.stringify({ success: true, data: { items: [
+        { id: 'old', customName: 'Legacy SSD', build: { slots: [
+          { category: 'SSD', componentId: 'disk', name: 'Test SSD', quantity: 2 },
+        ] } },
         { id: 'draft', customName: 'Test PC', build: { slots: [
           { category: 'PSU', componentId: 'power', name: 'Test PSU' },
           { category: 'MAINBOARD', componentId: 'board', name: 'Test board' },
@@ -119,6 +122,10 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
     render(<App />);
     await screen.findByText('Test PC');
     fireEvent.change(screen.getByLabelText('Nạp cấu hình đã lưu'), { target: { value: 'draft' } });
+    fireEvent.change(screen.getByLabelText('Nạp cấu hình đã lưu'), { target: { value: 'old' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('Bản lưu này có nhiều sản phẩm');
+    expect(screen.getByLabelText('Bộ nguồn')).toHaveValue('power');
+    expect(screen.getByLabelText('Ổ lưu trữ')).toHaveValue('');
     for (const name of ['bộ nguồn', 'bo mạch chủ']) {
       const allow = screen.getByLabelText('Cho phép thay kèm ' + name);
       const lock = screen.getByLabelText('Bắt buộc giữ ' + name);
@@ -143,7 +150,7 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
     fireEvent.change(screen.getByLabelText('Tìm linh kiện theo tên'), { target: { value: '12400f' } });
     fireEvent.click(screen.getByRole('button', { name: 'Intel Core i5-12400F' }));
     expect(screen.getByLabelText('Bộ xử lý')).toHaveValue('cpu-1');
-    expect(screen.getByLabelText(/Thêm SSD cùng mã/)).toBeDisabled();
+    expect(screen.queryByLabelText(/Thêm SSD cùng mã/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Máy dùng đồ họa tích hợp'));
     fireEvent.click(screen.getByLabelText(/Lắp card rời/));
     expect(screen.getByLabelText(/Lắp card rời/)).toBeChecked();

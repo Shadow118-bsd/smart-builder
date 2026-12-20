@@ -134,12 +134,7 @@ function hydrateWorkbenchFromBuild(build: BuildSnapshot, fullParts: ComponentIte
     if (!found) continue;
     const tier = slot.tier ?? getSlotGroup(slot.category);
     if (tier === 'CORE') {
-      workbenchSlots[slot.category] = slot.quantity === 2 && (slot.category === 'RAM' || slot.category === 'SSD')
-        ? { ...found, name: found.name + ' ×2', installedQuantity: 2, priceVnd: found.priceVnd * 2,
-            ramSticks: found.ramSticks && found.ramSticks * 2,
-            ramCapacityGb: found.ramCapacityGb && found.ramCapacityGb * 2,
-            ssdCapacityGb: found.ssdCapacityGb && found.ssdCapacityGb * 2 }
-        : found;
+      workbenchSlots[slot.category] = found;
     } else if (tier === 'EXPANSION') {
       workbenchAddons.push({ part: found, quantity: Math.max(1, slot.quantity ?? 1) });
     } else {

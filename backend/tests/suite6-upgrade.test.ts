@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { UpgradeService } from '../src/modules/upgrade/application/upgrade.service.js';
+import { checkUpgradePower, UpgradeService } from '../src/modules/upgrade/application/upgrade.service.js';
 import { upgradeRequestSchema, type UpgradeRequest } from '../src/modules/upgrade/contracts/index.js';
 import type { ComponentRecord, WorkloadRecord } from '../src/modules/catalog/contracts/index.js';
 import type { BuildSlotsInput } from '../src/modules/compatibility/contracts/index.js';
@@ -55,29 +55,24 @@ describe('PC upgrade recommendations', () => {
     expect((await solver.search({ ...allowed, budgetVnd: 2999 })).plans).toHaveLength(0);
   });
 
-  it('checks free slots for a second RAM kit and charges one kit', async () => {
-    const ram = part('RAM','ram',{ ramSticks: 2, stockQuantity: 1, priceVnd: 900000 });
-    const input: UpgradeRequest = { ...request, workload: 'vm', addSlots: ['RAM'] };
-    for (const slots of [2,4]) {
-      const machine = owned.map(p => p.category === 'RAM' ? ram : { ...p, ramSlots: slots });
-      const result = await service([ram],machine).search(input);
-      if (slots === 2) expect(result.plans).toHaveLength(0);
-      else {
-        expect(result.plans[0]?.costVnd).toBe(900000);
-        expect(result.plans[0]?.comparison).toContainEqual({ label: 'RAM', before: '16 GB', after: '32 GB' });
-      }
-    }
+  it('replaces a single RAM kit with a larger kit and charges only the new kit', async () => {
+    const ram = part('RAM','ram-32',{ ramSticks: 2, ramCapacityGb: 32, stockQuantity: 1, priceVnd: 900000 });
+    const result = await service([ram]).search({ ...request, workload: 'vm' });
+    expect(result.plans[0]?.costVnd).toBe(900000);
+    expect(result.plans[0]?.changes[0]).toMatchObject({ addition: false, from: { id: 'ram', quantity: 1 }, to: { quantity: 1 } });
+    expect(result.plans[0]?.comparison).toContainEqual({ label: 'RAM', before: '16 GB', after: '32 GB' });
   });
 
-  it('adds the same SSD once, retains the original and honors locks and capacity limits', async () => {
-    const disk = part('SSD','ssd',{ stockQuantity: 1, priceVnd: 800000 });
-    const storage: UpgradeRequest = { ...request, workload: 'storage', addSlots: ['SSD'] };
+  it('replaces a single SSD, rejects old quantity fields, and honors locks', async () => {
+    const disk = part('SSD','ssd-bigger',{ ssdCapacityGb: 1000, stockQuantity: 1, priceVnd: 800000 });
+    const storage: UpgradeRequest = { ...request, workload: 'storage' };
     const solver = service([disk]);
     const result = await solver.search(storage);
-    expect(result.plans[0]?.changes[0]).toMatchObject({ addition: true, from: null, priceVnd: 800000 });
-    expect(result.plans[0]?.kept.some(p => p.id === 'ssd')).toBe(true);
+    expect(result.plans[0]?.changes[0]).toMatchObject({ addition: false, from: { id: 'ssd', quantity: 1 }, priceVnd: 800000 });
+    expect(result.plans[0]?.kept.some(p => p.id === 'ssd')).toBe(false);
     expect((await solver.search({ ...storage, lockedSlots: ['SSD'] })).plans).toHaveLength(0);
-    expect((await solver.search({ ...storage, quantities: { SSD: 2 } })).plans).toHaveLength(0);
+    expect(upgradeRequestSchema.safeParse({ ...storage, components: {}, addons: [], quantities: { SSD: 2 } }).success).toBe(false);
+    expect(upgradeRequestSchema.safeParse({ ...storage, components: {}, addons: [], addSlots: ['SSD'] }).success).toBe(false);
   });
 
   it('requires explicit consent to add a discrete GPU', async () => {
@@ -85,7 +80,7 @@ describe('PC upgrade recommendations', () => {
     const solver = service([{ ...faster, id: 'new' }],machine);
     const pc = { ...request, components: { ...request.components, GPU: undefined }, useIgpu: true };
     expect((await solver.search(pc)).plans).toHaveLength(0);
-    expect((await solver.search({ ...pc, addSlots: ['GPU'] })).plans[0]?.changes[0]?.addition).toBe(true);
+    expect((await solver.search({ ...pc, allowDiscreteGpu: true })).plans[0]?.changes[0]?.addition).toBe(true);
   });
 
   it('selects distinct representatives, merges ties and flags marginal gains', async () => {
@@ -140,12 +135,18 @@ describe('PC upgrade recommendations', () => {
     const engine = new CompatibilityEngine();
     for (const useIgpu of [true, false]) {
       const base = 65 + 70 + (useIgpu ? 0 : 170);
-      const check = (watts: number) => engine.evaluate({
+      const build = (watts: number) => ({
         cpu: part('CPU', 'cpu', { hasIntegratedGpu: true, tdpWatts: 65 }),
         gpu: useIgpu ? undefined : part('GPU', 'card', { tdpWatts: 170 }),
         useIgpu, psu: part('PSU', 'power', { psuWattage: watts }),
         addons: [{ component: part('HDD', 'disk'), quantity: 2 }],
-      }).issues.some((issue) => issue.ruleId === 'R4');
+      });
+      const check = (watts: number) => {
+        const input = build(watts);
+        return checkUpgradePower(input, engine.evaluate(input)).issues.some(issue => issue.ruleId === 'R4');
+      };
+      expect(engine.evaluate(build(base + 15)).issues.some(issue => issue.ruleId === 'R4')).toBe(true);
+      expect(engine.evaluate(build(base + 16)).issues.some(issue => issue.ruleId === 'R4')).toBe(false);
       expect(check(base + 15)).toBe(true);
       expect(check(base + 16)).toBe(false);
     }

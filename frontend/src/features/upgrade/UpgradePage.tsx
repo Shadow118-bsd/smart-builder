@@ -14,7 +14,6 @@ const goals = {
   multitask: ['Mở nhiều ứng dụng','web_dev_docker'], design: ['Thiết kế đồ họa','video_editing_4k'],
   ai: ['AI trên máy cá nhân','video_editing_4k'], storage: ['Tăng dung lượng SSD','office_igpu'],
 } as const;
-type AddSlot = 'RAM' | 'SSD' | 'GPU';
 const slots = [
   ['CPU', 'Bộ xử lý'], ['MAINBOARD', 'Bo mạch chủ'], ['RAM', 'RAM'], ['GPU', 'Card đồ họa'],
   ['PSU', 'Bộ nguồn'], ['CASE', 'Vỏ máy'], ['COOLER', 'Tản nhiệt'], ['SSD', 'Ổ lưu trữ'],
@@ -80,8 +79,7 @@ function UpgradeForm() {
   const [locked, setLocked] = useState<CoreComponentCategory[]>([]);
   const [companions, setCompanions] = useState<Companion[]>([]);
   const [query, setQuery] = useState('');
-  const [addSlots, setAddSlots] = useState<AddSlot[]>([]);
-  const [quantities, setQuantities] = useState({ RAM: 1, SSD: 1 });
+  const [allowDiscreteGpu, setAllowDiscreteGpu] = useState(false);
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -125,15 +123,25 @@ function UpgradeForm() {
     setSavedId(id);
     const build = saved.data?.items.find((item) => item.id === id)?.build;
     if (!build) return;
+    const seen = new Set<string>();
+    const unsupported = build.slots.some(slot => {
+      if (!slots.some(([category]) => category === slot.category)) return false;
+      const duplicate = seen.has(slot.category);
+      seen.add(slot.category);
+      return duplicate || (slot.quantity ?? 1) !== 1;
+    });
+    if (unsupported) {
+      setSavedId('');
+      setError('Bản lưu này có nhiều sản phẩm trong cùng khe lõi. Hãy chọn bản khác hoặc tự nhập một sản phẩm mỗi khe.');
+      return;
+    }
     const core = slots.flatMap(([slot]) => {
       const part = build.slots.find((item) => item.category === slot);
       return part ? [[slot, part.componentId] as const] : [];
     });
     setParts(Object.fromEntries(core.filter(([slot]) => !build.useIgpu || slot !== 'GPU')));
     setUseIgpu(Boolean(build.useIgpu));
-    setAddSlots([]);
-    setQuantities({ RAM: build.slots.find(s => s.category === 'RAM')?.quantity ?? 1,
-      SSD: build.slots.find(s => s.category === 'SSD')?.quantity ?? 1 });
+    setAllowDiscreteGpu(false);
     setSavedNames(Object.fromEntries(build.slots.map((item) => [item.componentId, item.name])));
     setExtras(build.slots.filter((item) => expansion.has(item.category))
       .map((item) => ({ componentId: item.componentId, quantity: item.quantity ?? 1 })));
@@ -146,15 +154,13 @@ function UpgradeForm() {
     clearResult();
     setParts(previous => ({ ...previous, [slot]: value }));
     if (!value) setLocked(previous => previous.filter(entry => entry !== slot));
-    if (slot === 'SSD' || slot === 'RAM') setQuantities(prev => ({ ...prev, [slot]: 1 }));
-    if (slot === 'MAINBOARD' || slot === 'RAM' || slot === 'SSD') setAddSlots(prev =>
-      prev.filter(s => s !== slot && slot !== 'MAINBOARD'));
+    if (slot === 'MAINBOARD') setAllowDiscreteGpu(false);
     setQuery('');
   }
 
   const searchBody = JSON.stringify({
     components: Object.fromEntries(Object.entries(parts).filter(([, id]) => Boolean(id))),
-    useIgpu, quantities, addSlots, addons: extras, peripheralIds, workload, budgetVnd: Number(budget),
+    useIgpu, allowDiscreteGpu, addons: extras, peripheralIds, workload, budgetVnd: Number(budget),
     lockedSlots: locked, allowedCompanions: companions,
   });
 
@@ -186,15 +192,11 @@ function UpgradeForm() {
         return;
       }
       const next = { ...parts };
-      const counts = { ...quantities };
-      for (const change of match.changes) {
-        if (change.slot === 'RAM' || change.slot === 'SSD') counts[change.slot] = change.addition ? 2 : 1;
-      }
       for (const change of match.changes) next[change.slot] = change.to.id;
       const snapshot = await post<BuildSnapshot>('/builds/custom', JSON.stringify({
         componentIds: { cpuId: next.CPU, mainId: next.MAINBOARD, ramId: next.RAM, gpuId: next.GPU || null,
           psuId: next.PSU, caseId: next.CASE, coolerId: next.COOLER, ssdId: next.SSD },
-        useIgpu: useIgpu && !next.GPU, quantities: counts, addons: extras, peripheralIds, workloadId: goals[workload][1],
+        useIgpu: useIgpu && !next.GPU, addons: extras, peripheralIds, workloadId: goals[workload][1],
       }));
       if (controller.signal.aborted) return;
       if (action === 'open') {
@@ -292,7 +294,7 @@ function UpgradeForm() {
             <input type="checkbox" checked={useIgpu} onChange={(event) => {
               clearResult();
               setUseIgpu(event.target.checked);
-              setAddSlots(prev => prev.filter(s => s !== "GPU"));
+              setAllowDiscreteGpu(false);
               if (event.target.checked) {
                 setParts((previous) => ({ ...previous, GPU: '' }));
                 setLocked((previous) => previous.filter((slot) => slot !== 'GPU'));
@@ -312,17 +314,11 @@ function UpgradeForm() {
                   {chosen && !choices.some((item) => item.id === chosen) && <option value={chosen}>{findLabel(chosen)}</option>}
                   {choices.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </select>
-                {(slot === 'RAM' || slot === 'SSD') && chosen && <label className="mt-2 block text-xs">Số {slot === 'RAM' ? 'bộ RAM' : 'ổ SSD'} cùng mã đang dùng
-                  <select className="ml-2 rounded bg-background p-1" value={quantities[slot]} onChange={e => {
-                    clearResult(); setQuantities({ ...quantities, [slot]: Number(e.target.value) });
-                    setAddSlots(prev => prev.filter(s => s !== slot));
-                  }}><option>1</option><option>2</option></select></label>}
                 <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
                   <input type="checkbox" aria-label={`Bắt buộc giữ ${label.toLowerCase()}`} disabled={!chosen} checked={locked.includes(slot)}
                     onChange={(event) => {
                       clearResult();
                       const checked = event.target.checked;
-                      if (checked) setAddSlots(prev => prev.filter(s => s !== slot));
                       if (checked && (slot === 'PSU' || slot === 'MAINBOARD')) {
                         setCompanions((previous) => previous.filter((entry) => entry !== slot));
                       }
@@ -377,19 +373,13 @@ function UpgradeForm() {
           <label htmlFor="upgrade-budget" className="mt-3 block text-sm font-medium">Ngân sách (đồng)</label>
           <Input id="upgrade-budget" type="number" min={1} max={1000000000} required className="min-h-11" value={budget}
             onChange={(event) => { clearResult(); setBudget(event.target.value); }} />
-          <fieldset className="mt-5 rounded-lg border border-border px-3 pb-2">
-            <legend className="px-1 text-sm font-semibold">Cho phép lắp thêm</legend>
-            {(['RAM','SSD','GPU'] as const).filter(s => s !== 'GPU' || useIgpu).map(s =>
-              <label key={s} className="flex min-h-11 items-center gap-2 text-sm">
-                <input type="checkbox" disabled={locked.includes(s) || (s !== 'GPU' && (!parts[s] || quantities[s] >= 2))}
-                  checked={addSlots.includes(s)} onChange={e => {
-                    clearResult(); setAddSlots(e.target.checked ? [...addSlots,s] : addSlots.filter(slot => slot !== s));
-                  }} />
-                {s === 'GPU' ? 'Lắp card rời cho máy dùng đồ họa tích hợp' : s === 'SSD' ?
-                  'Thêm SSD cùng mã · Tôi đã kiểm tra còn khe tương thích' : 'Thêm một bộ RAM cùng mã nếu đủ khe'}
-              </label>)}
-            <p className="text-xs text-muted-foreground">Bỏ khóa món muốn lắp thêm. Mỗi loại hỗ trợ tối đa hai bộ cùng mã.</p>
-          </fieldset>
+          {useIgpu && <label className="mt-4 flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" checked={allowDiscreteGpu} onChange={event => {
+              clearResult();
+              setAllowDiscreteGpu(event.target.checked);
+            }} />
+            Lắp card rời cho máy dùng đồ họa tích hợp
+          </label>}
           <fieldset className="mt-3"><legend className="text-sm font-medium">Linh kiện được phép thay kèm</legend>
             <p className="mt-1 text-xs text-muted-foreground">Muốn đổi cả CPU, bo mạch và RAM? Bỏ khóa cả ba và cho phép thay kèm bo mạch. Hệ thống chỉ đổi cả bộ khi khác chân cắm CPU và chuẩn RAM.</p>
             {companionSlots.map(([slot, label]) => <label key={slot} className="flex min-h-11 items-center gap-2 text-sm">
@@ -459,7 +449,7 @@ function UpgradeForm() {
               {plan.verdict === 'Chưa đáng nâng cấp' && <p className="text-sm">Mức tăng thấp so với chi phí. Bạn có thể giữ máy và dành ngân sách cho lần sau.</p>}
               <p className="mt-2 text-sm tabular-nums">Điểm {scoreText.format(plan.scoreBefore)} → {scoreText.format(plan.scoreAfter)} (+{scoreText.format(plan.gain)})</p>
               <ul className="mt-2 space-y-1 text-sm">{plan.changes.map((change) =>
-                <li key={change.slot}><strong>{slots.find(([slot]) => slot === change.slot)?.[1]}</strong> {change.addition ? '· Lắp thêm' : (change.from?.name ?? '') + (change.from?.quantity === 2 ? ' ×2 →' : ' →')} {change.to.name} · {formatVnd(change.priceVnd)}</li>)}</ul>
+                <li key={change.slot}><strong>{slots.find(([slot]) => slot === change.slot)?.[1]}</strong> {change.addition ? '· Lắp thêm' : (change.from?.name ?? '') + ' →'} {change.to.name} · {formatVnd(change.priceVnd)}</li>)}</ul>
               <table className="mt-4 w-full table-fixed text-left text-xs">
                 <thead><tr><th className="w-2/5 py-2">Thông số</th><th>Trước</th><th>Sau</th></tr></thead>
                 <tbody>{plan.comparison.map(row => <tr key={row.label} className="border-t border-border">

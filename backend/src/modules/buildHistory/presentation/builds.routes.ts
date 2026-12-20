@@ -1,4 +1,3 @@
-import { quantitiesSchema } from '../../../shared/utils/core-quantity.js';
 import { Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
@@ -72,7 +71,6 @@ const ApplyProposalSchema = z
 
 const CustomBuildSchema = z
   .object({
-    quantities: quantitiesSchema.optional(),
     useIgpu: z.boolean().optional(),
     componentIds: z
       .object({

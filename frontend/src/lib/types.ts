@@ -38,6 +38,7 @@ export interface ComponentItem {
   stockQuantity: number;
   imageUrl: string;
   colorTheme: string;
+  isActive?: boolean;
   specVerified: boolean;
   specSource: string | null;
   socket: string | null;
@@ -79,6 +80,8 @@ export interface ComponentItem {
   panelType?: string | null;
   srgbCoverage?: number | null;
   benchmarkScore?: number | null;
+  benchmarkSource?: string | null;
+  estimationMethod?: string | null;
   isEstimated: boolean;
 }
 

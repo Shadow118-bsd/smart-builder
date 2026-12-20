@@ -56,6 +56,31 @@ export function getSlotGroup(category: ComponentCategory): SlotGroup {
   return 'CORE';
 }
 
+export function defaultImageUrlForCategory(category: ComponentCategory): string {
+  switch (category) {
+    case 'HDD':
+      return '/assets/parts/ssd.svg';
+    case 'CASE_FAN':
+    case 'AUDIO':
+      return '/assets/parts/cooler.svg';
+    case 'EXPANSION_CARD':
+      return '/assets/parts/mainboard.svg';
+    case 'MONITOR':
+      return '/assets/parts/case.svg';
+    case 'KEYBOARD':
+    case 'MOUSE':
+      return '/assets/parts/ram.svg';
+    default:
+      return `/assets/parts/${category.toLowerCase()}.svg`;
+  }
+}
+
+export const EXPANSION_TYPE_LABELS: Record<string, string> = {
+  WIFI_PCIE: 'Card thu sóng Wi-Fi',
+  CAPTURE_CARD: 'Card ghi hình',
+  LAN_PCIE: 'Card mạng LAN',
+};
+
 export const OBJECTIVE_LABELS: Record<ObjectivePolicy, string> = {
   BEST_BALANCED: 'Cân bằng toàn diện',
   BEST_PERFORMANCE: 'Hiệu năng tối đa',
@@ -79,7 +104,11 @@ export function partSpecLine(part: ComponentItem): string {
     case 'PSU':
       return part.psuWattage ? `Công suất ${part.psuWattage}W` : part.brand;
     case 'CASE':
-      return part.gpuLengthMm ? `Card ≤ ${part.gpuLengthMm}mm` : part.brand;
+      return part.maxGpuLengthMm
+        ? `Card ≤ ${part.maxGpuLengthMm}mm`
+        : part.gpuLengthMm
+          ? `Card ≤ ${part.gpuLengthMm}mm`
+          : part.brand;
     case 'COOLER':
       return part.coolerHeightMm ? `Cao ${part.coolerHeightMm}mm` : 'Tản nhiệt nước';
     case 'SSD':
@@ -89,7 +118,9 @@ export function partSpecLine(part: ComponentItem): string {
     case 'CASE_FAN':
       return part.fanSizeMm ? `Quạt ${part.fanSizeMm}mm` : part.brand;
     case 'EXPANSION_CARD':
-      return part.expansionType ?? part.brand;
+      return part.expansionType
+        ? (EXPANSION_TYPE_LABELS[part.expansionType] ?? part.expansionType)
+        : part.brand;
     case 'MONITOR':
       return [
         part.screenSizeInch ? `${part.screenSizeInch}"` : null,
@@ -130,6 +161,32 @@ export function partFullSpecs(part: ComponentItem): Array<{ label: string; value
   if (part.radiatorSizeMm) rows.push({ label: 'Kích thước két nước', value: `${part.radiatorSizeMm}mm` });
   if (part.ssdCapacityGb) rows.push({ label: 'Dung lượng SSD', value: `${part.ssdCapacityGb}GB` });
   if (part.ssdInterface) rows.push({ label: 'Giao tiếp SSD', value: part.ssdInterface });
+  if (part.hasIntegratedGpu === true) {
+    rows.push({ label: 'Đồ họa tích hợp', value: 'Có tích hợp' });
+  } else if (part.hasIntegratedGpu === false) {
+    rows.push({ label: 'Đồ họa tích hợp', value: 'Không có (cần card rời)' });
+  }
+  if (part.igpuBenchmarkScore) {
+    rows.push({ label: 'Điểm đồ họa tích hợp', value: String(part.igpuBenchmarkScore) });
+  }
+  if (part.driveBays35 != null) rows.push({ label: 'Khay ổ cứng 3.5"', value: `${part.driveBays35} khay` });
+  if (part.maxFans120mm != null) rows.push({ label: 'Vị trí quạt 120mm', value: `Tối đa ${part.maxFans120mm} quạt` });
+  if (part.availablePcieSlots != null) rows.push({ label: 'Khe mở rộng trống', value: `${part.availablePcieSlots} khe` });
+  if (part.hasIntegratedWifi === true) rows.push({ label: 'Wi-Fi tích hợp', value: 'Có sẵn Wi-Fi' });
+  else if (part.hasIntegratedWifi === false) rows.push({ label: 'Wi-Fi tích hợp', value: 'Không tích hợp' });
+  if (part.hddCapacityGb) rows.push({ label: 'Dung lượng ổ cứng', value: `${part.hddCapacityGb}GB` });
+  if (part.fanSizeMm) rows.push({ label: 'Kích thước quạt', value: `${part.fanSizeMm}mm` });
+  if (part.expansionType) {
+    rows.push({
+      label: 'Loại card mở rộng',
+      value: EXPANSION_TYPE_LABELS[part.expansionType] ?? part.expansionType,
+    });
+  }
+  if (part.screenSizeInch) rows.push({ label: 'Kích thước màn hình', value: `${part.screenSizeInch} inch` });
+  if (part.resolution) rows.push({ label: 'Độ phân giải', value: part.resolution });
+  if (part.refreshRateHz) rows.push({ label: 'Tần số quét', value: `${part.refreshRateHz}Hz` });
+  if (part.panelType) rows.push({ label: 'Tấm nền', value: part.panelType });
+  if (part.srgbCoverage) rows.push({ label: 'Độ phủ màu sRGB', value: `${part.srgbCoverage}%` });
   if (part.specSource) rows.push({ label: 'Nguồn thông số', value: part.specSource });
   return rows;
 }

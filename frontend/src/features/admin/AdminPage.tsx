@@ -7,20 +7,23 @@ import {
   Search,
   Pencil,
   Eye,
+  EyeOff,
   ShieldAlert,
   CheckCircle2,
   Upload,
+  RotateCcw,
 } from 'lucide-react';
 import { apiRequest, ApiClientError } from '../../lib/api-client';
 import {
   CATEGORY_SHORT,
+  defaultImageUrlForCategory,
   formatVnd,
   friendlyOrderStatus,
   friendlyPaymentStatus,
   getSlotGroup,
   TIER_LABELS,
 } from '../../lib/format';
-import type { ComponentCategory, ComponentItem, OrderView } from '../../lib/types';
+import type { ComponentCategory, ComponentItem, OrderView, SlotGroup } from '../../lib/types';
 import { useAppStore } from '../../stores/app-store';
 import { StatusPill } from '../../components/StatusPill';
 import { PartThumbSm } from '../../components/ProductThumb';
@@ -44,27 +47,46 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 
 const SELECT_CLS =
   'h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50';
 
-const ALL_CATEGORIES: ComponentCategory[] = [
-  'CPU',
-  'MAINBOARD',
-  'RAM',
-  'GPU',
-  'PSU',
-  'CASE',
-  'COOLER',
-  'SSD',
-  'HDD',
-  'CASE_FAN',
-  'EXPANSION_CARD',
-  'MONITOR',
-  'KEYBOARD',
-  'MOUSE',
-  'AUDIO',
+const CATEGORY_GROUPS: Array<{ tier: SlotGroup; categories: ComponentCategory[] }> = [
+  {
+    tier: 'CORE',
+    categories: ['CPU', 'MAINBOARD', 'RAM', 'GPU', 'PSU', 'CASE', 'COOLER', 'SSD'],
+  },
+  {
+    tier: 'EXPANSION',
+    categories: ['HDD', 'CASE_FAN', 'EXPANSION_CARD'],
+  },
+  {
+    tier: 'PERIPHERAL',
+    categories: ['MONITOR', 'KEYBOARD', 'MOUSE', 'AUDIO'],
+  },
 ];
+
+function formatNumericInput(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  const trimmed = digits.replace(/^0+(?=\d)/, '');
+  return trimmed.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function parseNumericInput(formatted: string): number {
+  const digits = formatted.replace(/\D/g, '');
+  return digits ? Number(digits) : Number.NaN;
+}
 
 const ORDER_STATUS_TABS = [
   { id: 'ALL', label: 'Tất cả' },
@@ -200,6 +222,8 @@ export function AdminPage() {
 
   const [chartPeriod, setChartPeriod] = useState<'7d' | '30d'>('7d');
   const [onlyLowStock, setOnlyLowStock] = useState(false);
+  const [showInactive, setShowInactive] = useState(false);
+  const [tierFilter, setTierFilter] = useState<'ALL' | SlotGroup>('ALL');
   const [catFilter, setCatFilter] = useState<'ALL' | ComponentCategory>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -207,27 +231,40 @@ export function AdminPage() {
 
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [importMode, setImportMode] = useState<'json' | 'csv'>('json');
   const [importJsonText, setImportJsonText] = useState('');
+  const [importCsvText, setImportCsvText] = useState('');
   const [editingPart, setEditingPart] = useState<ComponentItem | null>(null);
-  const [editPrice, setEditPrice] = useState(0);
-  const [editStock, setEditStock] = useState(0);
+  const [editName, setEditName] = useState('');
+  const [editPrice, setEditPrice] = useState('');
+  const [editStock, setEditStock] = useState('');
+  const [editImageUrl, setEditImageUrl] = useState('');
+  const [editSpecVerified, setEditSpecVerified] = useState(false);
+  const [softDeleteTarget, setSoftDeleteTarget] = useState<ComponentItem | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
 
   const [newSku, setNewSku] = useState('');
   const [newName, setNewName] = useState('');
   const [newBrand, setNewBrand] = useState('');
   const [newCategory, setNewCategory] = useState<ComponentCategory>('GPU');
-  const [newPrice, setNewPrice] = useState(8_500_000);
-  const [newStock, setNewStock] = useState(10);
+  const [newPrice, setNewPrice] = useState('8.500.000');
+  const [newStock, setNewStock] = useState('10');
+  const [newImageUrl, setNewImageUrl] = useState('');
+  const [newSpecVerified, setNewSpecVerified] = useState(false);
   const [rawSpecText, setRawSpecText] = useState('');
   const [extractedSocket, setExtractedSocket] = useState('');
   const [extractedTdp, setExtractedTdp] = useState('');
+  const [extractedSpecs, setExtractedSpecs] = useState<Record<string, unknown>>({});
 
   const isAdmin = user?.role === 'ADMIN';
 
   const catalogQuery = useQuery({
-    queryKey: ['admin-catalog'],
-    queryFn: ({ signal }) => apiRequest<{ items: ComponentItem[] }>('/catalog/components', { signal }),
+    queryKey: ['admin-catalog', showInactive],
+    queryFn: ({ signal }) =>
+      apiRequest<{ items: ComponentItem[] }>(
+        showInactive ? '/catalog/components?includeInactive=true' : '/catalog/components',
+        { signal },
+      ),
     enabled: isAdmin,
   });
 
@@ -245,7 +282,7 @@ export function AdminPage() {
 
   const extractMutation = useMutation({
     mutationFn: () =>
-      apiRequest<{ extracted: { socket: string | null; tdpWatts: number | null } }>(
+      apiRequest<{ extracted: Record<string, unknown>; usedLlm?: boolean }>(
         '/catalog/extract-spec',
         {
           method: 'POST',
@@ -253,31 +290,48 @@ export function AdminPage() {
         },
       ),
     onSuccess: (res) => {
-      if (res.extracted.socket) setExtractedSocket(res.extracted.socket);
-      if (res.extracted.tdpWatts) setExtractedTdp(String(res.extracted.tdpWatts));
-      showToast('Đã trích xuất thông số từ mô tả, vui lòng kiểm tra trước khi lưu');
+      const cleaned: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(res.extracted)) {
+        if (k === 'specVerified' || v === null || v === undefined) continue;
+        cleaned[k] = v;
+      }
+      setExtractedSpecs(cleaned);
+      if (typeof cleaned.socket === 'string') setExtractedSocket(cleaned.socket);
+      if (typeof cleaned.tdpWatts === 'number') setExtractedTdp(String(cleaned.tdpWatts));
+      setNewSpecVerified(false);
+      showToast(
+        res.usedLlm
+          ? 'Đã trích xuất thông số bằng AI, vui lòng kiểm tra lại trước khi lưu'
+          : 'Đã trích xuất thông số tự động từ mô tả, vui lòng kiểm tra trước khi lưu',
+      );
     },
     onError: (err) =>
       showToast(err instanceof ApiClientError ? err.message : 'Không trích xuất được thông số'),
   });
 
   const createPartMutation = useMutation({
-    mutationFn: () =>
-      apiRequest('/catalog/components', {
+    mutationFn: () => {
+      const specPayload: Record<string, unknown> = { ...extractedSpecs };
+      if (extractedSocket.trim()) specPayload.socket = extractedSocket.trim();
+      else delete specPayload.socket;
+      if (extractedTdp.trim()) specPayload.tdpWatts = Number(extractedTdp);
+      else delete specPayload.tdpWatts;
+
+      return apiRequest('/catalog/components', {
         method: 'POST',
         body: JSON.stringify({
+          ...specPayload,
           externalSku: newSku.trim(),
           name: newName.trim(),
           brand: newBrand.trim(),
           category: newCategory,
-          priceVnd: newPrice,
-          stockQuantity: newStock,
-          imageUrl: `/assets/parts/${newCategory.toLowerCase()}.svg`,
-          specVerified: false,
-          ...(extractedSocket.trim() ? { socket: extractedSocket.trim() } : {}),
-          ...(extractedTdp ? { tdpWatts: Number(extractedTdp) } : {}),
+          priceVnd: parseNumericInput(newPrice),
+          stockQuantity: parseNumericInput(newStock),
+          imageUrl: newImageUrl.trim() || defaultImageUrlForCategory(newCategory),
+          specVerified: newSpecVerified,
         }),
-      }),
+      });
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
       void queryClient.invalidateQueries({ queryKey: ['catalog'] });
@@ -285,11 +339,14 @@ export function AdminPage() {
       setNewSku('');
       setNewName('');
       setNewBrand('');
-      setNewPrice(8_500_000);
-      setNewStock(10);
+      setNewPrice('8.500.000');
+      setNewStock('10');
+      setNewImageUrl('');
+      setNewSpecVerified(false);
       setRawSpecText('');
       setExtractedSocket('');
       setExtractedTdp('');
+      setExtractedSpecs({});
       showToast('Đã thêm linh kiện mới vào kho');
     },
     onError: (err) => showToast(err instanceof ApiClientError ? err.message : 'Thêm linh kiện thất bại'),
@@ -297,34 +354,63 @@ export function AdminPage() {
 
   const importBatchMutation = useMutation({
     mutationFn: (payload: unknown) =>
-      apiRequest<{ inserted?: number; updated?: number }>('/catalog/import', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
-    onSuccess: () => {
+      apiRequest<{ sourceName: string; totalProcessed: number; created: number; updated: number }>(
+        '/catalog/import',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      ),
+    onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
       void queryClient.invalidateQueries({ queryKey: ['catalog'] });
       setImportDialogOpen(false);
       setImportJsonText('');
-      showToast('Đã nhập danh sách linh kiện vào kho');
+      setImportCsvText('');
+      showToast(`Đã nhập ${res.created} mới, cập nhật ${res.updated} linh kiện`);
     },
-    onError: (err) => showToast(err instanceof ApiClientError ? err.message : 'Nhập JSON thất bại'),
+    onError: (err) => showToast(err instanceof ApiClientError ? err.message : 'Nhập dữ liệu thất bại'),
   });
 
   const updatePartMutation = useMutation({
-    mutationFn: ({ id, priceVnd, stockQuantity }: { id: string; priceVnd: number; stockQuantity: number }) =>
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: Record<string, unknown>;
+    }) =>
       apiRequest(`/catalog/components/${id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ priceVnd, stockQuantity }),
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: (_, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
+      void queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      setEditingPart(null);
+      showToast(
+        vars.payload.isActive === true
+          ? 'Đã khôi phục linh kiện lên gian hàng'
+          : 'Đã cập nhật thông tin linh kiện',
+      );
+    },
+    onError: (err) =>
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể cập nhật linh kiện'),
+  });
+
+  const softDeleteMutation = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<{ id: string; isActive: boolean }>(`/catalog/components/${id}`, {
+        method: 'DELETE',
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
       void queryClient.invalidateQueries({ queryKey: ['catalog'] });
-      setEditingPart(null);
-      showToast('Đã cập nhật giá và tồn kho linh kiện');
+      setSoftDeleteTarget(null);
+      showToast('Đã ẩn linh kiện khỏi gian hàng');
     },
     onError: (err) =>
-      showToast(err instanceof ApiClientError ? err.message : 'Không thể cập nhật linh kiện'),
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể ẩn linh kiện'),
   });
 
   const confirmOrderMutation = useMutation({
@@ -344,7 +430,12 @@ export function AdminPage() {
   const filteredParts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return allParts.filter((p) => {
-      if (catFilter !== 'ALL' && p.category !== catFilter) return false;
+      const tier = p.slotGroup ?? getSlotGroup(p.category);
+      if (catFilter !== 'ALL') {
+        if (p.category !== catFilter) return false;
+      } else if (tierFilter !== 'ALL' && tier !== tierFilter) {
+        return false;
+      }
       if (onlyLowStock && p.stockQuantity > 5) return false;
       if (
         q &&
@@ -357,7 +448,12 @@ export function AdminPage() {
       }
       return true;
     });
-  }, [allParts, catFilter, onlyLowStock, searchQuery]);
+  }, [allParts, tierFilter, catFilter, onlyLowStock, searchQuery]);
+
+  const visibleCategoryGroups = useMemo(() => {
+    if (tierFilter === 'ALL') return CATEGORY_GROUPS;
+    return CATEGORY_GROUPS.filter((g) => g.tier === tierFilter);
+  }, [tierFilter]);
 
   const filteredOrders = useMemo(() => {
     if (orderStatusFilter === 'ALL') return allOrders;
@@ -393,21 +489,52 @@ export function AdminPage() {
 
   function handleSavePart(e: FormEvent) {
     e.preventDefault();
+    const parsedPrice = parseNumericInput(newPrice);
+    const parsedStock = parseNumericInput(newStock);
+    if (!newPrice.trim() || !Number.isInteger(parsedPrice) || parsedPrice <= 0) {
+      showToast('Giá sản phẩm phải là số nguyên dương lớn hơn 0');
+      return;
+    }
+    if (!newStock.trim() || !Number.isInteger(parsedStock) || parsedStock < 0) {
+      showToast('Số lượng tồn kho phải là số nguyên không âm');
+      return;
+    }
     createPartMutation.mutate();
   }
 
   function handleSaveEdit(e: FormEvent) {
     e.preventDefault();
     if (!editingPart) return;
-    updatePartMutation.mutate({
-      id: editingPart.id,
-      priceVnd: editPrice,
-      stockQuantity: editStock,
-    });
+    const parsedPrice = parseNumericInput(editPrice);
+    const parsedStock = parseNumericInput(editStock);
+    if (!editPrice.trim() || !Number.isInteger(parsedPrice) || parsedPrice <= 0) {
+      showToast('Giá niêm yết phải là số nguyên dương lớn hơn 0');
+      return;
+    }
+    if (!editStock.trim() || !Number.isInteger(parsedStock) || parsedStock < 0) {
+      showToast('Số lượng tồn kho phải là số nguyên không âm');
+      return;
+    }
+    const payload: Record<string, unknown> = {
+      name: editName.trim(),
+      priceVnd: parsedPrice,
+      stockQuantity: parsedStock,
+      specVerified: editSpecVerified,
+    };
+    if (editImageUrl.trim()) payload.imageUrl = editImageUrl.trim();
+    updatePartMutation.mutate({ id: editingPart.id, payload });
   }
 
   function handleImportSubmit(e: FormEvent) {
     e.preventDefault();
+    if (importMode === 'csv') {
+      if (!importCsvText.trim()) {
+        showToast('Vui lòng dán nội dung CSV hoặc chọn file .csv');
+        return;
+      }
+      importBatchMutation.mutate({ sourceName: 'Admin CSV', csvText: importCsvText });
+      return;
+    }
     try {
       const parsed = JSON.parse(importJsonText);
       const body = Array.isArray(parsed) ? { sourceName: 'Admin JSON', items: parsed } : parsed;
@@ -415,6 +542,23 @@ export function AdminPage() {
     } catch {
       showToast('Nội dung JSON chưa đúng định dạng');
     }
+  }
+
+  function handleImportFileChange(file: File | null) {
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      if (lower.endsWith('.csv')) {
+        setImportMode('csv');
+        setImportCsvText(text);
+      } else {
+        setImportMode('json');
+        setImportJsonText(text);
+      }
+    };
+    reader.readAsText(file);
   }
 
   return (
@@ -602,15 +746,12 @@ export function AdminPage() {
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="m-0 text-[16px] font-semibold text-foreground">Kho linh kiện 3 tầng</h2>
-              <div className="mt-0.5 text-[12px] text-muted-foreground">
-                Quản lý toàn bộ {allParts.length} SKU: Lõi PC, Mở rộng nội bộ và Màn hình / Ngoại vi
-              </div>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                title="Nhập hàng loạt (JSON)"
-                aria-label="Nhập hàng loạt (JSON)"
+                title="Nhập hàng loạt (JSON / CSV)"
+                aria-label="Nhập hàng loạt (JSON / CSV)"
                 onClick={() => setImportDialogOpen(true)}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-input bg-transparent text-foreground transition-colors hover:border-primary hover:bg-secondary"
               >
@@ -646,24 +787,73 @@ export function AdminPage() {
               />
             </div>
 
-            <select
-              id="adm-cat-filter"
-              aria-label="Lọc theo loại linh kiện"
-              className="h-[34px] rounded-full border border-input bg-background px-3.5 text-[12.5px] font-medium text-foreground outline-none hover:border-primary"
-              value={catFilter}
-              onChange={(e) => setCatFilter(e.target.value as 'ALL' | ComponentCategory)}
+            <Select
+              value={tierFilter}
+              disabled={catFilter !== 'ALL'}
+              onValueChange={(v) => setTierFilter(v as 'ALL' | SlotGroup)}
             >
-              <option value="ALL">Tất cả 15 loại</option>
-              {ALL_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {CATEGORY_SHORT[c]} ({TIER_LABELS[getSlotGroup(c)]})
-                </option>
-              ))}
-            </select>
+              <SelectTrigger
+                id="adm-tier-filter"
+                aria-label="Lọc theo tầng linh kiện"
+                title={
+                  catFilter !== 'ALL'
+                    ? 'Đang tự động khớp theo loại linh kiện đã chọn. Chọn lại "Tất cả" để đổi tầng.'
+                    : 'Lọc theo tầng linh kiện'
+                }
+                className="h-[34px] min-w-[165px] rounded-full border-input bg-background px-3.5 text-[12.5px] font-medium text-foreground hover:border-primary disabled:cursor-not-allowed disabled:opacity-55"
+              >
+                <SelectValue placeholder="Tất cả 3 tầng" />
+              </SelectTrigger>
+              <SelectContent className="min-w-[230px]">
+                <SelectItem value="ALL">Tất cả 3 tầng</SelectItem>
+                <SelectSeparator />
+                <SelectItem value="CORE">{TIER_LABELS.CORE}</SelectItem>
+                <SelectItem value="EXPANSION">{TIER_LABELS.EXPANSION}</SelectItem>
+                <SelectItem value="PERIPHERAL">{TIER_LABELS.PERIPHERAL}</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select
+              value={catFilter}
+              onValueChange={(v) => setCatFilter(v as 'ALL' | ComponentCategory)}
+            >
+              <SelectTrigger
+                id="adm-cat-filter"
+                aria-label="Lọc theo loại linh kiện"
+                className="h-[34px] min-w-[165px] rounded-full border-input bg-background px-3.5 text-[12.5px] font-medium text-foreground hover:border-primary"
+              >
+                <SelectValue
+                  placeholder={tierFilter === 'ALL' ? 'Tất cả 15 loại' : 'Tất cả loại trong tầng'}
+                />
+              </SelectTrigger>
+              <SelectContent className="min-w-[230px]">
+                <SelectItem value="ALL">
+                  {tierFilter === 'ALL' ? 'Tất cả 15 loại' : 'Tất cả loại trong tầng'}
+                </SelectItem>
+                {visibleCategoryGroups.map((group) => (
+                  <div key={group.tier}>
+                    <SelectSeparator />
+                    <SelectGroup>
+                      <SelectLabel>{TIER_LABELS[group.tier]}</SelectLabel>
+                      {group.categories.map((c) => (
+                        <SelectItem key={c} value={c} className="pl-4">
+                          {CATEGORY_SHORT[c]}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </div>
+                ))}
+              </SelectContent>
+            </Select>
 
             <label className="inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full border border-input bg-background px-3 text-[12px] font-medium text-foreground">
               <Switch checked={onlyLowStock} onCheckedChange={setOnlyLowStock} />
               <span>Chỉ sắp hết (≤ 5)</span>
+            </label>
+
+            <label className="inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full border border-input bg-background px-3 text-[12px] font-medium text-foreground">
+              <Switch checked={showInactive} onCheckedChange={setShowInactive} />
+              <span>Hiện món đã ẩn</span>
             </label>
           </div>
 
@@ -694,6 +884,8 @@ export function AdminPage() {
                 size="sm"
                 onClick={() => {
                   setOnlyLowStock(false);
+                  setShowInactive(false);
+                  setTierFilter('ALL');
                   setCatFilter('ALL');
                   setSearchQuery('');
                 }}
@@ -744,29 +936,65 @@ export function AdminPage() {
                         />
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
-                        <StatusPill
-                          tone={p.isEstimated ? 'warn' : 'ok'}
-                          label={p.isEstimated ? 'Ước lượng' : 'Chuẩn'}
-                        />
+                        <div className="flex flex-wrap gap-1">
+                          {p.isActive === false && <StatusPill tone="err" label="Đã ẩn" />}
+                          <StatusPill
+                            tone={p.isEstimated ? 'warn' : 'ok'}
+                            label={p.isEstimated ? 'Ước lượng' : 'Chuẩn'}
+                          />
+                          {!p.specVerified && <StatusPill tone="warn" label="Chờ duyệt" />}
+                        </div>
                       </TableCell>
                       <TableCell className="mono whitespace-nowrap text-right font-semibold text-[var(--accent-text)]">
                         {formatVnd(p.priceVnd)}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-right">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-7 rounded-full px-3 text-xs"
-                          onClick={() => {
-                            setEditingPart(p);
-                            setEditPrice(p.priceVnd);
-                            setEditStock(p.stockQuantity);
-                          }}
-                        >
-                          <Pencil size={12} aria-hidden="true" />
-                          <span>Sửa</span>
-                        </Button>
+                        <div className="flex justify-end gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 rounded-full px-3 text-xs"
+                            onClick={() => {
+                              setEditingPart(p);
+                              setEditName(p.name);
+                              setEditPrice(formatNumericInput(String(p.priceVnd)));
+                              setEditStock(formatNumericInput(String(p.stockQuantity)));
+                              setEditImageUrl(p.imageUrl);
+                              setEditSpecVerified(Boolean(p.specVerified));
+                            }}
+                          >
+                            <Pencil size={12} aria-hidden="true" />
+                            <span>Sửa</span>
+                          </Button>
+                          {p.isActive === false ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 rounded-full px-3 text-xs"
+                              disabled={updatePartMutation.isPending}
+                              onClick={() =>
+                                updatePartMutation.mutate({ id: p.id, payload: { isActive: true } })
+                              }
+                            >
+                              <RotateCcw size={12} aria-hidden="true" />
+                              <span>Khôi phục</span>
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 rounded-full px-3 text-xs text-[var(--err)] hover:border-[var(--err)]"
+                              aria-label={`Ẩn linh kiện ${p.name}`}
+                              onClick={() => setSoftDeleteTarget(p)}
+                            >
+                              <EyeOff size={12} aria-hidden="true" />
+                              <span>Ẩn</span>
+                            </Button>
+                          )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   );
@@ -942,18 +1170,29 @@ export function AdminPage() {
                 <label className="field-label" htmlFor="adm-cat">
                   Loại linh kiện
                 </label>
-                <select
-                  id="adm-cat"
-                  className={SELECT_CLS}
+                <Select
                   value={newCategory}
-                  onChange={(e) => setNewCategory(e.target.value as ComponentCategory)}
+                  onValueChange={(v) => setNewCategory(v as ComponentCategory)}
                 >
-                  {ALL_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {CATEGORY_SHORT[c]} · {TIER_LABELS[getSlotGroup(c)]}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger id="adm-cat" className="h-9 w-full rounded-md border-input bg-background px-3 text-sm">
+                    <SelectValue placeholder="Chọn loại linh kiện" />
+                  </SelectTrigger>
+                  <SelectContent className="min-w-[240px]">
+                    {CATEGORY_GROUPS.map((group, idx) => (
+                      <div key={group.tier}>
+                        {idx > 0 && <SelectSeparator />}
+                        <SelectGroup>
+                          <SelectLabel>{TIER_LABELS[group.tier]}</SelectLabel>
+                          {group.categories.map((c) => (
+                            <SelectItem key={c} value={c} className="pl-4">
+                              {CATEGORY_SHORT[c]}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </div>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
@@ -990,10 +1229,11 @@ export function AdminPage() {
                 <Input
                   id="adm-price"
                   className="mono bg-background"
-                  type="number"
-                  min={0}
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="vd: 8.500.000"
                   value={newPrice}
-                  onChange={(e) => setNewPrice(Number(e.target.value))}
+                  onChange={(e) => setNewPrice(formatNumericInput(e.target.value))}
                   required
                 />
               </div>
@@ -1004,10 +1244,11 @@ export function AdminPage() {
                 <Input
                   id="adm-stock"
                   className="mono bg-background"
-                  type="number"
-                  min={0}
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="vd: 10"
                   value={newStock}
-                  onChange={(e) => setNewStock(Number(e.target.value))}
+                  onChange={(e) => setNewStock(formatNumericInput(e.target.value))}
                   required
                 />
               </div>
@@ -1065,6 +1306,43 @@ export function AdminPage() {
               </div>
             </div>
 
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="field-label" htmlFor="adm-img-url">
+                  Đường dẫn ảnh (tùy chọn)
+                </label>
+                <Input
+                  id="adm-img-url"
+                  className="bg-background text-xs"
+                  placeholder={defaultImageUrlForCategory(newCategory)}
+                  value={newImageUrl}
+                  onChange={(e) => setNewImageUrl(e.target.value)}
+                />
+              </div>
+              <label className="mt-5 inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-medium text-foreground">
+                <Switch checked={newSpecVerified} onCheckedChange={setNewSpecVerified} />
+                <span>Đã kiểm duyệt thông số</span>
+              </label>
+            </div>
+
+            {Object.keys(extractedSpecs).length > 0 && (
+              <div className="rounded-lg border border-border bg-secondary/40 p-2.5 text-[11.5px] text-muted-foreground">
+                <div className="mb-1 font-semibold text-foreground">
+                  Thông số đã bóc tách (kiểm tra trước khi lưu):
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(extractedSpecs).map(([k, v]) => (
+                    <span
+                      key={k}
+                      className="rounded-full border border-border bg-background px-2 py-0.5 text-[11px] text-foreground"
+                    >
+                      {k}: <strong>{String(v)}</strong>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <DialogFooter className="mt-2 gap-2">
               <Button type="button" variant="outline" onClick={() => setAddDialogOpen(false)}>
                 Hủy
@@ -1077,45 +1355,108 @@ export function AdminPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Centered Dialog 2: Quick Edit Price & Stock */}
+      {/* Centered Dialog 2: Edit Component Details */}
       <Dialog open={Boolean(editingPart)} onOpenChange={(open) => !open && setEditingPart(null)}>
-        <DialogContent className="border-border bg-card text-card-foreground sm:max-w-[440px]">
+        <DialogContent className="max-h-[90vh] overflow-y-auto border-border bg-card text-card-foreground sm:max-w-[500px]">
           <DialogHeader>
-            <DialogTitle>Cập nhật giá &amp; tồn kho</DialogTitle>
+            <DialogTitle>Cập nhật thông tin linh kiện</DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              {editingPart?.name}
+              {editingPart?.externalSku ?? editingPart?.name}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleSaveEdit} className="mt-2 flex flex-col gap-3.5">
+          <form onSubmit={handleSaveEdit} className="mt-2 flex flex-col gap-3">
             <div>
-              <label className="field-label" htmlFor="edit-price">
-                Giá niêm yết (VND)
+              <label className="field-label" htmlFor="edit-name">
+                Tên sản phẩm
               </label>
               <Input
-                id="edit-price"
-                type="number"
-                min={0}
-                step={10_000}
-                className="mono bg-background"
-                value={editPrice}
-                onChange={(e) => setEditPrice(Number(e.target.value))}
+                id="edit-name"
+                className="bg-background"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
                 required
               />
             </div>
-            <div>
-              <label className="field-label" htmlFor="edit-stock">
-                Số lượng tồn kho
-              </label>
-              <Input
-                id="edit-stock"
-                type="number"
-                min={0}
-                className="mono bg-background"
-                value={editStock}
-                onChange={(e) => setEditStock(Number(e.target.value))}
-                required
-              />
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="field-label" htmlFor="edit-price">
+                  Giá niêm yết (VND)
+                </label>
+                <Input
+                  id="edit-price"
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="vd: 5.490.000"
+                  className="mono bg-background"
+                  value={editPrice}
+                  onChange={(e) => setEditPrice(formatNumericInput(e.target.value))}
+                  required
+                />
+              </div>
+              <div>
+                <label className="field-label" htmlFor="edit-stock">
+                  Số lượng tồn kho
+                </label>
+                <Input
+                  id="edit-stock"
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="vd: 10"
+                  className="mono bg-background"
+                  value={editStock}
+                  onChange={(e) => setEditStock(formatNumericInput(e.target.value))}
+                  required
+                />
+              </div>
             </div>
+            <div className="grid grid-cols-1 gap-2.5">
+              <div>
+                <label className="field-label" htmlFor="edit-image">
+                  Đường dẫn ảnh
+                </label>
+                <Input
+                  id="edit-image"
+                  className="bg-background text-xs"
+                  value={editImageUrl}
+                  onChange={(e) => setEditImageUrl(e.target.value)}
+                />
+              </div>
+            </div>
+            <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-medium text-foreground">
+              <Switch checked={editSpecVerified} onCheckedChange={setEditSpecVerified} />
+              <span>Đã kiểm duyệt thông số</span>
+            </label>
+            {(editingPart?.category === 'CPU' || editingPart?.category === 'GPU') && (
+              <div className="rounded-lg border border-border bg-secondary/40 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-muted-foreground">
+                    Điểm hiệu năng
+                  </span>
+                  <StatusPill
+                    tone={
+                      editingPart.benchmarkScore == null
+                        ? 'warn'
+                        : editingPart.isEstimated
+                          ? 'warn'
+                          : 'ok'
+                    }
+                    label={
+                      editingPart.benchmarkScore == null
+                        ? 'Chưa có dữ liệu'
+                        : editingPart.isEstimated
+                          ? 'Ước lượng'
+                          : 'Chuẩn'
+                    }
+                  />
+                </div>
+                <div className="mono mt-1.5 text-[15px] font-semibold text-foreground">
+                  {editingPart.benchmarkScore != null
+                    ? editingPart.benchmarkScore.toLocaleString('vi-VN')
+                    : '—'}
+                </div>
+              </div>
+            )}
+
             <DialogFooter className="mt-2 gap-2">
               <Button type="button" variant="outline" onClick={() => setEditingPart(null)}>
                 Hủy
@@ -1235,30 +1576,75 @@ export function AdminPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Centered Dialog 4: Batch JSON Import */}
+      {/* Centered Dialog 4: Batch JSON / CSV Import */}
       <Dialog open={importDialogOpen} onOpenChange={setImportDialogOpen}>
-        <DialogContent className="border-border bg-card text-card-foreground sm:max-w-[520px]">
-          <DialogHeader>
-            <DialogTitle>Nhập hàng loạt linh kiện (JSON)</DialogTitle>
+        <DialogContent className="max-h-[90vh] overflow-x-hidden overflow-y-auto border-border bg-card text-card-foreground sm:max-w-[600px]">
+          <DialogHeader className="min-w-0">
+            <DialogTitle>Nhập hàng loạt linh kiện (JSON / CSV)</DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Dán mảng linh kiện hoặc payload chuẩn của hệ thống để cập nhật kho nhanh.
+              Dán nội dung hoặc chọn file .json / .csv (tối đa 200 linh kiện mỗi lần). Thông số đã duyệt sẽ được bảo toàn nếu file nhập chưa kiểm duyệt.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleImportSubmit} className="mt-2 flex flex-col gap-3">
-            <div>
-              <label className="field-label" htmlFor="adm-import-json">
-                Dữ liệu JSON
+          <form onSubmit={handleImportSubmit} className="mt-2 flex min-w-0 flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-full border border-border bg-secondary p-0.5">
+                {(['json', 'csv'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setImportMode(mode)}
+                    className={`h-7 rounded-full px-3.5 text-xs font-medium transition-colors ${
+                      importMode === mode
+                        ? 'bg-card font-semibold text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {mode.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-input bg-background px-3 text-xs font-medium text-foreground hover:border-primary">
+                <Upload size={12} aria-hidden="true" />
+                <span>Chọn file .json / .csv</span>
+                <input
+                  type="file"
+                  accept=".json,.csv,.txt"
+                  className="sr-only"
+                  onChange={(e) => handleImportFileChange(e.target.files?.[0] ?? null)}
+                />
               </label>
-              <Textarea
-                id="adm-import-json"
-                rows={9}
-                className="code-mono bg-background text-xs"
-                placeholder='{"sourceName":"Batch","items":[{"externalSku":"...","name":"...","brand":"...","category":"CPU","priceVnd":3500000,"stockQuantity":10,"imageUrl":"/assets/parts/cpu.svg"}]}'
-                value={importJsonText}
-                onChange={(e) => setImportJsonText(e.target.value)}
-                required
-              />
             </div>
+
+            {importMode === 'json' ? (
+              <div className="min-w-0">
+                <label className="field-label" htmlFor="adm-import-json">
+                  Dữ liệu JSON
+                </label>
+                <Textarea
+                  id="adm-import-json"
+                  className="code-mono [field-sizing:fixed] h-48 w-full min-w-0 resize-y overflow-auto break-words bg-background text-xs leading-relaxed"
+                  placeholder={`{\n  "sourceName": "Batch",\n  "items": [\n    {\n      "externalSku": "CPU-EXAMPLE-01",\n      "name": "Tên linh kiện",\n      "brand": "Intel",\n      "category": "CPU",\n      "priceVnd": 3500000,\n      "stockQuantity": 10,\n      "imageUrl": "/assets/parts/cpu.svg"\n    }\n  ]\n}`}
+                  value={importJsonText}
+                  onChange={(e) => setImportJsonText(e.target.value)}
+                  required
+                />
+              </div>
+            ) : (
+              <div className="min-w-0">
+                <label className="field-label" htmlFor="adm-import-csv">
+                  Dữ liệu CSV (mảng nối bằng dấu |)
+                </label>
+                <Textarea
+                  id="adm-import-csv"
+                  className="code-mono [field-sizing:fixed] h-48 w-full min-w-0 resize-y overflow-auto break-words bg-background text-xs leading-relaxed"
+                  placeholder={`externalSku,name,brand,category,priceVnd,stockQuantity,imageUrl\nMON-LG-27-144,LG 27 UltraGear,LG,MONITOR,4990000,10,/assets/parts/case.svg`}
+                  value={importCsvText}
+                  onChange={(e) => setImportCsvText(e.target.value)}
+                  required
+                />
+              </div>
+            )}
+
             <DialogFooter className="gap-2">
               <Button type="button" variant="outline" onClick={() => setImportDialogOpen(false)}>
                 Hủy
@@ -1268,6 +1654,41 @@ export function AdminPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* AlertDialog: Confirm Soft-Delete / Hide Component (BR-010) */}
+      <Dialog
+        open={Boolean(softDeleteTarget)}
+        onOpenChange={(open) => !open && setSoftDeleteTarget(null)}
+      >
+        <DialogContent
+          role="alertdialog"
+          className="border-border bg-card text-card-foreground sm:max-w-[440px]"
+        >
+          <DialogHeader>
+            <DialogTitle>Xác nhận ẩn linh kiện</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Bạn có chắc muốn ẩn <strong>{softDeleteTarget?.name}</strong> khỏi gian hàng và công cụ tư vấn? Lịch sử cấu hình và đơn hàng cũ vẫn được bảo toàn; bạn có thể khôi phục bất cứ lúc nào.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="mt-2 gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setSoftDeleteTarget(null)}
+            >
+              Hủy
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={softDeleteMutation.isPending}
+              onClick={() => softDeleteTarget && softDeleteMutation.mutate(softDeleteTarget.id)}
+            >
+              {softDeleteMutation.isPending ? 'Đang ẩn...' : 'Xác nhận ẩn'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

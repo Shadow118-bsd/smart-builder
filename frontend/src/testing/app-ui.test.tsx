@@ -1,11 +1,13 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { App } from '../app/App';
+import { StorefrontPage } from '../features/storefront/StorefrontPage';
 import { useAppStore } from '../stores/app-store';
 
 describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance', () => {
   beforeEach(() => {
-    useAppStore.setState({ activePage: 'home', user: null, token: null });
+    useAppStore.setState({ activePage: 'home', user: null, token: null, authModalOpen: false });
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -217,5 +219,208 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
 
     fireEvent.click(screen.getByRole('tab', { name: 'Đăng ký' }));
     expect(screen.getByLabelText('Xác nhận mật khẩu')).toBeInTheDocument();
+  });
+
+  it('displays Case maxGpuLengthMm on Storefront and Tier 3 Monitor specs in detail dialog cleanly', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/catalog/components')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                total: 2,
+                items: [
+                  {
+                    id: 'case-1',
+                    externalSku: 'CASE-DC-CH370',
+                    name: 'DeepCool CH370 Mesh mATX',
+                    brand: 'DeepCool',
+                    category: 'CASE',
+                    slotGroup: 'CORE',
+                    priceVnd: 1390000,
+                    stockQuantity: 10,
+                    imageUrl: '/assets/parts/case.svg',
+                    colorTheme: 'BLACK',
+                    isActive: true,
+                    specVerified: true,
+                    specSource: 'DeepCool Spec',
+                    socket: null,
+                    tdpWatts: null,
+                    ramType: null,
+                    ramCapacityGb: null,
+                    formFactor: null,
+                    psuWattage: null,
+                    gpuLengthMm: null,
+                    maxGpuLengthMm: 320,
+                    vramGb: null,
+                    coolerHeightMm: null,
+                    ssdCapacityGb: null,
+                    driveBays35: 2,
+                    maxFans120mm: 6,
+                    isEstimated: false,
+                  },
+                  {
+                    id: 'mon-1',
+                    externalSku: 'MON-ASUS-27QHD-180',
+                    name: 'ASUS TUF VG27AQ3A 27" 2K Fast IPS 180Hz',
+                    brand: 'ASUS',
+                    category: 'MONITOR',
+                    slotGroup: 'PERIPHERAL',
+                    priceVnd: 5690000,
+                    stockQuantity: 9,
+                    imageUrl: '/assets/parts/case.svg',
+                    colorTheme: 'BLACK',
+                    isActive: true,
+                    specVerified: true,
+                    specSource: 'ASUS Spec',
+                    socket: null,
+                    tdpWatts: null,
+                    ramType: null,
+                    ramCapacityGb: null,
+                    formFactor: null,
+                    psuWattage: null,
+                    gpuLengthMm: null,
+                    vramGb: null,
+                    coolerHeightMm: null,
+                    ssdCapacityGb: null,
+                    screenSizeInch: 27,
+                    resolution: '2K',
+                    refreshRateHz: 180,
+                    panelType: 'IPS',
+                    srgbCoverage: 99,
+                    isEstimated: false,
+                  },
+                ],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+      }),
+    );
+
+    const freshClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={freshClient}>
+        <StorefrontPage />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Card ≤ 320mm')).toBeInTheDocument();
+    const monHeading = await screen.findByText('ASUS TUF VG27AQ3A 27" 2K Fast IPS 180Hz');
+    fireEvent.click(monHeading);
+    expect(await screen.findByText('27 inch')).toBeInTheDocument();
+    expect(screen.getByText('180Hz')).toBeInTheDocument();
+    expect(screen.getByText('99%')).toBeInTheDocument();
+  });
+
+  it('supports Admin Inventory soft-delete AlertDialog and JSON/CSV batch import response toast', async () => {
+    let deleteCalled = false;
+    useAppStore.setState({
+      activePage: 'admin',
+      adminSection: 'inventory',
+      user: {
+        id: 'admin-1',
+        email: 'admin@smartpc.example',
+        fullName: 'Admin',
+        role: 'ADMIN',
+      },
+      token: 'fake-token',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.includes('/api/catalog/import') && method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: { sourceName: 'Admin CSV', totalProcessed: 3, created: 2, updated: 1 },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/catalog/components/hdd-1') && method === 'DELETE') {
+          deleteCalled = true;
+          return new Response(
+            JSON.stringify({ success: true, data: { id: 'hdd-1', isActive: false } }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/catalog/components')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                total: 1,
+                items: [
+                  {
+                    id: 'hdd-1',
+                    externalSku: 'HDD-WD-BLUE-2TB',
+                    name: 'WD Blue 2TB 3.5"',
+                    brand: 'Western Digital',
+                    category: 'HDD',
+                    slotGroup: 'EXPANSION',
+                    priceVnd: 1590000,
+                    stockQuantity: 15,
+                    imageUrl: '/assets/parts/ssd.svg',
+                    colorTheme: 'BLACK',
+                    isActive: true,
+                    specVerified: true,
+                    specSource: 'WD Spec',
+                    socket: null,
+                    tdpWatts: null,
+                    ramType: null,
+                    ramCapacityGb: null,
+                    formFactor: null,
+                    psuWattage: null,
+                    gpuLengthMm: null,
+                    vramGb: null,
+                    coolerHeightMm: null,
+                    ssdCapacityGb: null,
+                    hddCapacityGb: 2000,
+                    isEstimated: false,
+                  },
+                ],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+      }),
+    );
+
+    render(<App />);
+    expect(await screen.findByText('WD Blue 2TB 3.5"')).toBeInTheDocument();
+
+    // Open Soft-Delete AlertDialog and confirm
+    fireEvent.click(screen.getByRole('button', { name: 'Ẩn linh kiện WD Blue 2TB 3.5"' }));
+    const alertDialog = await screen.findByRole('alertdialog');
+    expect(within(alertDialog).getByText('Xác nhận ẩn linh kiện')).toBeInTheDocument();
+    fireEvent.click(within(alertDialog).getByRole('button', { name: 'Xác nhận ẩn' }));
+    await screen.findByText('Đã ẩn linh kiện khỏi gian hàng');
+    expect(deleteCalled).toBe(true);
+
+    // Open Batch Import Dialog, switch to CSV, submit & verify created/updated toast
+    fireEvent.click(screen.getByRole('button', { name: 'Nhập hàng loạt (JSON / CSV)' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'CSV' }));
+    const csvBox = await screen.findByLabelText(/Dữ liệu CSV/i);
+    fireEvent.change(csvBox, {
+      target: {
+        value:
+          'externalSku,name,brand,category,priceVnd,stockQuantity,imageUrl\nHDD-1,WD 1TB,WD,HDD,1000000,5,/assets/parts/ssd.svg',
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Nhập vào kho' }));
+    expect(await screen.findByText('Đã nhập 2 mới, cập nhật 1 linh kiện')).toBeInTheDocument();
   });
 });

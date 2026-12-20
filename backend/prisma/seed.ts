@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { ALL_SEED_COMPONENTS, SEED_WORKLOADS } from './catalog-data.js';
+import { getCategorySlotGroup } from '../src/modules/catalog/contracts/index.js';
 import { hashPassword } from '../src/shared/utils/password.js';
 
 const prisma = new PrismaClient();
@@ -24,15 +25,15 @@ async function main() {
     });
   }
 
-  // [NOTE FOR MEMBER 2]: ALL_SEED_COMPONENTS = SEED_COMPONENTS + TEMP_SEED_COMPONENTS_M3 (SKU -TMP)
   for (const c of ALL_SEED_COMPONENTS) {
+    const slotGroup = c.slotGroup ?? getCategorySlotGroup(c.category);
     await prisma.component.upsert({
       where: { externalSku: c.externalSku },
       update: {
         name: c.name,
         brand: c.brand,
         category: c.category,
-        slotGroup: c.slotGroup ?? 'CORE',
+        slotGroup,
         priceVnd: c.priceVnd,
         stockQuantity: c.stockQuantity,
         imageUrl: c.imageUrl,
@@ -86,7 +87,7 @@ async function main() {
       },
       create: {
         ...c,
-        slotGroup: c.slotGroup ?? 'CORE',
+        slotGroup,
         supportedFormFactors: c.supportedFormFactors ?? [],
         supportedRadiatorSizesMm: c.supportedRadiatorSizesMm ?? [],
         supportedSockets: c.supportedSockets ?? [],
@@ -94,6 +95,12 @@ async function main() {
       },
     });
   }
+
+  // Soft-deactivate any legacy -TMP seed records so re-seeding an existing DB never shows duplicates
+  const deactivatedTmp = await prisma.component.updateMany({
+    where: { externalSku: { endsWith: '-TMP' }, isActive: true },
+    data: { isActive: false },
+  });
 
   await prisma.user.upsert({
     where: { email: 'user@smartpc.example' },
@@ -117,7 +124,9 @@ async function main() {
     },
   });
 
-  console.log(`Seeded ${SEED_WORKLOADS.length} workloads, ${ALL_SEED_COMPONENTS.length} components (incl. TEMP M3 seeds), and 2 demo users.`);
+  console.log(
+    `Seeded ${SEED_WORKLOADS.length} workloads, ${ALL_SEED_COMPONENTS.length} official 3-tier components, deactivated ${deactivatedTmp.count} legacy -TMP records, and 2 demo users.`,
+  );
 }
 
 main()

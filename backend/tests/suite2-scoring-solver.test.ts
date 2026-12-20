@@ -115,7 +115,7 @@ describe('Suite 2: ScoringEngine & OptimizationSolver (Full, Partial, iGPU, Two-
     const pcOnly = scoring.score(baseInput);
     const withMonitor = scoring.score({
       ...baseInput,
-      peripherals: [byId.get('MON-DELL-27QHD-SRGB-TMP')!],
+      peripherals: [byId.get('MON-DELL-27QHD-SRGB')!],
     });
     expect(withMonitor.sValue).toBe(pcOnly.sValue);
     expect(withMonitor.pcTotalPriceVnd).toBe(pcOnly.pcTotalPriceVnd);
@@ -198,12 +198,12 @@ describe('Suite 2: ScoringEngine & OptimizationSolver (Full, Partial, iGPU, Two-
 
   it('validates R8 (HDD bays), R9 (Case fans), R10 (PCIe + Redundant Wi-Fi) & Monitor mismatch warning', () => {
     const base = {
-      cpu: byId.get('CPU-INT-12400-TMP')!,
-      mainboard: byId.get('MB-MSI-B760M-WIFI-TMP')!,
+      cpu: byId.get('CPU-INT-12400')!,
+      mainboard: byId.get('MB-MSI-B760M-D4')!,
       ram: byId.get('RAM-KST-16G-D4')!,
       gpu: null,
       psu: byId.get('PSU-CM-650-V2')!,
-      casePart: byId.get('CASE-DC-CH370-TMP')!,
+      casePart: byId.get('CASE-DC-CH370')!,
       cooler: byId.get('CLR-TR-PA120')!,
       ssd: byId.get('SSD-WD-SN770-1T')!,
       useIgpu: true,
@@ -212,11 +212,11 @@ describe('Suite 2: ScoringEngine & OptimizationSolver (Full, Partial, iGPU, Two-
     const failR8R9R10 = compat.evaluate({
       ...base,
       addons: [
-        { component: byId.get('HDD-WD-BLUE-2TB-TMP')!, quantity: 3 }, // Case has 2 bays -> R8 fail
-        { component: byId.get('FAN-ARCTIC-P12-TMP')!, quantity: 8 }, // Case max 6 fans -> R9 fail
-        { component: byId.get('WIFI-TP-AX3000-TMP')!, quantity: 3 }, // Board has 2 PCIe -> R10 fail + redundant Wi-Fi
+        { component: byId.get('HDD-WD-BLUE-2TB')!, quantity: 3 }, // Case has 2 bays -> R8 fail
+        { component: byId.get('FAN-ARCTIC-P12')!, quantity: 8 }, // Case max 6 fans -> R9 fail
+        { component: byId.get('WIFI-TP-AX3000')!, quantity: 3 }, // Board has 2 PCIe -> R10 fail + redundant Wi-Fi
       ],
-      peripherals: [byId.get('MON-ASUS-27QHD-180-TMP')!], // 2K 180Hz on iGPU -> soft warning
+      peripherals: [byId.get('MON-ASUS-27QHD-180')!], // 2K 180Hz on iGPU -> soft warning
     });
 
     expect(failR8R9R10.isCompatible).toBe(false);

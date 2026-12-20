@@ -168,6 +168,7 @@ model Component {
   updatedAt DateTime @updatedAt
 
   @@index([category, isActive])
+  @@index([slotGroup, isActive])
   @@map("components")
 }
 

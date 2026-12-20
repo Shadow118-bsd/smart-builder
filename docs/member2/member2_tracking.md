@@ -12,7 +12,7 @@
 | Sub-module | Trạng thái | Ghi chú |
 | :--- | :--- | :--- |
 | **`catalog`** (DB/Seed + Backend + Frontend + Test) | ✅ **Hoàn thành** | Đã commit & push lên nhánh `Huy` (`b177953`). |
-| **`compatibility`** (Backend engine + `suite1` + kiểm tra tích hợp Workbench) | ⏳ **Chưa làm / Đợt tiếp theo** | Chưa mở rộng test `useIgpu`, `R8–R10` và cảnh báo mềm mới. |
+| **`compatibility`** (Backend engine + API `/check` + `suite1` + tích hợp Workbench) | ✅ **Hoàn thành** | Đã hoàn thiện `R1–R10`, `useIgpu`, 5 cảnh báo mềm, `suite1` (23 tests, Coverage **99.48% Stmts / 96.95% Branch / 100% Funcs / 99.48% Lines**), và tích hợp `WorkbenchPage.tsx`. *(Chưa commit)* |
 
 ---
 
@@ -123,38 +123,59 @@
 
 ---
 
-## 3. Các hạng mục còn lại / Chưa hoàn thành (Đợt tiếp theo)
+## 3. Sub-module `compatibility` & Hoàn tất DoD Module 2 (Đợt 2)
 
-### 3.1. Sub-module `compatibility` & tích hợp Workbench
-- [ ] Rà soát & hoàn thiện `backend/src/modules/compatibility/` cho đầy đủ:
-  - 10 luật tương thích `R1–R10`
-  - Nhánh `useIgpu` (CPU có đồ họa tích hợp)
-  - 5 cảnh báo mềm (gồm `WARN_REDUNDANT_WIFI`, `WARN_MONITOR_RES_GPU_MISMATCH`)
-  - 4 trạng thái `verificationStatus` (`VERIFIED` vs `PARTIAL`, ...)
-- [ ] Mở rộng `backend/tests/suite1-compatibility.test.ts` phủ đủ `useIgpu`, `R8–R10`, `WARN_REDUNDANT_WIFI`, `WARN_MONITOR_RES_GPU_MISMATCH` (mục tiêu Coverage ≥ 90%).
-- [ ] Kiểm tra tích hợp `POST /api/compatibility/check` trên `frontend/src/features/workbench/WorkbenchPage.tsx` (cảnh báo khe xung đột tiếng Việt tự nhiên, không lộ mã nội bộ `R1–R10` hay `PARTIAL`, chặn lưu/thêm giỏ khi không tương thích).
+### 3.1. Những thay đổi đã hoàn thành (`compatibility`)
+- **Backend Domain (`backend/src/modules/compatibility/domain/compatibility-engine.ts`):**
+  - Gắn marker truy xuất `// Implements: BR-001, BR-002, BR-004`.
+  - **Báo đủ lỗi đồng thời:** Tách `else if` thành các `if` độc lập ở **R2** (`ramType` + `ramSticks > ramSlots`), **R5** (`eps8PinCount < 1` + `12VHPWR`/`pcie8PinCount`), và **R7** (`supportedSockets` + `radiatorSizeMm`/`coolerHeightMm`).
+  - **Báo lỗi sớm trên Workbench (`PARTIAL`):**
+    - **R4 (`useIgpu`):** Phát lỗi ngay khi chọn CPU `hasIntegratedGpu === false` dù chưa chọn PSU (chỉ push `'R4'` vào `checkedRules` khi đủ điều kiện PSU + TDP).
+    - **R7:** Kiểm tra sớm xung đột socket (`CPU + Cooler`) hoặc chiều cao/radiator (`Case + Cooler`) khi mới lắp 2 món, chỉ push `'R7'` vào `checkedRules` khi đủ cả 3 món + thông số.
+  - **Rút gọn thông báo & đồng bộ nhãn khe UI:** Dùng đúng nhãn khe trên giao diện (`MAINBOARD`, `CPU`, `RAM`, `GPU`, `VỎ MÁY`, `TẢN NHIỆT`, `NGUỒN`, `SSD`, `Ổ cứng HDD`, `Quạt thùng máy`, `Card mở rộng`, `Màn hình`) kèm thông số chuẩn ngắn gọn trong ngoặc; bỏ tên thương mại dài ở R4 iGPU, `WARN_MONITOR_RES_GPU_MISMATCH` và `WARN_ESTIMATED_BENCHMARK`.
+  - **Tinh chỉnh UX Workbench (`WorkbenchPage.tsx`):** Bỏ pill dư `{N} xung đột` / `Không thể kiểm tra` ở thanh tab trên; bỏ dòng tên vỏ máy ở tiêu đề mục 2; bỏ dòng `constraintHint` ở cột trái; thêm `Ước lượng` (`whitespace-nowrap shrink-0`) trực tiếp trên ô khe và hiển thị nguyên câu cảnh báo ngắn trong modal `Xem lưu ý`; **chặn nút `+` (và không cho bấm thêm từ cột trái)** ngay khi đạt giới hạn phần cứng ở tab `Mở rộng` (`HDD`, `Quạt thùng máy`, `Card mở rộng`) kèm ghi chú nhẹ nhàng.
+  - **Chuẩn hóa cảnh báo mềm:**
+    - `WARN_UNKNOWN_TDP` chỉ phát khi thực sự thiếu `cpu.tdpWatts` (hoặc `gpu.tdpWatts` khi dùng card rời), không phát nhầm khi chỉ thiếu `psu.psuWattage`.
+    - `WARN_REDUNDANT_WIFI` nhận diện regex `/WI-?FI/i` trên `${expansionType ?? ''} ${name}` (bắt đúng cả `"Wi-Fi 6"` khi `expansionType` trống).
+    - `WARN_MONITOR_RES_GPU_MISMATCH` mở rộng nhận diện `QHD` và `UHD` bên cạnh `2K`, `1440`, `4K`, `2160`, `>= 144Hz`.
+- **Backend API & Wiring (`compatibility.routes.ts`, `compatibility/index.ts`, `app.ts`):**
+  - Gắn `// Implements: FR-007, BR-001, BR-002`; hỗ trợ inject tùy chọn `deps?: { catalog?, engine?, scoring? }` (DIP & testability) và giữ nguyên tương thích ngược `createCompatibilityRouter(prisma)`.
+  - Validate nghiêm ngặt đúng `category` cho 8 khe lõi (`cpuId -> CPU`, ...), đúng `slotGroup === 'EXPANSION'` cho `addons`, đúng `slotGroup === 'PERIPHERAL'` cho `peripheralIds` → trả `400 INVALID_COMPONENT_IDS`.
+  - Deduplicate `peripheralIds` và gộp dòng `addons` trùng `componentId` (kiểm soát tổng `quantity <= 12`).
+  - Export `createCompatibilityRouter` qua barrel `modules/compatibility/index.ts` và bỏ deep-import trong `app.ts`.
+- **Kiểm thử & Coverage (`backend/package.json`, `backend/tests/suite1-compatibility.test.ts`):**
+  - Cài `@vitest/coverage-v8@3.0.9` và thêm script `"test:coverage": "vitest run --coverage"`.
+  - Cập nhật `makePart()` map đủ 15 trường Tầng 2/3 & `iGPU`.
+  - Mở rộng `suite1-compatibility.test.ts` lên **23 tests** (6 nhóm: `R1–R7` Pass/Fail/Boundary/Missing/Multi-Issue, `useIgpu`, `R8–R10` & `WARN_REDUNDANT_WIFI`, Tier 3 & 5 cảnh báo mềm, đủ 4 trạng thái bảng chân trị `isCompatible × verificationStatus`, và Supertest HTTP integration cho `POST /api/compatibility/check`).
+- **Frontend Workbench & UI Tests (`WorkbenchPage.tsx`, `app-ui.test.tsx`):**
+  - Hiển thị dải **cảnh báo mềm** màu hổ phách tiếng Việt tự nhiên (`WARN_REDUNDANT_WIFI`, `WARN_MONITOR_RES_GPU_MISMATCH`, `WARN_UNKNOWN_TDP`, `WARN_ESTIMATED_BENCHMARK` — ẩn `WARN_INCOMPLETE_SLOTS` và không lộ mã `WARN_*`), không chặn nút Lưu/Thêm giỏ, hỗ trợ mở modal `"Xem lưu ý"`.
+  - Siết chặt `canCommitBuild` bắt buộc `Boolean(checkQuery.data?.isCompatible) && !checkQuery.isError && !checkQuery.isFetching`; bổ sung banner lỗi API kèm nút `Thử lại`.
+  - Phân định rõ badge trạng thái trên Header (`Đang kiểm tra...` / `Không thể kiểm tra` / `Chưa đủ thông số xác minh` / `Tương thích 100%`) — không lộ `VERIFIED`/`PARTIAL`.
+  - Nâng cấp `quickCandidateCompat()` phủ đầy đủ `R1–R10` + `useIgpu` cho cả `CORE` và `EXPANSION`, bật công tắc `"Chỉ món hợp"` cho `EXPANSION` và thêm icon cảnh báo trên tab `Mở rộng` khi có lỗi `R8–R10`.
+  - Thêm 3 test UI mới cho `WorkbenchPage` (xung đột + modal + khóa nút + sạch mã nội bộ; cảnh báo mềm không chặn Lưu/Giỏ; lỗi API `/check` khóa nút + nút Thử lại) và reset state workbench trong `beforeEach`.
 
 ### 3.2. Checklist Definition of Done (theo [module2-engineering-spec.md](./module2-engineering-spec.md) §2.10)
 - [x] **Sub-module `catalog` Backend:** API 3 tầng, lọc `slotGroup`/`tier`/`specVerified`/`includeInactive`, soft-delete Admin, `CatalogSourceAdapter` (JSON + CSV, 15 cột 3 tầng), `SpecExtractorService`, `BenchmarkResolverService`, `InventoryPort` ACID Atomic.
-- [ ] **Sub-module `compatibility` Backend:** Rà soát và nghiệm thu `CompatibilityEngine` (`R1–R10`, `useIgpu`, 5 cảnh báo mềm).
+- [x] **Sub-module `compatibility` Backend:** `CompatibilityEngine` (`R1–R10`, `useIgpu`, 5 cảnh báo mềm, báo lỗi sớm & đủ lỗi đồng thời) và `POST /api/compatibility/check` (category check, dedup, addon merge, DI seam).
 - [x] **Seed dữ liệu mẫu:** `catalog-data.ts` & `seed.ts` sạch `-TMP`, idempotent, đủ 3 tầng và `workloads`.
 - [x] **Kiểm thử `catalog`:** `suite-catalog.test.ts` (concurrency/idempotency/deadlock/CSV/RBAC/benchmark) và 2 test UI Storefront/Admin pass.
-- [ ] **Kiểm thử `compatibility` (`suite1`):** Mở rộng đủ `R8–R10`, `useIgpu`, cảnh báo mềm, đạt Coverage ≥ 90%.
+- [x] **Kiểm thử `compatibility` (`suite1`):** 23 tests (unit + Supertest integration), đạt Coverage **99.48% Stmts / 96.95% Branch / 100% Funcs / 99.48% Lines** (vượt ngưỡng ≥ 90%).
 - [x] **Frontend Catalog & Admin:** `StorefrontPage.tsx`, tab Kho linh kiện `AdminPage.tsx`, `select.tsx`, `format.ts` đã build & pass test.
-- [ ] **Frontend Workbench (kiểm tra cuối):** Xác nhận tích hợp `/api/compatibility/check` trên `WorkbenchPage.tsx` sau khi xong `suite1`.
+- [x] **Frontend Workbench (`compatibility`):** Cảnh báo mềm, error/retry state, badge `VERIFIED`/`PARTIAL`, `quickCandidateCompat` `R1–R10` + `iGPU`, và 3 test UI mới pass.
 
 ---
 
 ## 4. Kết quả kiểm thử (Verification), Ranh giới Team & Ghi chú triển khai
 
-### 4.1. Kết quả chạy kiểm thử tự động
-- **Backend** *(chạy ở lần kiểm thử backend gần nhất trước khi tách commit `b177953`)*:
+### 4.1. Kết quả chạy kiểm thử tự động (sau khi hoàn tất `compatibility`)
+- **Backend:**
   - `npm run typecheck`: **PASS** (0 lỗi)
-  - `npm test`: **PASS** — **7/7 test files, 59/59 tests**
-- **Frontend** *(chạy sau lần sửa cuối `StorefrontPage.tsx` trước commit `b177953`)*:
+  - `npm test`: **PASS** — **7/7 test files, 74/74 tests** (trong đó `suite1-compatibility.test.ts`: **23/23 tests**)
+  - `npx vitest run tests/suite1-compatibility.test.ts --coverage --coverage.include=src/modules/compatibility/domain/compatibility-engine.ts`: **PASS** — **99.48% Stmts · 96.95% Branch · 100% Funcs · 99.48% Lines**
+- **Frontend:**
   - `npm run typecheck`: **PASS** (0 lỗi)
-  - `npm test`: **PASS** — **1/1 file, 8/8 tests**
-  - `npm run build`: **PASS** (`dist/` build thành công trong `3.32s`, exit code `0`)
+  - `npm test`: **PASS** — **1/1 file, 11/11 tests**
+  - `npm run build`: **PASS** (`dist/` build thành công trong `3.44s`, exit code `0`)
 
 ### 4.2. Ranh giới trách nhiệm đã tuân thủ
 - **Không chạm** code của Member 1 (`commerce`, `auth`, `aiAssistant`, tab Tổng quan & tab Đơn hàng trong `AdminPage.tsx`).
@@ -168,3 +189,28 @@
   - Nếu đổi cả Backend/Seed: `docker compose up --build -d backend frontend`.
 - **Kiểm tra UI thực tế trên trình duyệt:** Chưa tự động kiểm thử trực quan bằng trình duyệt đối với hành vi cuộn `Select` mới và đảo chiều `Hiện sản phẩm hết hàng` — nên xác nhận nhanh sau khi rebuild container `frontend`.
 - **Trạng thái Git của file này:** `docs/member2/member2_tracking.md` được tạo **sau** commit `b177953`, hiện đang là file mới chưa commit/push. Hãy commit và push lên nhánh `Huy` nếu muốn lưu kèm trên GitHub.
+
+---
+
+## 5. Đợt 3 — Bộ 54 Ảnh Sản Phẩm Thật Dark Studio `.webp` (Hướng 1A) & Preview Admin
+
+### 5.1. Thay đổi đã hoàn thành
+- **Bộ 54 ảnh thật Dark Studio `.webp` (`frontend/public/assets/parts/products/`):**
+  - Thu thập ảnh chính hãng cho toàn bộ **54/54 SKU** 3 tầng (đúng model & biến thể màu Trắng/Đen cho cả 7 bản màu Trắng), tách nền sạch và ghép lên nền Dark Studio thống nhất (`800×600`, tỷ lệ `4:3`, spotlight mềm + bóng đổ tiếp xúc mặt sàn, `.webp` quality `85`, tổng dung lượng **`1.29 MB`**).
+  - Đã duyệt mắt qua 3 Contact Sheet (`54/54` sạch watermark, không lẹm nền, đúng màu). Giữ nguyên 8 file `*-studio.jpg` và `*.svg` cũ làm fallback.
+  - Ghi chú nhỏ minh bạch: `psu-msi-750gl-w` dùng ảnh MSI MAG A850GL White (MSI không sản xuất bản A750GL màu Trắng chính thức); `hdd-wd-blue-2tb` dùng ảnh chính hãng WD Blue 3.5" (nhãn trên vỏ ghi `1TB`).
+- **Seed dữ liệu (`backend/prisma/catalog-data.ts`):**
+  - Cập nhật toàn bộ **54/54** `imageUrl` sang `/assets/parts/products/<externalSku-lowercase>.webp`.
+  - Cập nhật comment `CASE (5)` → `CASE (6)` và đã xóa 3 bản ghi test Admin UI cũ (`CASE-CSV-WEB-01`, `FAN-CSV-WEB-01`, `MON-TEST-WEB-01`) khỏi DB Docker.
+- **Hiển thị ảnh & Admin Preview (`frontend/src/`):**
+  - `components/ProductThumb.tsx`: thêm `onError` fallback (tự reset khi đổi `imageUrl`) cho `ProductThumb` & `PartThumbSm`; `ProductThumb` nền `#0d0e11` khớp `800×600`; `PartThumbSm` nền `#0e1013` + `object-contain` tránh cắt góc trong thumbnail `44×44`.
+  - `styles/tokens.css`: bỏ `object-fit: cover;` cứng ở `.part-thumb-sm img` để class Tailwind (`object-contain` / `object-cover`) hoạt động đúng.
+  - `components/ProductDetailDialog.tsx`: bỏ 2 ảnh gallery phụ hardcode sai loại (`case-studio.jpg`, `mainboard-studio.jpg`) khi sản phẩm đã có ảnh thật riêng, chỉ hiện hàng thumbnail khi `gallery.length > 1`, và thêm `onError` fallback.
+  - `features/admin/AdminPage.tsx`: thêm ô xem trước ảnh trực tiếp (`PartThumbSm`) ngay cạnh ô nhập `Đường dẫn ảnh` trong cả hộp thoại Thêm mới (`#adm-img-url`) và Chỉnh sửa (`#edit-image`).
+- **Kiểm thử tự động:**
+  - `backend/tests/suite-catalog.test.ts`: thêm test kiểm tra cả 54 SKU trong `SEED_COMPONENTS` trỏ đúng `/assets/parts/products/<sku>.webp` và file tồn tại vật lý (`> 0 bytes`).
+  - `frontend/src/testing/app-ui.test.tsx`: thêm test kiểm tra `ProductThumb` hiển thị ảnh `.webp` riêng và tự fallback về `STUDIO_PART_IMAGES.CPU` khi lỗi `error`.
+
+### 5.2. Kết quả kiểm thử (Đợt 3)
+- **Backend:** `npm run typecheck` **PASS** (0 lỗi) · `npm test` **PASS** — **7/7 files, 75/75 tests**.
+- **Frontend:** `npm run typecheck` **PASS** (0 lỗi) · `npm test` **PASS** — **1/1 file, 13/13 tests** · `npm run build` **PASS** (`4.92s`).

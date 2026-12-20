@@ -1,4 +1,5 @@
 export * from './domain/compatibility-engine.js';
+export { createCompatibilityRouter, type CompatibilityRouterDeps } from './presentation/compatibility.routes.js';
 export type {
   BuildAddonInput,
   BuildSlotsInput,

@@ -8,7 +8,7 @@ import { logger } from './shared/infrastructure/logger.js';
 import { errorMiddleware } from './shared/http/error.middleware.js';
 import { createAuthRouter } from './modules/auth/index.js';
 import { createCatalogRouter } from './modules/catalog/index.js';
-import { createCompatibilityRouter } from './modules/compatibility/presentation/compatibility.routes.js';
+import { createCompatibilityRouter, CompatibilityEngine } from './modules/compatibility/index.js';
 import { createRecommendationsRouter } from './modules/requirement/presentation/recommendations.routes.js';
 import { createBuildsRouter } from './modules/buildHistory/index.js';
 import {
@@ -20,7 +20,6 @@ import {
 import { createAiAssistantRouter } from './modules/aiAssistant/index.js';
 import { createUpgradeRouter, UpgradeService } from './modules/upgrade/index.js';
 import { PrismaCatalogRepository } from './modules/catalog/index.js';
-import { CompatibilityEngine } from './modules/compatibility/index.js';
 import { ScoringEngine } from './modules/scoring/index.js';
 
 export interface AppOptions {

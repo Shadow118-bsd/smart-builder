@@ -5,6 +5,11 @@ import { z } from 'zod';
 import { ValidationAppError } from '../../../shared/errors/app-error.js';
 import { sendOk } from '../../../shared/http/api-response.js';
 import { validateBody } from '../../../shared/http/validate.middleware.js';
+import {
+  getCategorySlotGroup,
+  type CatalogQueryPort,
+  type CoreComponentCategory,
+} from '../../catalog/contracts/index.js';
 import { PrismaCatalogRepository } from '../../catalog/index.js';
 import { ScoringEngine } from '../../scoring/index.js';
 import { CompatibilityEngine } from '../domain/compatibility-engine.js';
@@ -40,19 +45,40 @@ const CheckCompatibilitySchema = z
   })
   .strict();
 
-export function createCompatibilityRouter(prisma: PrismaClient) {
+export interface CompatibilityRouterDeps {
+  catalog?: CatalogQueryPort;
+  engine?: CompatibilityEngine;
+  scoring?: ScoringEngine;
+}
+
+// Implements: FR-007, BR-001, BR-002
+export function createCompatibilityRouter(prisma: PrismaClient, deps?: CompatibilityRouterDeps) {
   const router = Router();
-  const catalog = new PrismaCatalogRepository(prisma);
-  const engine = new CompatibilityEngine();
-  const scoring = new ScoringEngine();
+  const catalog = deps?.catalog ?? new PrismaCatalogRepository(prisma);
+  const engine = deps?.engine ?? new CompatibilityEngine();
+  const scoring = deps?.scoring ?? new ScoringEngine();
 
   router.post('/check', validateBody(CheckCompatibilitySchema), async (req, res, next) => {
     try {
       const { componentIds, quantities, useIgpu, addons = [], peripheralIds = [], workloadId } =
         req.body as z.infer<typeof CheckCompatibilitySchema>;
+
+      const uniquePeripheralIds = Array.from(new Set(peripheralIds));
+      const mergedAddonQty = new Map<string, number>();
+      for (const item of addons) {
+        const nextQty = (mergedAddonQty.get(item.componentId) ?? 0) + item.quantity;
+        if (nextQty > 12) {
+          throw new ValidationAppError(
+            'INVALID_COMPONENT_IDS',
+            'Số lượng linh kiện mở rộng tối đa là 12 mỗi loại',
+          );
+        }
+        mergedAddonQty.set(item.componentId, nextQty);
+      }
+
       const coreIds = Object.values(componentIds).filter((v): v is string => Boolean(v));
-      const addonIds = addons.map((a) => a.componentId);
-      const ids = Array.from(new Set([...coreIds, ...addonIds, ...peripheralIds]));
+      const addonIds = Array.from(mergedAddonQty.keys());
+      const ids = Array.from(new Set([...coreIds, ...addonIds, ...uniquePeripheralIds]));
       if (ids.length === 0) {
         throw new ValidationAppError('INVALID_COMPONENT_IDS', 'Cần chọn ít nhất 1 linh kiện để kiểm tra');
       }
@@ -66,20 +92,50 @@ export function createCompatibilityRouter(prisma: PrismaClient) {
         });
       }
 
-      const cpu = componentIds.cpuId ? byId.get(componentIds.cpuId) : undefined;
-      const mainboard = componentIds.mainId ? byId.get(componentIds.mainId) : undefined;
-      const ram = componentIds.ramId ? aggregate(byId.get(componentIds.ramId)!, quantities) : undefined;
-      const gpu = componentIds.gpuId ? byId.get(componentIds.gpuId) : undefined;
-      const psu = componentIds.psuId ? byId.get(componentIds.psuId) : undefined;
-      const casePart = componentIds.caseId ? byId.get(componentIds.caseId) : undefined;
-      const cooler = componentIds.coolerId ? byId.get(componentIds.coolerId) : undefined;
-      const ssd = componentIds.ssdId ? aggregate(byId.get(componentIds.ssdId)!, quantities) : undefined;
-      const resolvedAddons = addons
-        .map((a) => ({ component: byId.get(a.componentId)!, quantity: a.quantity }))
-        .filter((a) => Boolean(a.component));
-      const resolvedPeripherals = peripheralIds
-        .map((id) => byId.get(id)!)
-        .filter(Boolean);
+      const assertCoreCategory = (id: string | null | undefined, expected: CoreComponentCategory) => {
+        if (!id) return undefined;
+        const part = byId.get(id)!;
+        if (part.category !== expected) {
+          throw new ValidationAppError(
+            'INVALID_COMPONENT_IDS',
+            `Linh kiện "${part.name}" không thuộc khe ${expected}`,
+          );
+        }
+        return part;
+      };
+
+      const cpu = assertCoreCategory(componentIds.cpuId, 'CPU');
+      const mainboard = assertCoreCategory(componentIds.mainId, 'MAINBOARD');
+      const rawRam = assertCoreCategory(componentIds.ramId, 'RAM');
+      const ram = rawRam ? aggregate(rawRam, quantities) : undefined;
+      const gpu = assertCoreCategory(componentIds.gpuId, 'GPU');
+      const psu = assertCoreCategory(componentIds.psuId, 'PSU');
+      const casePart = assertCoreCategory(componentIds.caseId, 'CASE');
+      const cooler = assertCoreCategory(componentIds.coolerId, 'COOLER');
+      const rawSsd = assertCoreCategory(componentIds.ssdId, 'SSD');
+      const ssd = rawSsd ? aggregate(rawSsd, quantities) : undefined;
+
+      const resolvedAddons = Array.from(mergedAddonQty.entries()).map(([componentId, quantity]) => {
+        const part = byId.get(componentId)!;
+        if (getCategorySlotGroup(part.category) !== 'EXPANSION') {
+          throw new ValidationAppError(
+            'INVALID_COMPONENT_IDS',
+            `Linh kiện "${part.name}" không thuộc nhóm Mở rộng nội bộ`,
+          );
+        }
+        return { component: part, quantity };
+      });
+
+      const resolvedPeripherals = uniquePeripheralIds.map((id) => {
+        const part = byId.get(id)!;
+        if (getCategorySlotGroup(part.category) !== 'PERIPHERAL') {
+          throw new ValidationAppError(
+            'INVALID_COMPONENT_IDS',
+            `Thiết bị "${part.name}" không thuộc nhóm Ngoại vi`,
+          );
+        }
+        return part;
+      });
 
       const compatibility = engine.evaluate({
         cpu,

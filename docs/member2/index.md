@@ -6,8 +6,11 @@
 
 ## 1. Thứ tự đọc bắt buộc trước khi code
 
-Nếu bạn (hoặc AI Agent) chuẩn bị viết/sửa code, hãy đọc theo đúng 4 bước dưới đây:
+Nếu bạn (hoặc AI Agent) chuẩn bị viết/sửa code, hãy đọc theo đúng 5 bước dưới đây:
 
+0. **Bước 0 — Kiểm tra tiến độ hiện tại (Bắt buộc đọc & cập nhật liên tục):**
+   * **Bắt buộc đọc [member2_tracking.md](./member2_tracking.md)** trước khi bắt tay vào bất kỳ đầu việc nào để biết **tiến độ hiện tại của Module 2 đang làm tới đâu**, phần nào đã hoàn thành/commit, phần nào còn tồn đọng và cần làm tiếp.
+   * **Quy tắc cập nhật bắt buộc:** Sau mỗi lần hoàn thành một tính năng, sửa lỗi, thêm test hoặc commit code thuộc Module 2, **BẮT BUỘC phải liên tục cập nhật ngay tiến độ mới nhất vào [member2_tracking.md](./member2_tracking.md)** (trạng thái hoàn thành, commit/ngày cập nhật, phần việc tiếp theo) để không bị lệch trạng thái giữa các phiên làm việc.
 1. **Bước 1 — Nắm luật chơi & quy trình làm việc:**
    * Đọc [AGENTS.md](../../AGENTS.md) để biết **6 quy tắc cấm tuyệt đối (Veto Rules)**, quy trình 5 bước trước khi sửa code và danh sách rule đang bật.
    * Đọc [docs/rules/00-CORE_PRINCIPLES.md](../rules/00-CORE_PRINCIPLES.md) để nắm nguyên tắc thiết kế lõi (Level 2, các cổng rủi ro Financial/AI/Auth).
@@ -34,6 +37,7 @@ Nếu bạn (hoặc AI Agent) chuẩn bị viết/sửa code, hãy đọc theo �
 | [README.md](../../README.md) | Biết cách cài đặt, chạy dự án bằng **Docker Compose** hoặc **Local (Node + PostgreSQL)**, lấy tài khoản mẫu (`user@smartpc.example`, `admin@smartpc.example`) và lệnh chạy test. | Khi mới kéo code về máy hoặc cần chạy/test lại hệ thống. |
 | [docs/BUSINESS_MODULES.md](../BUSINESS_MODULES.md) | **Tài liệu nghiệp vụ chuẩn nhất:** Hiểu các `FR-xxx`, `BR-xxx`, 4 luồng `WF-001`–`WF-004`, bảng phân quyền Guest/User/Admin/AI, danh sách API Endpoint, xử lý tranh chấp tồn kho và 5 bộ tiêu chí nghiệm thu `TC-001`–`TC-005`. | **Bắt buộc đọc trước khi code** bất kỳ tính năng mới hoặc sửa API nào. |
 | [module2-engineering-spec.md](./module2-engineering-spec.md) | **Đặc tả kỹ thuật chuyên sâu Module 2 (Member 2):** Phân tích tổng quan & chi tiết schema 3 tầng, `CatalogQueryPort`, `InventoryPort` (ACID Atomic), `CatalogSourceAdapter`, `SpecExtractorService`, 10 luật `R1–R10` + `iGPU`, API `/api/catalog/*` + `/api/compatibility/check`, ma trận kiểm thử và 5 điểm kỹ thuật cần hoàn thiện. | **Bắt buộc đọc trước khi code/sửa** bất kỳ phần nào thuộc `catalog` và `compatibility`. |
+| [member2_tracking.md](./member2_tracking.md) | **Bảng theo dõi tiến độ Module 2:** Ghi nhận chi tiết trạng thái hoàn thành từng sub-module (`catalog`, `compatibility`), commit gần nhất, các thay đổi đã làm và đầu việc còn lại. | **Bắt buộc đọc trước khi code** để biết tiến độ làm tới đâu và **bắt buộc cập nhật liên tục** sau mỗi task/commit. |
 | [BUSINESS_MODULES.md](../../BUSINESS_MODULES.md) | Bản tóm tắt tổng quan 3 Vertical Domains (Member 1, 2, 3), bảng 7 Backend Tools (`T1–T7`) và chính sách Snapshot bất biến. | Khi muốn xem nhanh bức tranh phân chia 3 thành viên. |
 | [docs/PC_UPGRADE_CONTRACT.md](../PC_UPGRADE_CONTRACT.md) | Hiểu chi tiết hợp đồng API, ràng buộc khóa khe, đổi nền tảng 3 món (`CPU + MAIN + RAM`) và kịch bản demo của tính năng **Nâng cấp PC (`FR-010 / BR-011`)**. | Khi code hoặc sửa module `upgrade` và `UpgradePage`. |
 | [SYSTEM_RULES.md](../../SYSTEM_RULES.md) | Nắm đặc tả thuật toán lõi: **10 luật `R1–R10`**, `verificationStatus` (`VERIFIED` vs `PARTIAL`), công thức chấm điểm `[0, 100]`, **Two-Phase Solver**, 3 mã lỗi Solver + Trade-offs và giới hạn vòng lặp Agent. | Khi code/sửa `CompatibilityEngine`, `ScoringEngine`, `OptimizationSolver`, `aiAssistant`. |

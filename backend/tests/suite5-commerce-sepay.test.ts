@@ -455,4 +455,146 @@ describe('Suite 5: Commerce ACID Stock, Export Revalidate & SePay Idempotency', 
       { componentId: 'fan-1', quantity: 3, unitPriceSnapshotVnd: 190_000 },
     ]);
   });
+
+  it('merges guest session cart items into user cart on login and ignores webhook for CANCELLED orders', async () => {
+    const mergedCreates: Array<{ cartId: string; componentId: string; quantity: number }> = [];
+    const deletedGuestCartIds: string[] = [];
+
+    const txMock = {
+      cartItem: {
+        findMany: async () => [],
+        create: async ({ data }: { data: { cartId: string; componentId: string; quantity: number } }) => {
+          mergedCreates.push({ cartId: data.cartId, componentId: data.componentId, quantity: data.quantity });
+        },
+        deleteMany: async () => ({ count: 1 }),
+      },
+      cart: {
+        delete: async ({ where }: { where: { id: string } }) => {
+          deletedGuestCartIds.push(where.id);
+        },
+      },
+    };
+
+    const prismaMock = {
+      cart: {
+        findUnique: async ({ where }: { where: { userId?: string; sessionToken?: string } }) => {
+          if (where.userId === 'u-login') return { id: 'cart-user' };
+          if (where.sessionToken === 'guest-sess-99') {
+            return {
+              id: 'cart-guest',
+              items: [
+                {
+                  id: 'g-1',
+                  componentId: 'gpu-1',
+                  quantity: 2,
+                  bundleBuildId: null,
+                  unitPriceSnapshotVnd: 8_000_000,
+                },
+              ],
+            };
+          }
+          return null;
+        },
+      },
+      cartItem: {
+        findMany: async () => [],
+      },
+      order: {
+        findUnique: async () => ({
+          id: 'ord-cancelled',
+          orderCode: 'SPCBCANCEL01',
+          totalAmountVnd: 10_000_000,
+          orderStatus: 'CANCELLED',
+        }),
+      },
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(txMock),
+    } as unknown as PrismaClient;
+
+    const commerce = new CommerceService(
+      prismaMock,
+      { findComponentsByIds: async () => [] } as unknown as CatalogQueryPort,
+      {} as InventoryPort,
+      {} as BuildHistoryPort,
+    );
+
+    await commerce.getCart({ userId: 'u-login', sessionToken: 'guest-sess-99' });
+    expect(mergedCreates).toEqual([{ cartId: 'cart-user', componentId: 'gpu-1', quantity: 2 }]);
+    expect(deletedGuestCartIds).toEqual(['cart-guest']);
+
+    const webhookRes = await commerce.handleSepayWebhook({
+      id: 'sepay-late-1',
+      content: 'TT SPCBCANCEL01',
+      transferAmount: 10_000_000,
+    });
+    expect(webhookRes).toEqual({ matched: false, reason: 'ORDER_CANCELLED' });
+  });
+
+  it('supports selective checkout (selectedCartItemIds) leaving unselected items in cart', async () => {
+    const reserved: Array<{ componentId: string; quantity: number }> = [];
+    let deletedIds: string[] = [];
+
+    const txMock = {
+      idempotencyKey: {
+        create: async () => ({}),
+        update: async () => ({}),
+      },
+      cart: {
+        findUnique: async () => ({
+          id: 'cart-sel',
+          items: [
+            { id: 'ci-keep', componentId: 'ssd-1', quantity: 1, bundleBuildId: null, unitPriceSnapshotVnd: 2_000_000 },
+            { id: 'ci-buy', componentId: 'ram-1', quantity: 2, bundleBuildId: null, unitPriceSnapshotVnd: 1_500_000 },
+          ],
+        }),
+      },
+      component: {
+        findMany: async () => [
+          { id: 'ram-1', name: 'RAM 32GB', category: 'RAM', imageUrl: '/ram.svg', priceVnd: 1_500_000 },
+        ],
+      },
+      order: {
+        create: async ({ data }: { data: { id: string; orderCode: string; totalAmountVnd: number } }) => ({
+          ...data,
+          items: [],
+          paymentTransactions: [],
+          statusHistories: [],
+        }),
+      },
+      cartItem: {
+        deleteMany: async ({ where }: { where: { id?: { in: string[] } } }) => {
+          deletedIds = where.id?.in ?? [];
+          return { count: deletedIds.length };
+        },
+      },
+    };
+
+    const inventory: InventoryPort = {
+      reserveStockAtomic: async (_tx, _orderId, items) => {
+        for (const i of items) reserved.push({ componentId: i.componentId, quantity: i.quantity });
+      },
+      releaseStock: async () => {},
+    };
+
+    const prismaMock = {
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(txMock),
+    } as unknown as PrismaClient;
+
+    const commerce = new CommerceService(
+      prismaMock,
+      {} as CatalogQueryPort,
+      inventory,
+      {} as BuildHistoryPort,
+    );
+
+    const res = await commerce.createOrder('user-sel', 'idem-selective-0001', {
+      shippingAddress: '100 Nguyễn Huệ, Q1',
+      phone: '0909111222',
+      paymentMethod: 'COD',
+      selectedCartItemIds: ['ci-buy'],
+    });
+
+    expect(res.order.totalAmountVnd).toBe(3_000_000);
+    expect(reserved).toEqual([{ componentId: 'ram-1', quantity: 2 }]);
+    expect(deletedIds).toEqual(['ci-buy']);
+  });
 });

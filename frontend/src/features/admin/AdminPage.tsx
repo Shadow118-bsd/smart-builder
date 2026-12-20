@@ -12,6 +12,9 @@ import {
   CheckCircle2,
   Upload,
   RotateCcw,
+  Truck,
+  XCircle,
+  Wrench,
 } from 'lucide-react';
 import { apiRequest, ApiClientError } from '../../lib/api-client';
 import {
@@ -242,6 +245,17 @@ export function AdminPage() {
   const [editSpecVerified, setEditSpecVerified] = useState(false);
   const [softDeleteTarget, setSoftDeleteTarget] = useState<ComponentItem | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [shipCarrier, setShipCarrier] = useState('GHTK Express');
+  const [shipTrackingCode, setShipTrackingCode] = useState('');
+  const [shipEta, setShipEta] = useState('2–3 ngày làm việc');
+  const [cancelOrderReason, setCancelOrderReason] = useState('');
+  const [orderConfirmAction, setOrderConfirmAction] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    destructive?: boolean;
+    onConfirm: () => void;
+  } | null>(null);
 
   const [newSku, setNewSku] = useState('');
   const [newName, setNewName] = useState('');
@@ -413,16 +427,106 @@ export function AdminPage() {
       showToast(err instanceof ApiClientError ? err.message : 'Không thể ẩn linh kiện'),
   });
 
-  const confirmOrderMutation = useMutation({
-    mutationFn: (orderId: string) => apiRequest(`/orders/${orderId}/confirm`, { method: 'POST' }),
-    onSuccess: () => {
+  const updateOrderStatusMutation = useMutation({
+    mutationFn: ({
+      orderId,
+      status,
+      carrier,
+      trackingCode,
+      eta,
+      note,
+    }: {
+      orderId: string;
+      status: OrderView['orderStatus'];
+      carrier?: string;
+      trackingCode?: string;
+      eta?: string;
+      note?: string;
+    }) =>
+      apiRequest<OrderView>(`/admin/orders/${orderId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status,
+          ...(carrier ? { carrier } : {}),
+          ...(trackingCode ? { trackingCode } : {}),
+          ...(eta ? { eta } : {}),
+          ...(note ? { note } : {}),
+        }),
+      }),
+    onSuccess: (updated) => {
       void queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
       void queryClient.invalidateQueries({ queryKey: ['admin-order-detail'] });
-      showToast('Đã xác nhận đóng gói đơn hàng');
+      if (updated.orderStatus === 'CANCELLED') {
+        void queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
+        void queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      }
+      setShipTrackingCode('');
+      setCancelOrderReason('');
+      showToast(`Đã cập nhật đơn ${updated.orderCode} sang "${friendlyOrderStatus(updated.orderStatus).label}"`);
     },
     onError: (err) =>
-      showToast(err instanceof ApiClientError ? err.message : 'Không thể xác nhận đơn hàng'),
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể cập nhật trạng thái đơn hàng'),
   });
+
+  function requestAdminConfirmOrder(ord: OrderView) {
+    if (ord.paymentMethod === 'BANK_TRANSFER_SEPAY' && ord.paymentStatus !== 'PAID') {
+      setOrderConfirmAction({
+        title: `Xác nhận đơn VietQR ${ord.orderCode} khi chưa thanh toán?`,
+        description:
+          'Đơn hàng này chọn chuyển khoản VietQR nhưng hệ thống chưa ghi nhận đã thanh toán. Bạn vẫn muốn duyệt sang trạng thái Đã xác nhận?',
+        confirmLabel: 'Vẫn xác nhận đơn',
+        onConfirm: () => {
+          updateOrderStatusMutation.mutate({
+            orderId: ord.id,
+            status: 'CONFIRMED',
+            note: 'Quản trị viên xác nhận thủ công đơn VietQR',
+          });
+          setOrderConfirmAction(null);
+        },
+      });
+      return;
+    }
+    updateOrderStatusMutation.mutate({
+      orderId: ord.id,
+      status: 'CONFIRMED',
+      note: 'Quản trị viên xác nhận đơn hàng',
+    });
+  }
+
+  function requestAdminDeliverOrder(ord: OrderView) {
+    setOrderConfirmAction({
+      title: `Hoàn tất giao đơn ${ord.orderCode}?`,
+      description:
+        'Xác nhận đơn hàng đã được giao thành công tới khách hàng. Thao tác này không thể hoàn tác.',
+      confirmLabel: 'Xác nhận đã giao',
+      onConfirm: () => {
+        updateOrderStatusMutation.mutate({
+          orderId: ord.id,
+          status: 'DELIVERED',
+          note: 'Quản trị viên xác nhận giao hàng thành công',
+        });
+        setOrderConfirmAction(null);
+      },
+    });
+  }
+
+  function requestAdminCancelOrder(ord: OrderView, reason?: string) {
+    setOrderConfirmAction({
+      title: `Hủy đơn ${ord.orderCode} & hoàn tồn kho?`,
+      description:
+        'Đơn hàng sẽ chuyển sang Đã hủy và toàn bộ tồn kho linh kiện đã giữ sẽ được hoàn trả tự động.',
+      confirmLabel: 'Xác nhận hủy & hoàn kho',
+      destructive: true,
+      onConfirm: () => {
+        updateOrderStatusMutation.mutate({
+          orderId: ord.id,
+          status: 'CANCELLED',
+          note: reason?.trim() || 'Quản trị viên hủy đơn và hoàn kho',
+        });
+        setOrderConfirmAction(null);
+      },
+    });
+  }
 
   const allParts = catalogQuery.data?.items ?? [];
   const allOrders = ordersQuery.data?.items ?? [];
@@ -1101,9 +1205,20 @@ export function AdminPage() {
                         <StatusPill tone={os.tone} label={os.label} />
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
-                        {ord.orderStatus === 'SHIPPING' || ord.orderStatus === 'DELIVERED'
-                          ? 'GHTK Express'
-                          : 'Chờ tạo vận đơn'}
+                        {ord.carrier || ord.trackingCode ? (
+                          <div>
+                            <div className="font-medium text-foreground">{ord.carrier ?? 'ĐVVC'}</div>
+                            {ord.trackingCode && (
+                              <div className="code-mono text-[11px] text-muted-foreground">
+                                {ord.trackingCode}
+                              </div>
+                            )}
+                          </div>
+                        ) : ord.orderStatus === 'CANCELLED' ? (
+                          <span>Đã hủy</span>
+                        ) : (
+                          <span>Chờ tạo vận đơn</span>
+                        )}
                       </TableCell>
                       <TableCell className="mono whitespace-nowrap text-right font-semibold text-[var(--accent-text)]">
                         {formatVnd(ord.totalAmountVnd)}
@@ -1125,11 +1240,52 @@ export function AdminPage() {
                               type="button"
                               size="sm"
                               className="h-7 rounded-full px-3 text-xs"
-                              disabled={confirmOrderMutation.isPending}
-                              onClick={() => confirmOrderMutation.mutate(ord.id)}
+                              disabled={updateOrderStatusMutation.isPending}
+                              onClick={() => requestAdminConfirmOrder(ord)}
                             >
                               <CheckCircle2 size={12} aria-hidden="true" />
                               <span>Xác nhận</span>
+                            </Button>
+                          )}
+                          {ord.orderStatus === 'CONFIRMED' && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-7 rounded-full px-3 text-xs"
+                              disabled={updateOrderStatusMutation.isPending}
+                              onClick={() =>
+                                updateOrderStatusMutation.mutate({
+                                  orderId: ord.id,
+                                  status: 'ASSEMBLING',
+                                  note: 'Bắt đầu lắp ráp và kiểm tra phần cứng',
+                                })
+                              }
+                            >
+                              <Wrench size={12} aria-hidden="true" />
+                              <span>Lắp ráp</span>
+                            </Button>
+                          )}
+                          {ord.orderStatus === 'ASSEMBLING' && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-7 rounded-full px-3 text-xs"
+                              onClick={() => setSelectedOrderId(ord.id)}
+                            >
+                              <Truck size={12} aria-hidden="true" />
+                              <span>Giao hàng</span>
+                            </Button>
+                          )}
+                          {ord.orderStatus === 'SHIPPING' && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-7 rounded-full px-3 text-xs"
+                              disabled={updateOrderStatusMutation.isPending}
+                              onClick={() => requestAdminDeliverOrder(ord)}
+                            >
+                              <CheckCircle2 size={12} aria-hidden="true" />
+                              <span>Đã giao</span>
                             </Button>
                           )}
                         </div>
@@ -1555,18 +1711,203 @@ export function AdminPage() {
                 ))}
               </div>
 
-              <DialogFooter className="gap-2">
+              {(orderDetailQuery.data.carrier || orderDetailQuery.data.trackingCode) && (
+                <div className="rounded-xl border border-border bg-secondary/40 p-3 text-xs">
+                  <div className="font-semibold text-foreground">Thông tin vận chuyển</div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
+                    <span>
+                      ĐVVC: <strong className="text-foreground">{orderDetailQuery.data.carrier ?? '—'}</strong>
+                    </span>
+                    {orderDetailQuery.data.trackingCode && (
+                      <span>
+                        Mã vận đơn:{' '}
+                        <strong className="code-mono text-foreground">
+                          {orderDetailQuery.data.trackingCode}
+                        </strong>
+                      </span>
+                    )}
+                    {orderDetailQuery.data.eta && (
+                      <span>
+                        Dự kiến: <strong className="text-foreground">{orderDetailQuery.data.eta}</strong>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {orderDetailQuery.data.statusHistories &&
+                orderDetailQuery.data.statusHistories.length > 0 && (
+                  <div className="rounded-xl border border-border bg-secondary/40 p-3 text-xs">
+                    <div className="mb-2 font-semibold text-foreground">Nhật ký trạng thái</div>
+                    <ol className="m-0 flex list-none flex-col gap-2 border-l border-border pl-3.5">
+                      {orderDetailQuery.data.statusHistories.map((h) => {
+                        const info = friendlyOrderStatus(h.toStatus);
+                        return (
+                          <li key={h.id} className="relative">
+                            <span className="absolute top-1 -left-[19px] h-2 w-2 rounded-full bg-primary" />
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-foreground">{info.label}</span>
+                              <span className="text-[11px] text-muted-foreground">
+                                {new Date(h.createdAt).toLocaleString('vi-VN')}
+                              </span>
+                            </div>
+                            {h.note && <div className="mt-0.5 text-muted-foreground">{h.note}</div>}
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </div>
+                )}
+
+              {orderDetailQuery.data.orderStatus === 'ASSEMBLING' && (
+                <div className="rounded-xl border border-border bg-secondary/50 p-3.5 text-xs">
+                  <div className="mb-2 font-semibold text-foreground">
+                    Thông tin bàn giao vận chuyển (chuyển sang Đang giao)
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div>
+                      <label className="field-label" htmlFor="adm-ship-carrier">
+                        Đơn vị vận chuyển
+                      </label>
+                      <Input
+                        id="adm-ship-carrier"
+                        className="h-8 bg-background text-xs"
+                        value={shipCarrier}
+                        onChange={(e) => setShipCarrier(e.target.value)}
+                        placeholder="VD: GHTK Express"
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="adm-ship-code">
+                        Mã vận đơn
+                      </label>
+                      <Input
+                        id="adm-ship-code"
+                        className="code-mono h-8 bg-background text-xs"
+                        value={shipTrackingCode}
+                        onChange={(e) => setShipTrackingCode(e.target.value)}
+                        placeholder="VD: GHTK889912"
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="adm-ship-eta">
+                        Dự kiến giao
+                      </label>
+                      <Input
+                        id="adm-ship-eta"
+                        className="h-8 bg-background text-xs"
+                        value={shipEta}
+                        onChange={(e) => setShipEta(e.target.value)}
+                        placeholder="VD: 2–3 ngày"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {(orderDetailQuery.data.orderStatus === 'PENDING_CONFIRMATION' ||
+                orderDetailQuery.data.orderStatus === 'CONFIRMED' ||
+                orderDetailQuery.data.orderStatus === 'ASSEMBLING') && (
+                <div>
+                  <label className="field-label" htmlFor="adm-cancel-reason">
+                    Lý do hủy đơn (nếu hủy)
+                  </label>
+                  <Input
+                    id="adm-cancel-reason"
+                    className="h-8 bg-background text-xs"
+                    value={cancelOrderReason}
+                    onChange={(e) => setCancelOrderReason(e.target.value)}
+                    placeholder="VD: Khách yêu cầu đổi cấu hình / tạm hết linh kiện"
+                  />
+                </div>
+              )}
+
+              <DialogFooter className="flex-wrap gap-2">
+                {(orderDetailQuery.data.orderStatus === 'PENDING_CONFIRMATION' ||
+                  orderDetailQuery.data.orderStatus === 'CONFIRMED' ||
+                  orderDetailQuery.data.orderStatus === 'ASSEMBLING') && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="mr-auto border-[var(--err)]/40 text-[var(--err)] hover:bg-[var(--err-soft)]"
+                    disabled={updateOrderStatusMutation.isPending}
+                    onClick={() =>
+                      requestAdminCancelOrder(orderDetailQuery.data!, cancelOrderReason)
+                    }
+                  >
+                    <XCircle size={14} />
+                    <span>Hủy &amp; Hoàn kho</span>
+                  </Button>
+                )}
+
                 {orderDetailQuery.data.orderStatus === 'PENDING_CONFIRMATION' && (
                   <Button
                     type="button"
                     size="sm"
-                    disabled={confirmOrderMutation.isPending}
-                    onClick={() => confirmOrderMutation.mutate(orderDetailQuery.data!.id)}
+                    disabled={updateOrderStatusMutation.isPending}
+                    onClick={() => requestAdminConfirmOrder(orderDetailQuery.data!)}
                   >
                     <CheckCircle2 size={14} />
-                    <span>Xác nhận đóng gói đơn này</span>
+                    <span>Xác nhận đơn</span>
                   </Button>
                 )}
+
+                {orderDetailQuery.data.orderStatus === 'CONFIRMED' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={updateOrderStatusMutation.isPending}
+                    onClick={() =>
+                      updateOrderStatusMutation.mutate({
+                        orderId: orderDetailQuery.data!.id,
+                        status: 'ASSEMBLING',
+                        note: 'Bắt đầu lắp ráp và kiểm tra phần cứng',
+                      })
+                    }
+                  >
+                    <Wrench size={14} />
+                    <span>Chuyển đang lắp ráp</span>
+                  </Button>
+                )}
+
+                {orderDetailQuery.data.orderStatus === 'ASSEMBLING' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={
+                      updateOrderStatusMutation.isPending ||
+                      !shipCarrier.trim() ||
+                      !shipTrackingCode.trim() ||
+                      !shipEta.trim()
+                    }
+                    onClick={() =>
+                      updateOrderStatusMutation.mutate({
+                        orderId: orderDetailQuery.data!.id,
+                        status: 'SHIPPING',
+                        carrier: shipCarrier.trim(),
+                        trackingCode: shipTrackingCode.trim(),
+                        eta: shipEta.trim(),
+                      })
+                    }
+                  >
+                    <Truck size={14} />
+                    <span>Bàn giao vận chuyển</span>
+                  </Button>
+                )}
+
+                {orderDetailQuery.data.orderStatus === 'SHIPPING' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={updateOrderStatusMutation.isPending}
+                    onClick={() => requestAdminDeliverOrder(orderDetailQuery.data!)}
+                  >
+                    <CheckCircle2 size={14} />
+                    <span>Hoàn tất đã giao</span>
+                  </Button>
+                )}
+
                 <Button type="button" size="sm" variant="outline" onClick={() => setSelectedOrderId(null)}>
                   Đóng
                 </Button>
@@ -1654,6 +1995,41 @@ export function AdminPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* AlertDialog: Confirm Admin Order Action (BR-010) */}
+      <Dialog
+        open={Boolean(orderConfirmAction)}
+        onOpenChange={(open) => !open && setOrderConfirmAction(null)}
+      >
+        <DialogContent
+          role="alertdialog"
+          className="border-border bg-card text-card-foreground sm:max-w-[440px]"
+        >
+          <DialogHeader>
+            <DialogTitle>{orderConfirmAction?.title}</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              {orderConfirmAction?.description}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="mt-2 gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setOrderConfirmAction(null)}
+            >
+              Quay lại
+            </Button>
+            <Button
+              type="button"
+              variant={orderConfirmAction?.destructive ? 'destructive' : 'default'}
+              disabled={updateOrderStatusMutation.isPending}
+              onClick={() => orderConfirmAction?.onConfirm()}
+            >
+              {orderConfirmAction?.confirmLabel}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

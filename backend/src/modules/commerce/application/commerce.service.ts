@@ -42,6 +42,15 @@ function isPrismaUniqueError(err: unknown): boolean {
   );
 }
 
+const ORDER_STATUS_VI: Record<OrderStatusValue, string> = {
+  PENDING_CONFIRMATION: 'Chờ xác nhận',
+  CONFIRMED: 'Đã xác nhận',
+  ASSEMBLING: 'Đang lắp ráp & kiểm tra',
+  SHIPPING: 'Đang giao hàng',
+  DELIVERED: 'Đã giao hàng',
+  CANCELLED: 'Đã hủy',
+};
+
 const ORDER_DETAIL_INCLUDE = {
   items: true,
   paymentTransactions: true,
@@ -61,9 +70,59 @@ export class CommerceService {
 
   private async getOrCreateCart(owner: CartOwner) {
     if (owner.userId) {
-      const existing = await this.prisma.cart.findUnique({ where: { userId: owner.userId } });
-      if (existing) return existing;
-      return this.prisma.cart.create({ data: { userId: owner.userId } });
+      let userCart = await this.prisma.cart.findUnique({ where: { userId: owner.userId } });
+      if (!userCart) {
+        userCart = await this.prisma.cart.create({ data: { userId: owner.userId } });
+      }
+
+      // Seamlessly merge guest session cart into user cart upon login
+      if (owner.sessionToken && owner.sessionToken !== 'guest-default-session') {
+        const guestCart = await this.prisma.cart.findUnique({
+          where: { sessionToken: owner.sessionToken },
+          include: { items: true },
+        });
+        if (guestCart && guestCart.id !== userCart.id) {
+          if (guestCart.items.length > 0) {
+            await this.prisma.$transaction(async (tx) => {
+              const existingUserItems = await tx.cartItem.findMany({
+                where: { cartId: userCart!.id },
+              });
+              for (const gItem of guestCart.items) {
+                const match = existingUserItems.find(
+                  (uItem) =>
+                    uItem.componentId === gItem.componentId &&
+                    (uItem.bundleBuildId ?? null) === (gItem.bundleBuildId ?? null),
+                );
+                if (match) {
+                  await tx.cartItem.update({
+                    where: { id: match.id },
+                    data: {
+                      quantity: Math.min(20, match.quantity + gItem.quantity),
+                      unitPriceSnapshotVnd: gItem.unitPriceSnapshotVnd,
+                    },
+                  });
+                } else {
+                  await tx.cartItem.create({
+                    data: {
+                      cartId: userCart!.id,
+                      componentId: gItem.componentId,
+                      quantity: gItem.quantity,
+                      bundleBuildId: gItem.bundleBuildId,
+                      unitPriceSnapshotVnd: gItem.unitPriceSnapshotVnd,
+                    },
+                  });
+                }
+              }
+              await tx.cartItem.deleteMany({ where: { cartId: guestCart.id } });
+              await tx.cart.delete({ where: { id: guestCart.id } });
+            });
+          } else {
+            await this.prisma.cart.delete({ where: { id: guestCart.id } }).catch(() => {});
+          }
+        }
+      }
+
+      return userCart;
     }
     if (owner.sessionToken) {
       const existing = await this.prisma.cart.findUnique({ where: { sessionToken: owner.sessionToken } });
@@ -287,6 +346,7 @@ export class CommerceService {
       phone: string;
       paymentMethod: 'COD' | 'BANK_TRANSFER_SEPAY';
       note?: string;
+      selectedCartItemIds?: string[];
     },
   ) {
     if (!idempotencyKey || idempotencyKey.trim().length < 8) {
@@ -308,8 +368,19 @@ export class CommerceService {
             throw new UnprocessableAppError('EMPTY_CART', 'Giỏ hàng hiện đang trống');
           }
 
+          const selectedSet =
+            input.selectedCartItemIds && input.selectedCartItemIds.length > 0
+              ? new Set(input.selectedCartItemIds)
+              : null;
+          const itemsToOrder = selectedSet
+            ? cart.items.filter((item) => selectedSet.has(item.id))
+            : cart.items;
+          if (itemsToOrder.length === 0) {
+            throw new UnprocessableAppError('EMPTY_CART', 'Vui lòng chọn ít nhất một sản phẩm để đặt hàng');
+          }
+
           const qtyByComponent = new Map<string, number>();
-          for (const item of cart.items) {
+          for (const item of itemsToOrder) {
             qtyByComponent.set(item.componentId, (qtyByComponent.get(item.componentId) ?? 0) + item.quantity);
           }
 
@@ -383,7 +454,13 @@ export class CommerceService {
             include: ORDER_DETAIL_INCLUDE,
           });
 
-          await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
+          if (selectedSet) {
+            await tx.cartItem.deleteMany({
+              where: { cartId: cart.id, id: { in: itemsToOrder.map((i) => i.id) } },
+            });
+          } else {
+            await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
+          }
           await tx.idempotencyKey.update({
             where: { key: idempotencyKey },
             data: { status: 'COMPLETED', responseJson: JSON.stringify(createdOrder) },
@@ -459,6 +536,9 @@ export class CommerceService {
     const order = await this.prisma.order.findUnique({ where: { orderCode } });
     if (!order) {
       return { matched: false, reason: 'ORDER_NOT_FOUND' };
+    }
+    if (order.orderStatus === 'CANCELLED') {
+      return { matched: false, reason: 'ORDER_CANCELLED' };
     }
     if (Math.round(payload.transferAmount) < order.totalAmountVnd) {
       return { matched: false, reason: 'AMOUNT_LESS_THAN_ORDER_TOTAL' };
@@ -618,7 +698,7 @@ export class CommerceService {
               input.note?.trim() ||
               (input.status === 'SHIPPING'
                 ? `Bàn giao vận chuyển ${input.carrier} (${input.trackingCode}), dự kiến ${input.eta}`
-                : `Quản trị viên chuyển trạng thái sang ${input.status}`),
+                : `Quản trị viên cập nhật trạng thái: ${ORDER_STATUS_VI[input.status]}`),
           },
         });
       }

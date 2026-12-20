@@ -124,6 +124,7 @@ export function ConfiguratorPage() {
 
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [chipRemoveConfirm, setChipRemoveConfirm] = useState<'monitor' | 'igpu' | null>(null);
   const [customBuildName, setCustomBuildName] = useState('');
   const [customBuildNotes, setCustomBuildNotes] = useState('');
   const [justSavedBuildId, setJustSavedBuildId] = useState<string | null>(null);
@@ -551,18 +552,10 @@ export function ConfiguratorPage() {
                 type="button"
                 aria-label="Bỏ chọn kèm màn hình"
                 onClick={() => {
-                  setIncludeMonitor(false);
                   if (activeBuild) {
-                    generateMutation.mutate({
-                      requirementOverride: {
-                        budgetVnd: budget,
-                        workloadId,
-                        objectivePolicy,
-                        useIgpu,
-                        needsMonitor: false,
-                      },
-                      userSummary: 'Đã gỡ màn hình và dồn toàn bộ ngân sách cho thùng PC.',
-                    });
+                    setChipRemoveConfirm('monitor');
+                  } else {
+                    setIncludeMonitor(false);
                   }
                 }}
                 className="border-0 bg-transparent p-0 text-current opacity-70 hover:text-[var(--err)] hover:opacity-100"
@@ -578,20 +571,12 @@ export function ConfiguratorPage() {
                 type="button"
                 aria-label="Bỏ chọn iGPU"
                 onClick={() => {
-                  const nextWl = workloadId === 'office_igpu' ? 'gaming_2k_aaa' : workloadId;
-                  setUseIgpu(false);
-                  setWorkloadId(nextWl);
                   if (activeBuild) {
-                    generateMutation.mutate({
-                      requirementOverride: {
-                        budgetVnd: budget,
-                        workloadId: nextWl,
-                        objectivePolicy,
-                        useIgpu: false,
-                        needsMonitor: includeMonitor,
-                      },
-                      userSummary: 'Đã tắt chế độ iGPU và bổ sung card đồ họa rời tối ưu theo ngân sách.',
-                    });
+                    setChipRemoveConfirm('igpu');
+                  } else {
+                    const nextWl = workloadId === 'office_igpu' ? 'gaming_2k_aaa' : workloadId;
+                    setUseIgpu(false);
+                    setWorkloadId(nextWl);
                   }
                 }}
                 className="border-0 bg-transparent p-0 text-current opacity-70 hover:text-[var(--err)] hover:opacity-100"
@@ -1330,6 +1315,70 @@ export function ConfiguratorPage() {
               }}
             >
               {saveMutation.isPending ? 'Đang lưu...' : 'Xác nhận lưu'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirm Remove Constraint Chip AlertDialog (BR-010) */}
+      <Dialog
+        open={Boolean(chipRemoveConfirm)}
+        onOpenChange={(open) => !open && setChipRemoveConfirm(null)}
+      >
+        <DialogContent
+          role="alertdialog"
+          className="border-border bg-card text-card-foreground sm:max-w-[420px]"
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {chipRemoveConfirm === 'monitor'
+                ? 'Gỡ ràng buộc Kèm màn hình?'
+                : 'Tắt chế độ Đồ họa tích hợp?'}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              {chipRemoveConfirm === 'monitor'
+                ? 'Hệ thống sẽ tính lại cấu hình mới và dồn toàn bộ ngân sách cho thùng PC.'
+                : 'Hệ thống sẽ tính lại cấu hình mới và bổ sung card đồ họa rời phù hợp với ngân sách.'}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="mt-2 gap-2">
+            <Button type="button" variant="outline" onClick={() => setChipRemoveConfirm(null)}>
+              Quay lại
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                if (chipRemoveConfirm === 'monitor') {
+                  setIncludeMonitor(false);
+                  generateMutation.mutate({
+                    requirementOverride: {
+                      budgetVnd: budget,
+                      workloadId,
+                      objectivePolicy,
+                      useIgpu,
+                      needsMonitor: false,
+                    },
+                    userSummary: 'Đã gỡ màn hình và dồn toàn bộ ngân sách cho thùng PC.',
+                  });
+                } else if (chipRemoveConfirm === 'igpu') {
+                  const nextWl = workloadId === 'office_igpu' ? 'gaming_2k_aaa' : workloadId;
+                  setUseIgpu(false);
+                  setWorkloadId(nextWl);
+                  generateMutation.mutate({
+                    requirementOverride: {
+                      budgetVnd: budget,
+                      workloadId: nextWl,
+                      objectivePolicy,
+                      useIgpu: false,
+                      needsMonitor: includeMonitor,
+                    },
+                    userSummary: 'Đã tắt chế độ đồ họa tích hợp và bổ sung card đồ họa rời tối ưu theo ngân sách.',
+                  });
+                }
+                setChipRemoveConfirm(null);
+              }}
+            >
+              Xác nhận cập nhật
             </Button>
           </DialogFooter>
         </DialogContent>

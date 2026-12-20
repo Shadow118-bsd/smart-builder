@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ProfileModal } from '../components/ProfileModal';
 import { CartCheckoutPage } from '../features/commerce/CartCheckoutPage';
 import { ConfiguratorPage } from '../features/configurator/ConfiguratorPage';
+import { AdminPage } from '../features/admin/AdminPage';
 import { useAppStore } from '../stores/app-store';
 
 function renderWithQuery(ui: React.ReactElement) {
@@ -269,5 +270,108 @@ describe('Member 1 Frontend Flows (Profile API, Hybrid AI Chat & 6-Status Order 
       '/api/assistant/chat',
       expect.objectContaining({ method: 'POST' }),
     );
+  });
+
+  it('AdminPage Orders tab displays real tracking info and transitions ASSEMBLING -> SHIPPING via PATCH /api/admin/orders/:id/status', async () => {
+    useAppStore.setState({
+      token: 'admin-jwt',
+      user: {
+        id: 'admin-1',
+        email: 'admin@smartpc.example',
+        fullName: 'Quản trị viên',
+        role: 'ADMIN',
+      },
+      adminSection: 'orders',
+    });
+
+    const mockOrder = {
+      id: 'ord-adm-1',
+      orderCode: 'SPCBADM01',
+      shippingAddress: '268 Lý Thường Kiệt, Q10',
+      phone: '0909123456',
+      carrier: null,
+      trackingCode: null,
+      eta: null,
+      paymentMethod: 'COD',
+      paymentStatus: 'UNPAID',
+      orderStatus: 'ASSEMBLING',
+      totalAmountVnd: 24_500_000,
+      vietQrUrl: null,
+      createdAt: new Date().toISOString(),
+      items: [
+        {
+          id: 'oi-1',
+          componentId: 'cpu-1',
+          componentNameSnapshot: 'Ryzen 5 7500F',
+          categorySnapshot: 'CPU',
+          quantity: 1,
+          unitPriceVnd: 24_500_000,
+        },
+      ],
+      statusHistories: [
+        {
+          id: 'h-1',
+          orderId: 'ord-adm-1',
+          fromStatus: 'CONFIRMED',
+          toStatus: 'ASSEMBLING',
+          note: 'Bắt đầu lắp ráp',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/admin/orders/ord-adm-1/status') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as {
+          status: string;
+          carrier?: string;
+          trackingCode?: string;
+          eta?: string;
+        };
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              ...mockOrder,
+              orderStatus: body.status,
+              carrier: body.carrier ?? null,
+              trackingCode: body.trackingCode ?? null,
+              eta: body.eta ?? null,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/orders/ord-adm-1')) {
+        return new Response(JSON.stringify({ success: true, data: mockOrder }), { status: 200 });
+      }
+      if (url.includes('/api/orders')) {
+        return new Response(JSON.stringify({ success: true, data: { items: [mockOrder] } }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithQuery(<AdminPage />);
+
+    expect(await screen.findByText('SPCBADM01')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Giao hàng/i }));
+
+    const trackingInput = await screen.findByLabelText('Mã vận đơn');
+    fireEvent.change(trackingInput, { target: { value: 'GHTK778899' } });
+    fireEvent.click(screen.getByRole('button', { name: /Bàn giao vận chuyển/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/admin/orders/ord-adm-1/status',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: expect.stringContaining('"trackingCode":"GHTK778899"'),
+        }),
+      );
+    });
   });
 });

@@ -116,7 +116,27 @@ export function CartCheckoutPage() {
     const timer = setInterval(() => {
       setQrCountdown((sec) => (sec > 0 ? sec - 1 : 0));
     }, 1000);
-    return () => clearInterval(timer);
+
+    // Poll SePay payment status every 5 seconds while VietQR screen is open
+    const poller = setInterval(() => {
+      apiRequest<OrderView>(`/orders/${activeQrOrder.id}/payment-status`)
+        .then((updated) => {
+          if (updated.paymentStatus === 'PAID') {
+            setActiveQrOrder(null);
+            setCartTab('orders');
+            void queryClient.invalidateQueries({ queryKey: ['orders'] });
+            showToast(`Đã nhận thanh toán VietQR cho đơn ${updated.orderCode}!`);
+          }
+        })
+        .catch(() => {
+          // Ignore transient polling errors
+        });
+    }, 5000);
+
+    return () => {
+      clearInterval(timer);
+      clearInterval(poller);
+    };
   }, [activeQrOrder?.id, activeQrOrder?.paymentStatus]);
 
   const cartQuery = useQuery({
@@ -158,7 +178,7 @@ export function CartCheckoutPage() {
   });
 
   const checkoutMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (selectedCartItemIds: string[]) =>
       apiRequest<OrderView>('/orders', {
         method: 'POST',
         headers: { 'Idempotency-Key': crypto.randomUUID() },
@@ -167,9 +187,13 @@ export function CartCheckoutPage() {
           phone,
           paymentMethod,
           ...(note.trim() ? { note: note.trim() } : {}),
+          ...(selectedCartItemIds.length > 0 && selectedCartItemIds.length < items.length
+            ? { selectedCartItemIds }
+            : {}),
         }),
       }),
     onSuccess: (order) => {
+      setUncheckedKeys({});
       void queryClient.invalidateQueries({ queryKey: ['cart'] });
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
       if (order.paymentMethod === 'BANK_TRANSFER_SEPAY') {
@@ -226,7 +250,6 @@ export function CartCheckoutPage() {
   });
 
   const items = cartQuery.data?.items ?? [];
-  const totalAmountVnd = cartQuery.data?.totalAmountVnd ?? 0;
 
   const { bundles, singles } = useMemo(() => {
     const bundleMap = new Map<string, CartItemView[]>();
@@ -267,6 +290,21 @@ export function CartCheckoutPage() {
 
   const currentCheckoutStep = activeQrOrder ? 2 : cartTab === 'orders' ? 3 : items.length > 0 ? 1 : 0;
 
+  const selectedCartItemIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const b of bundles) {
+      if (!uncheckedKeys[`b:${b.bundleId}`]) {
+        for (const item of b.items) ids.push(item.id);
+      }
+    }
+    for (const s of singles) {
+      if (!uncheckedKeys[`s:${s.id}`]) {
+        ids.push(s.id);
+      }
+    }
+    return ids;
+  }, [bundles, singles, uncheckedKeys]);
+
   function handlePlaceOrder(e: FormEvent) {
     e.preventDefault();
     if (!user) {
@@ -274,8 +312,11 @@ export function CartCheckoutPage() {
       showToast('Vui lòng đăng nhập tài khoản trước khi xác nhận đặt hàng');
       return;
     }
-    if (items.length === 0) return;
-    checkoutMutation.mutate();
+    if (items.length === 0 || selectedCartItemIds.length === 0) {
+      showToast('Vui lòng chọn ít nhất một sản phẩm trong giỏ để đặt hàng');
+      return;
+    }
+    checkoutMutation.mutate(selectedCartItemIds);
   }
 
   const mins = String(Math.floor(qrCountdown / 60)).padStart(2, '0');
@@ -426,9 +467,15 @@ export function CartCheckoutPage() {
                 Mã đơn <span className="mono font-semibold text-foreground">{activeQrOrder.orderCode}</span> · Kho đã tạm giữ linh kiện cho bạn trong 10 phút
               </p>
             </div>
-            <span className="mono inline-flex items-center gap-1.5 rounded-full bg-[var(--warn-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--warn)]">
+            <span
+              className={`mono inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold ${
+                qrCountdown > 0
+                  ? 'bg-[var(--warn-soft)] text-[var(--warn)]'
+                  : 'bg-[var(--err-soft)] text-[var(--err)]'
+              }`}
+            >
               <Clock size={13} />
-              <span>Giữ chỗ {mins}:{secs}</span>
+              <span>{qrCountdown > 0 ? `Giữ chỗ ${mins}:${secs}` : 'Hết thời gian giữ chỗ'}</span>
             </span>
           </div>
 
@@ -805,7 +852,7 @@ export function CartCheckoutPage() {
               <div className="space-y-2 text-[12.5px]">
                 <div className="flex justify-between text-muted-foreground">
                   <span>Tạm tính ({selectedLineCount} món)</span>
-                  <span className="mono text-foreground">{formatVnd(selectedTotalVnd || totalAmountVnd)}</span>
+                  <span className="mono text-foreground">{formatVnd(selectedTotalVnd)}</span>
                 </div>
                 <div className="flex justify-between text-muted-foreground">
                   <span>Phí lắp ráp &amp; giao hàng</span>
@@ -814,7 +861,7 @@ export function CartCheckoutPage() {
                 <div className="flex items-baseline justify-between border-t border-border/70 pt-2.5 text-[14px] font-semibold">
                   <span className="text-foreground">Tổng thanh toán</span>
                   <span className="mono text-[20px] font-bold text-[var(--accent-text)]">
-                    {formatVnd(selectedTotalVnd || totalAmountVnd)}
+                    {formatVnd(selectedTotalVnd)}
                   </span>
                 </div>
               </div>
@@ -922,7 +969,7 @@ export function CartCheckoutPage() {
                 <Button
                   type="submit"
                   className="h-10 w-full rounded-full font-semibold"
-                  disabled={checkoutMutation.isPending}
+                  disabled={checkoutMutation.isPending || selectedCartItemIds.length === 0}
                 >
                   {paymentMethod === 'BANK_TRANSFER_SEPAY' ? (
                     <QrCode size={15} />
@@ -1234,6 +1281,61 @@ export function CartCheckoutPage() {
                   </ol>
                 </div>
               )}
+
+              <DialogFooter className="mt-3 flex-wrap gap-2">
+                {(detailOrder.orderStatus === 'PENDING_CONFIRMATION' ||
+                  detailOrder.orderStatus === 'CONFIRMED' ||
+                  detailOrder.orderStatus === 'ASSEMBLING') && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="mr-auto border-[var(--err)]/40 text-[var(--err)] hover:bg-[var(--err-soft)]"
+                    onClick={() =>
+                      setConfirmAction({
+                        title: `Xác nhận hủy đơn ${detailOrder.orderCode}?`,
+                        description:
+                          'Đơn hàng sẽ chuyển sang Đã hủy và tồn kho các linh kiện trong đơn sẽ được hoàn trả tự động.',
+                        confirmLabel: 'Xác nhận hủy đơn',
+                        onConfirm: () => {
+                          cancelOrderMutation.mutate({
+                            orderId: detailOrder.id,
+                            reason: 'Khách hàng hủy đơn trước khi bàn giao vận chuyển',
+                          });
+                          setConfirmAction(null);
+                        },
+                      })
+                    }
+                  >
+                    Hủy đơn
+                  </Button>
+                )}
+                {detailOrder.orderStatus === 'SHIPPING' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={confirmDeliveryMutation.isPending}
+                    onClick={() =>
+                      setConfirmAction({
+                        title: `Xác nhận đã nhận đơn ${detailOrder.orderCode}?`,
+                        description:
+                          'Xác nhận bạn đã kiểm tra và nhận đầy đủ linh kiện. Đơn hàng sẽ chuyển sang trạng thái Đã giao.',
+                        confirmLabel: 'Đã nhận được hàng',
+                        onConfirm: () => {
+                          confirmDeliveryMutation.mutate(detailOrder.id);
+                          setConfirmAction(null);
+                        },
+                      })
+                    }
+                  >
+                    <Check size={13} />
+                    <span>Đã nhận được hàng</span>
+                  </Button>
+                )}
+                <Button type="button" size="sm" variant="outline" onClick={() => setDetailOrder(null)}>
+                  Đóng
+                </Button>
+              </DialogFooter>
             </>
           )}
         </DialogContent>

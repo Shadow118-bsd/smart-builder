@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { SignJWT } from 'jose';
@@ -261,6 +263,18 @@ describe('Sub-module catalog (Member 2): Seed, Query, Import JSON/CSV, Extractor
     }
     expect(SEED_COMPONENTS.some((c) => c.slotGroup === 'EXPANSION')).toBe(true);
     expect(SEED_COMPONENTS.some((c) => c.slotGroup === 'PERIPHERAL')).toBe(true);
+  });
+
+  it('maps every SEED_COMPONENTS entry to an existing non-empty local Dark Studio .webp product image', () => {
+    const publicDir = path.resolve(process.cwd(), '..', 'frontend', 'public');
+    expect(SEED_COMPONENTS.length).toBe(54);
+    for (const part of SEED_COMPONENTS) {
+      const expectedUrl = `/assets/parts/products/${part.externalSku.toLowerCase()}.webp`;
+      expect(part.imageUrl).toBe(expectedUrl);
+      const diskPath = path.join(publicDir, expectedUrl.replace(/^\//, ''));
+      expect(fs.existsSync(diskPath), `Missing image file: ${diskPath}`).toBe(true);
+      expect(fs.statSync(diskPath).size).toBeGreaterThan(0);
+    }
   });
 
   it('filters by tier/slotGroup, SKU search, price range, and restricts includeInactive to ADMIN only', async () => {

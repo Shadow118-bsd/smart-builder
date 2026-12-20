@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { ComponentCategory } from '../lib/types';
 
 export const STUDIO_PART_IMAGES: Partial<Record<ComponentCategory, string>> = {
@@ -33,16 +34,27 @@ export function ProductThumb({
   alt: string;
   featured?: boolean;
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [imageUrl]);
+
   const studioSrc = STUDIO_PART_IMAGES[category];
-  const hasCustomPhoto = Boolean(imageUrl && !isDefaultSvg(imageUrl));
+  const hasCustomPhoto = Boolean(imageUrl && !isDefaultSvg(imageUrl) && !imgFailed);
 
   return (
-    <div className="relative aspect-[4/3] w-full overflow-hidden bg-[var(--img-backdrop)]">
+    <div
+      className={`relative aspect-[4/3] w-full overflow-hidden ${
+        hasCustomPhoto ? 'bg-[#0d0e11]' : 'bg-[var(--img-backdrop)]'
+      }`}
+    >
       {hasCustomPhoto ? (
         <img
           src={imageUrl}
           alt={alt}
           loading="lazy"
+          onError={() => setImgFailed(true)}
           className="block h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
         />
       ) : studioSrc ? (
@@ -83,13 +95,25 @@ export function PartThumbSm({
   imageUrl: string;
   alt: string;
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [imageUrl]);
+
   const studioSrc = STUDIO_PART_IMAGES[category];
-  const hasCustomPhoto = Boolean(imageUrl && !isDefaultSvg(imageUrl));
+  const hasCustomPhoto = Boolean(imageUrl && !isDefaultSvg(imageUrl) && !imgFailed);
 
   return (
-    <div className="part-thumb-sm">
+    <div className={hasCustomPhoto ? 'part-thumb-sm bg-[#0e1013]' : 'part-thumb-sm'}>
       {hasCustomPhoto ? (
-        <img src={imageUrl} alt={alt} loading="lazy" />
+        <img
+          src={imageUrl}
+          alt={alt}
+          loading="lazy"
+          onError={() => setImgFailed(true)}
+          className="h-full w-full object-contain"
+        />
       ) : studioSrc ? (
         <>
           <img
@@ -102,7 +126,7 @@ export function PartThumbSm({
           <img src={imageUrl} alt={alt} loading="lazy" className="sr-only" />
         </>
       ) : (
-        <img src={imageUrl} alt={alt} loading="lazy" />
+        <img src={imageUrl} alt={alt} loading="lazy" className="h-full w-full object-contain" />
       )}
     </div>
   );

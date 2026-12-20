@@ -189,3 +189,28 @@
   - Nếu đổi cả Backend/Seed: `docker compose up --build -d backend frontend`.
 - **Kiểm tra UI thực tế trên trình duyệt:** Chưa tự động kiểm thử trực quan bằng trình duyệt đối với hành vi cuộn `Select` mới và đảo chiều `Hiện sản phẩm hết hàng` — nên xác nhận nhanh sau khi rebuild container `frontend`.
 - **Trạng thái Git của file này:** `docs/member2/member2_tracking.md` được tạo **sau** commit `b177953`, hiện đang là file mới chưa commit/push. Hãy commit và push lên nhánh `Huy` nếu muốn lưu kèm trên GitHub.
+
+---
+
+## 5. Đợt 3 — Bộ 54 Ảnh Sản Phẩm Thật Dark Studio `.webp` (Hướng 1A) & Preview Admin
+
+### 5.1. Thay đổi đã hoàn thành
+- **Bộ 54 ảnh thật Dark Studio `.webp` (`frontend/public/assets/parts/products/`):**
+  - Thu thập ảnh chính hãng cho toàn bộ **54/54 SKU** 3 tầng (đúng model & biến thể màu Trắng/Đen cho cả 7 bản màu Trắng), tách nền sạch và ghép lên nền Dark Studio thống nhất (`800×600`, tỷ lệ `4:3`, spotlight mềm + bóng đổ tiếp xúc mặt sàn, `.webp` quality `85`, tổng dung lượng **`1.29 MB`**).
+  - Đã duyệt mắt qua 3 Contact Sheet (`54/54` sạch watermark, không lẹm nền, đúng màu). Giữ nguyên 8 file `*-studio.jpg` và `*.svg` cũ làm fallback.
+  - Ghi chú nhỏ minh bạch: `psu-msi-750gl-w` dùng ảnh MSI MAG A850GL White (MSI không sản xuất bản A750GL màu Trắng chính thức); `hdd-wd-blue-2tb` dùng ảnh chính hãng WD Blue 3.5" (nhãn trên vỏ ghi `1TB`).
+- **Seed dữ liệu (`backend/prisma/catalog-data.ts`):**
+  - Cập nhật toàn bộ **54/54** `imageUrl` sang `/assets/parts/products/<externalSku-lowercase>.webp`.
+  - Cập nhật comment `CASE (5)` → `CASE (6)` và đã xóa 3 bản ghi test Admin UI cũ (`CASE-CSV-WEB-01`, `FAN-CSV-WEB-01`, `MON-TEST-WEB-01`) khỏi DB Docker.
+- **Hiển thị ảnh & Admin Preview (`frontend/src/`):**
+  - `components/ProductThumb.tsx`: thêm `onError` fallback (tự reset khi đổi `imageUrl`) cho `ProductThumb` & `PartThumbSm`; `ProductThumb` nền `#0d0e11` khớp `800×600`; `PartThumbSm` nền `#0e1013` + `object-contain` tránh cắt góc trong thumbnail `44×44`.
+  - `styles/tokens.css`: bỏ `object-fit: cover;` cứng ở `.part-thumb-sm img` để class Tailwind (`object-contain` / `object-cover`) hoạt động đúng.
+  - `components/ProductDetailDialog.tsx`: bỏ 2 ảnh gallery phụ hardcode sai loại (`case-studio.jpg`, `mainboard-studio.jpg`) khi sản phẩm đã có ảnh thật riêng, chỉ hiện hàng thumbnail khi `gallery.length > 1`, và thêm `onError` fallback.
+  - `features/admin/AdminPage.tsx`: thêm ô xem trước ảnh trực tiếp (`PartThumbSm`) ngay cạnh ô nhập `Đường dẫn ảnh` trong cả hộp thoại Thêm mới (`#adm-img-url`) và Chỉnh sửa (`#edit-image`).
+- **Kiểm thử tự động:**
+  - `backend/tests/suite-catalog.test.ts`: thêm test kiểm tra cả 54 SKU trong `SEED_COMPONENTS` trỏ đúng `/assets/parts/products/<sku>.webp` và file tồn tại vật lý (`> 0 bytes`).
+  - `frontend/src/testing/app-ui.test.tsx`: thêm test kiểm tra `ProductThumb` hiển thị ảnh `.webp` riêng và tự fallback về `STUDIO_PART_IMAGES.CPU` khi lỗi `error`.
+
+### 5.2. Kết quả kiểm thử (Đợt 3)
+- **Backend:** `npm run typecheck` **PASS** (0 lỗi) · `npm test` **PASS** — **7/7 files, 75/75 tests**.
+- **Frontend:** `npm run typecheck` **PASS** (0 lỗi) · `npm test` **PASS** — **1/1 file, 13/13 tests** · `npm run build` **PASS** (`4.92s`).

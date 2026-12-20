@@ -4,6 +4,7 @@ import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { App } from '../app/App';
 import { StorefrontPage } from '../features/storefront/StorefrontPage';
 import { WorkbenchPage } from '../features/workbench/WorkbenchPage';
+import { ProductThumb, STUDIO_PART_IMAGES } from '../components/ProductThumb';
 import { useAppStore } from '../stores/app-store';
 
 describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance', () => {
@@ -854,5 +855,20 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
     expect(
       screen.getByRole('button', { name: 'Tăng số lượng WD Blue 2TB 3.5"' }),
     ).toBeDisabled();
+  });
+
+  it('renders custom .webp product photo in ProductThumb and falls back to studio image on error', () => {
+    const customUrl = '/assets/parts/products/cpu-int-12400f.webp';
+    const { container } = render(
+      <ProductThumb category="CPU" imageUrl={customUrl} alt="Intel Core i5-12400F" />,
+    );
+
+    const img = screen.getByRole('img', { name: 'Intel Core i5-12400F' });
+    expect(img).toHaveAttribute('src', customUrl);
+
+    fireEvent.error(img);
+
+    const fallbackImg = container.querySelector(`img[src="${STUDIO_PART_IMAGES.CPU}"]`);
+    expect(fallbackImg).not.toBeNull();
   });
 });

@@ -39,22 +39,32 @@ export function ProductDetailDialog({
   const [qty, setQty] = useState(1);
   const [packOption, setPackOption] = useState<'retail' | 'install'>('retail');
   const [activeGalleryIdx, setActiveGalleryIdx] = useState(0);
+  const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
     if (part) {
       setQty(1);
       setPackOption('retail');
       setActiveGalleryIdx(0);
+      setImgFailed(false);
     }
   }, [part?.id]);
 
+  useEffect(() => {
+    setImgFailed(false);
+  }, [activeGalleryIdx]);
+
+  const fallbackStudio = part
+    ? (STUDIO_PART_IMAGES[part.category] ?? '/assets/parts/case-studio.jpg')
+    : '/assets/parts/case-studio.jpg';
+
   const gallery = useMemo(() => {
     if (!part) return [];
-    const primary =
-      part.imageUrl && !part.imageUrl.endsWith('.svg')
-        ? part.imageUrl
-        : STUDIO_PART_IMAGES[part.category] ?? '/assets/parts/case-studio.jpg';
-    return [primary, '/assets/parts/case-studio.jpg', '/assets/parts/mainboard-studio.jpg'];
+    const fallback = STUDIO_PART_IMAGES[part.category] ?? '/assets/parts/case-studio.jpg';
+    if (part.imageUrl && !part.imageUrl.endsWith('.svg')) {
+      return [part.imageUrl];
+    }
+    return [fallback];
   }, [part]);
 
   return (
@@ -62,35 +72,38 @@ export function ProductDetailDialog({
       <DialogContent className="max-h-[90vh] overflow-y-auto border-border bg-card p-6 text-card-foreground sm:max-w-[920px]">
         {part && (
           <div className="grid grid-cols-1 gap-6 md:grid-cols-[1fr_1.08fr]">
-            {/* Left Column: Full Rounded Studio Photo + 3 Clickable Gallery Thumbs */}
+            {/* Left Column: Full Rounded Studio Photo (+ optional Gallery Thumbs) */}
             <div className="flex flex-col gap-2.5">
-              <div className="aspect-[4/3] w-full overflow-hidden rounded-[12px] border border-border bg-[var(--img-backdrop)]">
+              <div className="aspect-[4/3] w-full overflow-hidden rounded-[12px] border border-border bg-[#0d0e11]">
                 <img
-                  src={gallery[activeGalleryIdx] ?? gallery[0]}
+                  src={imgFailed ? fallbackStudio : (gallery[activeGalleryIdx] ?? fallbackStudio)}
                   alt={part.name}
+                  onError={() => setImgFailed(true)}
                   className="block h-full w-full object-cover"
                 />
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                {gallery.map((imgSrc, idx) => (
-                  <button
-                    key={`${imgSrc}-${idx}`}
-                    type="button"
-                    onClick={() => setActiveGalleryIdx(idx)}
-                    className={`aspect-[4/3] overflow-hidden rounded-[8px] border bg-[var(--img-backdrop)] p-0 transition-all ${
-                      activeGalleryIdx === idx
-                        ? 'border-primary ring-1 ring-primary'
-                        : 'border-border opacity-75 hover:opacity-100'
-                    }`}
-                  >
-                    <img
-                      src={imgSrc}
-                      alt={`${part.name} góc ${idx + 1}`}
-                      className="block h-full w-full object-cover"
-                    />
-                  </button>
-                ))}
-              </div>
+              {gallery.length > 1 && (
+                <div className="grid grid-cols-3 gap-2">
+                  {gallery.map((imgSrc, idx) => (
+                    <button
+                      key={`${imgSrc}-${idx}`}
+                      type="button"
+                      onClick={() => setActiveGalleryIdx(idx)}
+                      className={`aspect-[4/3] overflow-hidden rounded-[8px] border bg-[var(--img-backdrop)] p-0 transition-all ${
+                        activeGalleryIdx === idx
+                          ? 'border-primary ring-1 ring-primary'
+                          : 'border-border opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={imgSrc}
+                        alt={`${part.name} góc ${idx + 1}`}
+                        className="block h-full w-full object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Right Column: Breadcrumb, Title, Price+Stock, 3 Accordions ABOVE Packaging, Action Bar */}

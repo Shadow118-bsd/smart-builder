@@ -1311,13 +1311,20 @@ export function AdminPage() {
                 <label className="field-label" htmlFor="adm-img-url">
                   Đường dẫn ảnh (tùy chọn)
                 </label>
-                <Input
-                  id="adm-img-url"
-                  className="bg-background text-xs"
-                  placeholder={defaultImageUrlForCategory(newCategory)}
-                  value={newImageUrl}
-                  onChange={(e) => setNewImageUrl(e.target.value)}
-                />
+                <div className="flex items-center gap-2.5">
+                  <PartThumbSm
+                    category={newCategory}
+                    imageUrl={newImageUrl.trim() || defaultImageUrlForCategory(newCategory)}
+                    alt="Xem trước ảnh linh kiện"
+                  />
+                  <Input
+                    id="adm-img-url"
+                    className="bg-background text-xs"
+                    placeholder={defaultImageUrlForCategory(newCategory)}
+                    value={newImageUrl}
+                    onChange={(e) => setNewImageUrl(e.target.value)}
+                  />
+                </div>
               </div>
               <label className="mt-5 inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-medium text-foreground">
                 <Switch checked={newSpecVerified} onCheckedChange={setNewSpecVerified} />
@@ -1414,12 +1421,19 @@ export function AdminPage() {
                 <label className="field-label" htmlFor="edit-image">
                   Đường dẫn ảnh
                 </label>
-                <Input
-                  id="edit-image"
-                  className="bg-background text-xs"
-                  value={editImageUrl}
-                  onChange={(e) => setEditImageUrl(e.target.value)}
-                />
+                <div className="flex items-center gap-2.5">
+                  <PartThumbSm
+                    category={editingPart?.category ?? 'CPU'}
+                    imageUrl={editImageUrl.trim() || defaultImageUrlForCategory(editingPart?.category ?? 'CPU')}
+                    alt="Xem trước ảnh linh kiện"
+                  />
+                  <Input
+                    id="edit-image"
+                    className="bg-background text-xs"
+                    value={editImageUrl}
+                    onChange={(e) => setEditImageUrl(e.target.value)}
+                  />
+                </div>
               </div>
             </div>
             <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-medium text-foreground">

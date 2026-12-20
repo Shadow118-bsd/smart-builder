@@ -1,3 +1,4 @@
+// Implements: BR-008, BR-009, FR-005, FR-008
 import crypto from 'node:crypto';
 import { Router, type Request } from 'express';
 import { PrismaClient } from '@prisma/client';
@@ -6,7 +7,7 @@ import { optionalAuth, requireAuth, requireRole } from '../../../shared/http/aut
 import { sendOk } from '../../../shared/http/api-response.js';
 import { paramStr, validateBody } from '../../../shared/http/validate.middleware.js';
 import { env } from '../../../shared/infrastructure/env.js';
-import { ForbiddenAppError, UnauthorizedAppError } from '../../../shared/errors/app-error.js';
+import { ConflictAppError, ForbiddenAppError, UnauthorizedAppError } from '../../../shared/errors/app-error.js';
 import { PrismaCatalogRepository } from '../../catalog/index.js';
 import { HistoryService } from '../../buildHistory/index.js';
 import { CommerceService, type CartOwner } from '../application/commerce.service.js';
@@ -37,12 +38,42 @@ const CreateOrderSchema = z
     phone: z.string().trim().min(8).max(20),
     paymentMethod: z.enum(['COD', 'BANK_TRANSFER_SEPAY']),
     note: z.string().trim().max(300).optional(),
+    selectedCartItemIds: z.array(z.string().uuid()).min(1).max(100).optional(),
+  })
+  .strict();
+
+const CancelOrderSchema = z
+  .object({
+    reason: z.string().trim().max(300).optional(),
+  })
+  .strict()
+  .optional();
+
+const AdminUpdateOrderStatusSchema = z
+  .object({
+    status: z.enum([
+      'PENDING_CONFIRMATION',
+      'CONFIRMED',
+      'ASSEMBLING',
+      'SHIPPING',
+      'DELIVERED',
+      'CANCELLED',
+    ]),
+    carrier: z.string().trim().max(100).optional(),
+    trackingCode: z.string().trim().max(100).optional(),
+    eta: z.string().trim().max(100).optional(),
+    note: z.string().trim().max(300).optional(),
   })
   .strict();
 
 function resolveCartOwner(req: Request): CartOwner {
-  if (req.actor?.id) return { userId: req.actor.id };
   const sessionToken = req.header('x-cart-session')?.trim();
+  if (req.actor?.id) {
+    return {
+      userId: req.actor.id,
+      ...(sessionToken && sessionToken !== 'guest-default-session' ? { sessionToken } : {}),
+    };
+  }
   if (sessionToken) return { sessionToken };
   return { sessionToken: 'guest-default-session' };
 }
@@ -188,6 +219,9 @@ export function createOrdersRouter(prisma: PrismaClient) {
         throw new ForbiddenAppError('FORBIDDEN', 'Chức năng giả lập chỉ dùng trong môi trường demo');
       }
       const order = await commerce.getOrder(req.actor!, paramStr(req.params.id));
+      if (order.orderStatus === 'CANCELLED') {
+        throw new ConflictAppError('ORDER_CANCELLED', 'Đơn hàng đã bị hủy, không thể xác nhận thanh toán');
+      }
       await commerce.recordPaymentIdempotent(order.id, {
         sepayTransactionId: `DEV-SIM-${order.orderCode}-${crypto.randomUUID().slice(0, 6)}`,
         amountVnd: order.totalAmountVnd,
@@ -201,9 +235,20 @@ export function createOrdersRouter(prisma: PrismaClient) {
     }
   });
 
+  router.post('/:id/confirm-delivery', requireAuth, async (req, res, next) => {
+    try {
+      const order = await commerce.confirmDelivery(req.actor!, paramStr(req.params.id));
+      return sendOk(res, order);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   router.post('/:id/cancel', requireAuth, async (req, res, next) => {
     try {
-      const order = await commerce.cancelOrder(req.actor!, paramStr(req.params.id));
+      const parsed = CancelOrderSchema.safeParse(req.body && Object.keys(req.body).length > 0 ? req.body : undefined);
+      const reason = parsed.success ? parsed.data?.reason : undefined;
+      const order = await commerce.cancelOrder(req.actor!, paramStr(req.params.id), reason);
       return sendOk(res, order);
     } catch (err) {
       return next(err);
@@ -212,12 +257,40 @@ export function createOrdersRouter(prisma: PrismaClient) {
 
   router.post('/:id/confirm', requireAuth, requireRole('ADMIN'), async (req, res, next) => {
     try {
-      const order = await commerce.confirmOrderAdmin(paramStr(req.params.id));
+      const order = await commerce.confirmOrderAdmin(paramStr(req.params.id), req.actor!);
       return sendOk(res, order);
     } catch (err) {
       return next(err);
     }
   });
+
+  return router;
+}
+
+export function createAdminOrdersRouter(prisma: PrismaClient) {
+  const router = Router();
+  const catalog = new PrismaCatalogRepository(prisma);
+  const history = new HistoryService(prisma, catalog);
+  const commerce = new CommerceService(prisma, catalog, catalog, history);
+
+  router.patch(
+    '/:id/status',
+    requireAuth,
+    requireRole('ADMIN'),
+    validateBody(AdminUpdateOrderStatusSchema),
+    async (req, res, next) => {
+      try {
+        const order = await commerce.updateOrderStatusAdmin(
+          req.actor!,
+          paramStr(req.params.id),
+          req.body,
+        );
+        return sendOk(res, order);
+      } catch (err) {
+        return next(err);
+      }
+    },
+  );
 
   return router;
 }

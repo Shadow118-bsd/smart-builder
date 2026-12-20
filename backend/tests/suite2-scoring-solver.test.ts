@@ -317,4 +317,25 @@ describe('Suite 2: ScoringEngine & OptimizationSolver (Full, Partial, iGPU, Two-
       ]);
     }
   });
+
+  it('throws NO_CATALOG_SOLUTION (422) instead of 500 when pinned CPU has no iGPU under useIgpu mode', () => {
+    const cpuNoIgpu = components.find((c) => c.category === 'CPU' && c.hasIntegratedGpu === false);
+    const officeWl = SEED_WORKLOADS.find((w) => w.id === 'office_igpu')!;
+    expect(cpuNoIgpu).toBeDefined();
+    try {
+      solver.solve({
+        components,
+        workload: officeWl,
+        budgetVnd: 20_000_000,
+        objectivePolicy: 'BEST_BALANCED',
+        useIgpu: true,
+        pinnedSlots: { CPU: cpuNoIgpu!.id },
+      });
+      expect.fail('Expected NO_CATALOG_SOLUTION');
+    } catch (err: unknown) {
+      const appErr = err as { statusCode: number; code: string };
+      expect(appErr.statusCode).toBe(422);
+      expect(appErr.code).toBe('NO_CATALOG_SOLUTION');
+    }
+  });
 });

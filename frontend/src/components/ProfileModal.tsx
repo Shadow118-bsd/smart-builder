@@ -1,6 +1,8 @@
+// Implements: FR-009
 import { useEffect, useState } from 'react';
 import { Check, KeyRound, Mail, MapPin, Phone, Shield, User } from 'lucide-react';
-import { useAppStore } from '../stores/app-store';
+import { apiRequest, ApiClientError } from '../lib/api-client';
+import { useAppStore, type AuthUser } from '../stores/app-store';
 import { UserAvatar } from './BrandMark';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -14,7 +16,7 @@ import {
 } from '@/components/ui/dialog';
 
 export function ProfileModal() {
-  const { user, profileModalOpen, setProfileModalOpen, updateUserProfile, showToast } =
+  const { user, token, profileModalOpen, setProfileModalOpen, setAuth, updateUserProfile, showToast } =
     useAppStore();
 
   const [fullName, setFullName] = useState('');
@@ -23,37 +25,105 @@ export function ProfileModal() {
   const [showPasswordFields, setShowPasswordFields] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (user && profileModalOpen) {
-      setFullName(user.fullName);
-      setPhone(user.phone ?? '');
-      setDefaultAddress(user.defaultAddress ?? '');
-      setShowPasswordFields(false);
-      setCurrentPassword('');
-      setNewPassword('');
-    }
-  }, [user, profileModalOpen]);
+    if (!user || !profileModalOpen) return;
+    setFullName(user.fullName);
+    setPhone(user.phone ?? '');
+    setDefaultAddress(user.defaultAddress ?? '');
+    setShowPasswordFields(false);
+    setCurrentPassword('');
+    setNewPassword('');
+    setErrorMsg(null);
+
+    let cancelled = false;
+    apiRequest<{ user: AuthUser }>('/auth/me')
+      .then((res) => {
+        if (cancelled || !res?.user) return;
+        setFullName(res.user.fullName);
+        setPhone(res.user.phone ?? '');
+        setDefaultAddress(res.user.defaultAddress ?? '');
+        updateUserProfile({
+          fullName: res.user.fullName,
+          phone: res.user.phone ?? '',
+          defaultAddress: res.user.defaultAddress ?? '',
+        });
+      })
+      .catch(() => {
+        // Keep cached client profile if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, profileModalOpen]);
 
   if (!user) return null;
 
-  function handleSave(e: React.FormEvent) {
+  async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    setErrorMsg(null);
     if (fullName.trim().length < 2) {
-      showToast('Họ tên cần tối thiểu 2 ký tự');
+      setErrorMsg('Họ tên cần tối thiểu 2 ký tự');
       return;
     }
-    if (showPasswordFields && newPassword.trim().length > 0 && newPassword.trim().length < 8) {
-      showToast('Mật khẩu mới cần tối thiểu 8 ký tự');
-      return;
+    const wantsPasswordChange = showPasswordFields && newPassword.trim().length > 0;
+    if (wantsPasswordChange) {
+      if (!currentPassword.trim()) {
+        setErrorMsg('Vui lòng nhập mật khẩu hiện tại để đổi mật khẩu');
+        return;
+      }
+      if (newPassword.trim().length < 8) {
+        setErrorMsg('Mật khẩu mới cần tối thiểu 8 ký tự');
+        return;
+      }
     }
-    updateUserProfile({
-      fullName: fullName.trim(),
-      phone: phone.trim(),
-      defaultAddress: defaultAddress.trim(),
-    });
-    setProfileModalOpen(false);
-    showToast('Đã cập nhật thông tin tài khoản và đồng bộ với mục Thanh toán');
+
+    setSaving(true);
+    try {
+      const payload: Record<string, string | null> = {
+        fullName: fullName.trim(),
+        phone: phone.trim() || null,
+        defaultAddress: defaultAddress.trim() || null,
+      };
+      if (wantsPasswordChange) {
+        payload.currentPassword = currentPassword;
+        payload.newPassword = newPassword.trim();
+      }
+
+      const res = await apiRequest<{ user: AuthUser; accessToken?: string }>('/auth/me', {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+
+      if (res.accessToken) {
+        setAuth(res.accessToken, res.user);
+      } else if (token) {
+        setAuth(token, res.user);
+      } else {
+        updateUserProfile({
+          fullName: res.user.fullName,
+          phone: res.user.phone ?? '',
+          defaultAddress: res.user.defaultAddress ?? '',
+        });
+      }
+
+      setProfileModalOpen(false);
+      showToast(
+        wantsPasswordChange
+          ? 'Đã cập nhật thông tin tài khoản và đổi mật khẩu thành công'
+          : 'Đã cập nhật thông tin tài khoản và đồng bộ với mục Thanh toán',
+      );
+    } catch (err) {
+      const message =
+        err instanceof ApiClientError
+          ? err.message
+          : 'Không thể lưu thông tin tài khoản lúc này, vui lòng thử lại';
+      setErrorMsg(message);
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -179,13 +249,22 @@ export function ProfileModal() {
             )}
           </div>
 
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-lg bg-[var(--err-soft)] px-3 py-2 text-xs text-[var(--err)]"
+            >
+              {errorMsg}
+            </div>
+          )}
+
           <DialogFooter className="mt-1 gap-2">
             <Button type="button" variant="outline" onClick={() => setProfileModalOpen(false)}>
               Đóng
             </Button>
-            <Button type="submit">
+            <Button type="submit" disabled={saving}>
               <Check size={14} aria-hidden="true" />
-              <span>Lưu thay đổi</span>
+              <span>{saving ? 'Đang lưu...' : 'Lưu thay đổi'}</span>
             </Button>
           </DialogFooter>
         </form>

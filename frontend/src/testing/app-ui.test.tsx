@@ -436,7 +436,7 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
     expect(await screen.findByText('Đã nhập 2 mới, cập nhật 1 linh kiện')).toBeInTheDocument();
   });
 
-  it('displays Workbench conflict banner, opens detail modal, disables Save/Cart, and leaks zero internal codes', async () => {
+  it.each([1, 2])('opens all details from the Workbench banner with %i conflicts', async (conflictCount) => {
     const cpuNoIgpu = {
       id: 'cpu-12400f',
       externalSku: 'CPU-INT-12400F',
@@ -471,6 +471,13 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
       category: category as typeof cpuNoIgpu.category,
       socket: category === 'MAINBOARD' ? 'LGA1700' : null,
     });
+    const hdd = {
+      ...cpuNoIgpu,
+      id: 'hdd',
+      name: 'Ổ cứng HDD',
+      category: 'HDD' as const,
+      slotGroup: 'EXPANSION' as const,
+    };
 
     useAppStore.setState({
       workbenchSlots: {
@@ -483,10 +490,18 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
         SSD: makeCore('ssd-1', 'SSD', 'WD SN770 1TB'),
       },
       workbenchUseIgpu: true,
-      workbenchAddons: [],
+      workbenchAddons: conflictCount > 1 ? [{ part: hdd, quantity: 3 }] : [],
       workbenchPeripherals: [],
       workbenchActiveTier: 'CORE',
     });
+
+    const igpuIssue = 'CPU "Intel Core i5-12400F" không tích hợp đồ họa (iGPU), cần lắp card đồ họa rời hoặc đổi CPU có iGPU.';
+    const expansionIssue = 'Vỏ máy không đủ khay để lắp số ổ cứng đã chọn.';
+    const softWarning = 'Điểm hiệu năng đang dùng dữ liệu ước lượng.';
+    let issues = [
+      { ruleId: 'R7', message: igpuIssue },
+      { ruleId: 'R8', message: expansionIssue },
+    ].slice(0, conflictCount);
 
     vi.stubGlobal(
       'fetch',
@@ -497,17 +512,11 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
             JSON.stringify({
               success: true,
               data: {
-                isCompatible: false,
+                isCompatible: issues.length === 0,
                 verificationStatus: 'VERIFIED',
                 checkedRules: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'],
-                issues: [
-                  {
-                    ruleId: 'R4',
-                    message:
-                      'CPU "Intel Core i5-12400F" không tích hợp đồ họa (iGPU), cần lắp card đồ họa rời hoặc đổi CPU có iGPU.',
-                  },
-                ],
-                warnings: [],
+                issues,
+                warnings: [{ code: 'WARN_ESTIMATED_BENCHMARK', message: softWarning }],
                 totalPriceVnd: 12000000,
                 pcTotalPriceVnd: 12000000,
                 peripheralsTotalPriceVnd: 0,
@@ -534,21 +543,50 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
       </QueryClientProvider>,
     );
 
-    expect(
-      await screen.findByText(/không tích hợp đồ họa \(iGPU\)/i),
-    ).toBeInTheDocument();
+    const banner = await screen.findByRole('button', {
+      name: new RegExp(`^${conflictCount} xung đột.*không tích hợp đồ họa`, 'i'),
+    });
+    expect(banner).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(within(banner).queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Xem chi tiết \(\d+\)/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Lưu cấu hình' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Thêm vào giỏ' })).toBeDisabled();
+    expect(screen.getByText(softWarning)).toBeInTheDocument();
 
     // No internal enum / rule jargon leaked on buyer UI
     const uiText = document.body.textContent ?? '';
     expect(uiText).not.toMatch(/\b(VERIFIED|PARTIAL|WARN_[A-Z_]+|R[1-9]|R10)\b/);
 
-    fireEvent.click(screen.getByRole('button', { name: /Xem chi tiết \(1\)/i }));
-    expect(await screen.findByText('Chi tiết cảnh báo tương thích')).toBeInTheDocument();
+    fireEvent.click(within(banner).getByText(igpuIssue));
+    const dialog = await screen.findByRole('dialog', { name: 'Chi tiết cảnh báo tương thích' });
+    expect(within(dialog).getAllByRole('listitem')).toHaveLength(conflictCount);
+    expect(within(dialog).queryByText(softWarning)).not.toBeInTheDocument();
+    for (const issue of issues) {
+      expect(within(dialog).getByText(issue.message)).toBeInTheDocument();
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Đã hiểu' }));
+    expect(dialog).not.toBeInTheDocument();
+
+    issues = [];
+    act(() => {
+      const { workbenchSlots } = useAppStore.getState();
+      useAppStore.setState({
+        workbenchSlots: {
+          ...workbenchSlots,
+          CPU: { ...cpuNoIgpu, id: 'cpu-12400', hasIntegratedGpu: true },
+        },
+        workbenchAddons: [],
+      });
+    });
+    expect(await screen.findByText('Tương thích 100%')).toBeInTheDocument();
+    expect(banner).not.toBeInTheDocument();
   });
 
-  it('displays non-blocking soft warnings on verified 8/8 Workbench and keeps Save/Cart enabled', async () => {
+  it.each([
+    { verificationStatus: 'VERIFIED', useIgpu: false, label: 'Tương thích 100%' },
+    { verificationStatus: 'PARTIAL', useIgpu: false, label: 'Chưa đủ thông số xác minh' },
+    { verificationStatus: 'PARTIAL', useIgpu: true, label: 'Chưa đủ thông số xác minh' },
+  ] as const)('shows $label with iGPU=$useIgpu and keeps Save/Cart enabled', async ({ verificationStatus, useIgpu, label }) => {
     const cpuIgpu = {
       id: 'cpu-12400',
       externalSku: 'CPU-INT-12400',
@@ -597,13 +635,13 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
         CPU: cpuIgpu,
         MAINBOARD: makeCore('mb-1', 'MAINBOARD', 'MSI B760M WIFI'),
         RAM: makeCore('ram-1', 'RAM', 'Kingston 16GB'),
-        GPU: gpuEstimated,
+        ...(useIgpu ? {} : { GPU: gpuEstimated }),
         PSU: makeCore('psu-1', 'PSU', 'CM 650W'),
         CASE: makeCore('case-1', 'CASE', 'Montech Air 100'),
         COOLER: makeCore('clr-1', 'COOLER', 'PA120 SE'),
         SSD: makeCore('ssd-1', 'SSD', 'WD SN770 1TB'),
       },
-      workbenchUseIgpu: false,
+      workbenchUseIgpu: useIgpu,
       workbenchAddons: [],
       workbenchPeripherals: [],
       workbenchActiveTier: 'CORE',
@@ -619,7 +657,7 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
               success: true,
               data: {
                 isCompatible: true,
-                verificationStatus: 'VERIFIED',
+                verificationStatus,
                 checkedRules: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R10'],
                 issues: [],
                 warnings: [
@@ -655,8 +693,11 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText('Tương thích 100%')).toBeInTheDocument();
-    expect(screen.getByText('Ước lượng')).toBeInTheDocument();
+    expect(await screen.findByText(label)).toBeInTheDocument();
+    if (verificationStatus === 'PARTIAL') {
+      expect(screen.queryByText('Tương thích 100%')).not.toBeInTheDocument();
+    }
+    if (!useIgpu) expect(screen.getByText('Ước lượng')).toBeInTheDocument();
     expect(
       screen.getByText('GPU đang dùng điểm hiệu năng ước lượng.'),
     ).toBeInTheDocument();

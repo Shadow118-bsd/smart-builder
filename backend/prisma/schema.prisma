@@ -51,17 +51,22 @@ enum PaymentStatus {
 enum OrderStatus {
   PENDING_CONFIRMATION
   CONFIRMED
+  ASSEMBLING
+  SHIPPING
+  DELIVERED
   CANCELLED
 }
 
 model User {
-  id           String   @id @default(uuid())
-  email        String   @unique
-  passwordHash String
-  fullName     String
-  role         UserRole @default(USER)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id             String   @id @default(uuid())
+  email          String   @unique
+  passwordHash   String
+  fullName       String
+  phone          String?
+  defaultAddress String?
+  role           UserRole @default(USER)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   savedBuilds SavedBuild[]
   carts       Cart[]
@@ -71,12 +76,13 @@ model User {
 }
 
 model ConversationContext {
-  id            String   @id @default(uuid())
-  userId        String?
-  activeBuildId String?
-  messagesJson  Json     @default("[]")
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id                   String   @id @default(uuid())
+  userId               String?
+  activeBuildId        String?
+  requirementStateJson Json     @default("{}")
+  messagesJson         Json     @default("[]")
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
 
   @@map("conversation_contexts")
 }
@@ -281,6 +287,9 @@ model Order {
   shippingAddress String
   phone           String
   note            String?
+  carrier         String?
+  trackingCode    String?
+  eta             String?
   paymentMethod   PaymentMethod
   paymentStatus   PaymentStatus @default(UNPAID)
   orderStatus     OrderStatus   @default(PENDING_CONFIRMATION)
@@ -292,9 +301,26 @@ model Order {
   user                User                 @relation(fields: [userId], references: [id])
   items               OrderItem[]
   paymentTransactions PaymentTransaction[]
+  statusHistories     OrderStatusHistory[]
 
   @@index([userId])
   @@map("orders")
+}
+
+model OrderStatusHistory {
+  id         String       @id @default(uuid())
+  orderId    String
+  fromStatus OrderStatus?
+  toStatus   OrderStatus
+  actorId    String?
+  actorRole  String?
+  note       String?
+  createdAt  DateTime     @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+  @@map("order_status_histories")
 }
 
 model OrderItem {

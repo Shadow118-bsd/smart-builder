@@ -1,7 +1,27 @@
+// Implements: BR-007
 import { z } from 'zod';
 import type { ToolName, ToolTier } from '../contracts/index.js';
 
-const CategoryEnum = z.enum(['CPU', 'MAINBOARD', 'RAM', 'GPU', 'PSU', 'CASE', 'COOLER', 'SSD']);
+const AllCategoryEnum = z.enum([
+  'CPU',
+  'MAINBOARD',
+  'RAM',
+  'GPU',
+  'PSU',
+  'CASE',
+  'COOLER',
+  'SSD',
+  'HDD',
+  'CASE_FAN',
+  'EXPANSION_CARD',
+  'MONITOR',
+  'KEYBOARD',
+  'MOUSE',
+  'AUDIO',
+]);
+
+const PeripheralCategoryEnum = z.enum(['MONITOR', 'KEYBOARD', 'MOUSE', 'AUDIO']);
+
 const ObjectiveEnum = z.enum([
   'BEST_BALANCED',
   'BEST_PERFORMANCE',
@@ -21,7 +41,7 @@ export const TOOL_REGISTRY: Record<ToolName, ToolDefinition> = {
   getBuildSnapshot: {
     name: 'getBuildSnapshot',
     tier: 'READ',
-    description: 'Đọc snapshot 8 linh kiện, giá và ruleVersion của cấu hình.',
+    description: 'Đọc snapshot linh kiện 3 tầng (Lõi PC, Mở rộng, Ngoại vi), giá và trạng thái tương thích.',
     schema: z.object({ buildId: z.string().uuid() }).strict(),
   },
   getBuildEvaluation: {
@@ -33,17 +53,17 @@ export const TOOL_REGISTRY: Record<ToolName, ToolDefinition> = {
   revalidateBuild: {
     name: 'revalidateBuild',
     tier: 'READ',
-    description: 'Kiểm tra lại cấu hình theo giá, tồn kho và luật R1–R7 hiện tại.',
+    description: 'Kiểm tra lại cấu hình theo giá, tồn kho và toàn bộ quy tắc tương thích hiện tại.',
     schema: z.object({ buildId: z.string().uuid() }).strict(),
   },
   checkComponentReplacement: {
     name: 'checkComponentReplacement',
     tier: 'READ',
-    description: 'Thử thay 1 linh kiện lẻ vào cấu hình để kiểm tra R1–R7 và giá mới.',
+    description: 'Thử thay 1 linh kiện lẻ vào cấu hình 3 tầng để kiểm tra tương thích và giá mới.',
     schema: z
       .object({
         buildId: z.string().uuid(),
-        slot: CategoryEnum,
+        slot: AllCategoryEnum,
         componentId: z.string().uuid(),
       })
       .strict(),
@@ -55,7 +75,7 @@ export const TOOL_REGISTRY: Record<ToolName, ToolDefinition> = {
     schema: z
       .object({
         buildId: z.string().uuid(),
-        targetSlot: CategoryEnum,
+        targetSlot: AllCategoryEnum,
         maxBudgetDiffVnd: z.number().int().optional(),
       })
       .strict(),
@@ -63,13 +83,15 @@ export const TOOL_REGISTRY: Record<ToolName, ToolDefinition> = {
   reoptimizeBuild: {
     name: 'reoptimizeBuild',
     tier: 'PROPOSE',
-    description: 'Chạy bộ tối ưu tìm bản nháp cấu hình mới theo mục tiêu/ngân sách mới.',
+    description: 'Chạy bộ tối ưu tìm bản nháp cấu hình mới theo mục tiêu, ngân sách, iGPU hoặc màn hình.',
     schema: z
       .object({
         buildId: z.string().uuid(),
         updatedBudgetVnd: z.number().int().positive().optional(),
         objectivePolicy: ObjectiveEnum.optional(),
-        pinnedSlots: z.record(CategoryEnum, z.string().uuid()).optional(),
+        pinnedSlots: z.record(AllCategoryEnum, z.string().uuid()).optional(),
+        useIgpu: z.boolean().optional(),
+        includePeripherals: z.array(PeripheralCategoryEnum).optional(),
       })
       .strict(),
   },

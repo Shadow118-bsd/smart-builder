@@ -116,7 +116,27 @@ export function CartCheckoutPage() {
     const timer = setInterval(() => {
       setQrCountdown((sec) => (sec > 0 ? sec - 1 : 0));
     }, 1000);
-    return () => clearInterval(timer);
+
+    // Poll SePay payment status every 5 seconds while VietQR screen is open
+    const poller = setInterval(() => {
+      apiRequest<OrderView>(`/orders/${activeQrOrder.id}/payment-status`)
+        .then((updated) => {
+          if (updated.paymentStatus === 'PAID') {
+            setActiveQrOrder(null);
+            setCartTab('orders');
+            void queryClient.invalidateQueries({ queryKey: ['orders'] });
+            showToast(`Đã nhận thanh toán VietQR cho đơn ${updated.orderCode}!`);
+          }
+        })
+        .catch(() => {
+          // Ignore transient polling errors
+        });
+    }, 5000);
+
+    return () => {
+      clearInterval(timer);
+      clearInterval(poller);
+    };
   }, [activeQrOrder?.id, activeQrOrder?.paymentStatus]);
 
   const cartQuery = useQuery({
@@ -158,7 +178,7 @@ export function CartCheckoutPage() {
   });
 
   const checkoutMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (selectedCartItemIds: string[]) =>
       apiRequest<OrderView>('/orders', {
         method: 'POST',
         headers: { 'Idempotency-Key': crypto.randomUUID() },
@@ -167,9 +187,13 @@ export function CartCheckoutPage() {
           phone,
           paymentMethod,
           ...(note.trim() ? { note: note.trim() } : {}),
+          ...(selectedCartItemIds.length > 0 && selectedCartItemIds.length < items.length
+            ? { selectedCartItemIds }
+            : {}),
         }),
       }),
     onSuccess: (order) => {
+      setUncheckedKeys({});
       void queryClient.invalidateQueries({ queryKey: ['cart'] });
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
       if (order.paymentMethod === 'BANK_TRANSFER_SEPAY') {
@@ -196,8 +220,11 @@ export function CartCheckoutPage() {
   });
 
   const cancelOrderMutation = useMutation({
-    mutationFn: (orderId: string) =>
-      apiRequest<OrderView>(`/orders/${orderId}/cancel`, { method: 'POST' }),
+    mutationFn: ({ orderId, reason }: { orderId: string; reason?: string }) =>
+      apiRequest<OrderView>(`/orders/${orderId}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify(reason ? { reason } : {}),
+      }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
       void queryClient.invalidateQueries({ queryKey: ['catalog'] });
@@ -209,8 +236,20 @@ export function CartCheckoutPage() {
     },
   });
 
+  const confirmDeliveryMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest<OrderView>(`/orders/${orderId}/confirm-delivery`, { method: 'POST' }),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      setDetailOrder(updated);
+      showToast(`Đã xác nhận nhận đơn ${updated.orderCode} thành công!`);
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể xác nhận đã nhận hàng');
+    },
+  });
+
   const items = cartQuery.data?.items ?? [];
-  const totalAmountVnd = cartQuery.data?.totalAmountVnd ?? 0;
 
   const { bundles, singles } = useMemo(() => {
     const bundleMap = new Map<string, CartItemView[]>();
@@ -241,14 +280,30 @@ export function CartCheckoutPage() {
       if (orderSearch.trim()) {
         const q = orderSearch.trim().toLowerCase();
         const matchCode = o.orderCode.toLowerCase().includes(q);
+        const matchTracking = (o.trackingCode ?? '').toLowerCase().includes(q);
         const matchItem = o.items.some((i) => i.componentNameSnapshot.toLowerCase().includes(q));
-        return matchCode || matchItem;
+        return matchCode || matchTracking || matchItem;
       }
       return true;
     });
   }, [orders, orderFilter, orderSearch]);
 
   const currentCheckoutStep = activeQrOrder ? 2 : cartTab === 'orders' ? 3 : items.length > 0 ? 1 : 0;
+
+  const selectedCartItemIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const b of bundles) {
+      if (!uncheckedKeys[`b:${b.bundleId}`]) {
+        for (const item of b.items) ids.push(item.id);
+      }
+    }
+    for (const s of singles) {
+      if (!uncheckedKeys[`s:${s.id}`]) {
+        ids.push(s.id);
+      }
+    }
+    return ids;
+  }, [bundles, singles, uncheckedKeys]);
 
   function handlePlaceOrder(e: FormEvent) {
     e.preventDefault();
@@ -257,8 +312,11 @@ export function CartCheckoutPage() {
       showToast('Vui lòng đăng nhập tài khoản trước khi xác nhận đặt hàng');
       return;
     }
-    if (items.length === 0) return;
-    checkoutMutation.mutate();
+    if (items.length === 0 || selectedCartItemIds.length === 0) {
+      showToast('Vui lòng chọn ít nhất một sản phẩm trong giỏ để đặt hàng');
+      return;
+    }
+    checkoutMutation.mutate(selectedCartItemIds);
   }
 
   const mins = String(Math.floor(qrCountdown / 60)).padStart(2, '0');
@@ -409,9 +467,15 @@ export function CartCheckoutPage() {
                 Mã đơn <span className="mono font-semibold text-foreground">{activeQrOrder.orderCode}</span> · Kho đã tạm giữ linh kiện cho bạn trong 10 phút
               </p>
             </div>
-            <span className="mono inline-flex items-center gap-1.5 rounded-full bg-[var(--warn-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--warn)]">
+            <span
+              className={`mono inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold ${
+                qrCountdown > 0
+                  ? 'bg-[var(--warn-soft)] text-[var(--warn)]'
+                  : 'bg-[var(--err-soft)] text-[var(--err)]'
+              }`}
+            >
               <Clock size={13} />
-              <span>Giữ chỗ {mins}:{secs}</span>
+              <span>{qrCountdown > 0 ? `Giữ chỗ ${mins}:${secs}` : 'Hết thời gian giữ chỗ'}</span>
             </span>
           </div>
 
@@ -497,7 +561,10 @@ export function CartCheckoutPage() {
                         'Đơn hàng đang chờ thanh toán này sẽ bị hủy và hoàn trả lại tồn kho.',
                       confirmLabel: 'Xác nhận hủy phiên QR',
                       onConfirm: () => {
-                        cancelOrderMutation.mutate(activeQrOrder.id);
+                        cancelOrderMutation.mutate({
+                          orderId: activeQrOrder.id,
+                          reason: 'Khách hàng hủy giữ chỗ thanh toán VietQR',
+                        });
                         setActiveQrOrder(null);
                         setConfirmAction(null);
                       },
@@ -785,7 +852,7 @@ export function CartCheckoutPage() {
               <div className="space-y-2 text-[12.5px]">
                 <div className="flex justify-between text-muted-foreground">
                   <span>Tạm tính ({selectedLineCount} món)</span>
-                  <span className="mono text-foreground">{formatVnd(selectedTotalVnd || totalAmountVnd)}</span>
+                  <span className="mono text-foreground">{formatVnd(selectedTotalVnd)}</span>
                 </div>
                 <div className="flex justify-between text-muted-foreground">
                   <span>Phí lắp ráp &amp; giao hàng</span>
@@ -794,7 +861,7 @@ export function CartCheckoutPage() {
                 <div className="flex items-baseline justify-between border-t border-border/70 pt-2.5 text-[14px] font-semibold">
                   <span className="text-foreground">Tổng thanh toán</span>
                   <span className="mono text-[20px] font-bold text-[var(--accent-text)]">
-                    {formatVnd(selectedTotalVnd || totalAmountVnd)}
+                    {formatVnd(selectedTotalVnd)}
                   </span>
                 </div>
               </div>
@@ -902,7 +969,7 @@ export function CartCheckoutPage() {
                 <Button
                   type="submit"
                   className="h-10 w-full rounded-full font-semibold"
-                  disabled={checkoutMutation.isPending}
+                  disabled={checkoutMutation.isPending || selectedCartItemIds.length === 0}
                 >
                   {paymentMethod === 'BANK_TRANSFER_SEPAY' ? (
                     <QrCode size={15} />
@@ -992,7 +1059,11 @@ export function CartCheckoutPage() {
                 const st = friendlyOrderStatus(order.orderStatus);
                 const pay = friendlyPaymentStatus(order.paymentStatus, order.paymentMethod);
                 const stepIdx = getOrderStepIndex(order.orderStatus);
-                const canCancel = order.orderStatus === 'PENDING_CONFIRMATION';
+                const canCancel =
+                  order.orderStatus === 'PENDING_CONFIRMATION' ||
+                  order.orderStatus === 'CONFIRMED' ||
+                  order.orderStatus === 'ASSEMBLING';
+                const canConfirmDelivery = order.orderStatus === 'SHIPPING';
 
                 return (
                   <div key={order.id} className="rounded-[14px] bg-card p-5">
@@ -1034,13 +1105,41 @@ export function CartCheckoutPage() {
                       </div>
                     )}
 
+                    {/* Shipping tracking strip when carrier/trackingCode available */}
+                    {(order.carrier || order.trackingCode) && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-secondary/55 px-3 py-2 text-[12px] text-muted-foreground">
+                        <Truck size={13} className="shrink-0 text-[var(--accent-text)]" />
+                        <span>
+                          ĐVVC: <strong className="text-foreground">{order.carrier ?? 'Đang cập nhật'}</strong>
+                        </span>
+                        {order.trackingCode && (
+                          <span className="inline-flex items-center gap-1.5">
+                            · Mã vận đơn:{' '}
+                            <strong className="mono text-foreground">{order.trackingCode}</strong>
+                            <button
+                              type="button"
+                              onClick={() => copyText('mã vận đơn', order.trackingCode!)}
+                              className="inline-flex items-center rounded border border-border px-1.5 py-0.5 text-[11px] text-foreground hover:border-primary"
+                            >
+                              <Copy size={11} />
+                            </button>
+                          </span>
+                        )}
+                        {order.eta && (
+                          <span>
+                            · Dự kiến giao: <strong className="text-foreground">{order.eta}</strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
                       <div className="text-muted-foreground">
                         {order.items.length} sản phẩm · Giao tới{' '}
                         <span className="text-foreground">{order.shippingAddress}</span>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => setDetailOrder(order)}
@@ -1049,6 +1148,28 @@ export function CartCheckoutPage() {
                           <Eye size={13} />
                           <span>Theo dõi &amp; Chi tiết</span>
                         </button>
+                        {canConfirmDelivery && (
+                          <button
+                            type="button"
+                            disabled={confirmDeliveryMutation.isPending}
+                            onClick={() =>
+                              setConfirmAction({
+                                title: `Xác nhận đã nhận đơn ${order.orderCode}?`,
+                                description:
+                                  'Xác nhận bạn đã kiểm tra và nhận đầy đủ linh kiện. Đơn hàng sẽ chuyển sang trạng thái Đã giao.',
+                                confirmLabel: 'Đã nhận được hàng',
+                                onConfirm: () => {
+                                  confirmDeliveryMutation.mutate(order.id);
+                                  setConfirmAction(null);
+                                },
+                              })
+                            }
+                            className="inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3 text-[12px] font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+                          >
+                            <Check size={13} />
+                            <span>Đã nhận được hàng</span>
+                          </button>
+                        )}
                         {canCancel && (
                           <button
                             type="button"
@@ -1059,7 +1180,10 @@ export function CartCheckoutPage() {
                                   'Đơn hàng sẽ chuyển sang Đã hủy và tồn kho các linh kiện trong đơn sẽ được hoàn trả tự động.',
                                 confirmLabel: 'Xác nhận hủy đơn',
                                 onConfirm: () => {
-                                  cancelOrderMutation.mutate(order.id);
+                                  cancelOrderMutation.mutate({
+                                    orderId: order.id,
+                                    reason: 'Khách hàng hủy đơn trước khi bàn giao vận chuyển',
+                                  });
                                   setConfirmAction(null);
                                 },
                               })
@@ -1113,6 +1237,105 @@ export function CartCheckoutPage() {
                   </span>
                 </div>
               </div>
+
+              {(detailOrder.carrier || detailOrder.trackingCode) && (
+                <div className="mt-3 rounded-xl border border-border bg-secondary/40 p-3 text-xs">
+                  <div className="font-semibold text-foreground">Thông tin vận chuyển</div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
+                    <span>
+                      Đơn vị: <strong className="text-foreground">{detailOrder.carrier ?? '—'}</strong>
+                    </span>
+                    {detailOrder.trackingCode && (
+                      <span className="inline-flex items-center gap-1">
+                        Mã vận đơn: <strong className="mono text-foreground">{detailOrder.trackingCode}</strong>
+                      </span>
+                    )}
+                    {detailOrder.eta && (
+                      <span>
+                        Dự kiến: <strong className="text-foreground">{detailOrder.eta}</strong>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {detailOrder.statusHistories && detailOrder.statusHistories.length > 0 && (
+                <div className="mt-3 rounded-xl border border-border bg-secondary/40 p-3.5 text-xs">
+                  <div className="mb-2.5 font-semibold text-foreground">Nhật ký tiến độ đơn hàng</div>
+                  <ol className="m-0 flex list-none flex-col gap-2.5 border-l border-border pl-3.5">
+                    {detailOrder.statusHistories.map((h) => {
+                      const info = friendlyOrderStatus(h.toStatus);
+                      return (
+                        <li key={h.id} className="relative">
+                          <span className="absolute top-1 -left-[19px] h-2 w-2 rounded-full bg-primary" />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-foreground">{info.label}</span>
+                            <span className="text-[11px] text-muted-foreground">
+                              {new Date(h.createdAt).toLocaleString('vi-VN')}
+                            </span>
+                          </div>
+                          {h.note && <div className="mt-0.5 text-muted-foreground">{h.note}</div>}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+              )}
+
+              <DialogFooter className="mt-3 flex-wrap gap-2">
+                {(detailOrder.orderStatus === 'PENDING_CONFIRMATION' ||
+                  detailOrder.orderStatus === 'CONFIRMED' ||
+                  detailOrder.orderStatus === 'ASSEMBLING') && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="mr-auto border-[var(--err)]/40 text-[var(--err)] hover:bg-[var(--err-soft)]"
+                    onClick={() =>
+                      setConfirmAction({
+                        title: `Xác nhận hủy đơn ${detailOrder.orderCode}?`,
+                        description:
+                          'Đơn hàng sẽ chuyển sang Đã hủy và tồn kho các linh kiện trong đơn sẽ được hoàn trả tự động.',
+                        confirmLabel: 'Xác nhận hủy đơn',
+                        onConfirm: () => {
+                          cancelOrderMutation.mutate({
+                            orderId: detailOrder.id,
+                            reason: 'Khách hàng hủy đơn trước khi bàn giao vận chuyển',
+                          });
+                          setConfirmAction(null);
+                        },
+                      })
+                    }
+                  >
+                    Hủy đơn
+                  </Button>
+                )}
+                {detailOrder.orderStatus === 'SHIPPING' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={confirmDeliveryMutation.isPending}
+                    onClick={() =>
+                      setConfirmAction({
+                        title: `Xác nhận đã nhận đơn ${detailOrder.orderCode}?`,
+                        description:
+                          'Xác nhận bạn đã kiểm tra và nhận đầy đủ linh kiện. Đơn hàng sẽ chuyển sang trạng thái Đã giao.',
+                        confirmLabel: 'Đã nhận được hàng',
+                        onConfirm: () => {
+                          confirmDeliveryMutation.mutate(detailOrder.id);
+                          setConfirmAction(null);
+                        },
+                      })
+                    }
+                  >
+                    <Check size={13} />
+                    <span>Đã nhận được hàng</span>
+                  </Button>
+                )}
+                <Button type="button" size="sm" variant="outline" onClick={() => setDetailOrder(null)}>
+                  Đóng
+                </Button>
+              </DialogFooter>
             </>
           )}
         </DialogContent>

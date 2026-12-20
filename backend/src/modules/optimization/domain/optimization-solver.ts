@@ -145,11 +145,20 @@ export class OptimizationSolver {
       byCat.set(cat, list);
     }
 
-    // Step 1: DATA_INCOMPLETE_ERROR check
+    // Step 1: DATA_INCOMPLETE_ERROR vs pinned slot incompatibility check
     for (const cat of requiredCats) {
       const list = byCat.get(cat) ?? [];
       if (list.length === 0) {
         if (!throwOnIncomplete) return [];
+        if (pinnedSlots?.[cat]) {
+          throw new UnprocessableAppError(
+            'NO_CATALOG_SOLUTION',
+            cat === 'CPU' && useIgpuMode
+              ? 'Vi xử lý (CPU) bạn đang giữ không có đồ họa tích hợp để chạy chế độ không card rời.'
+              : `Linh kiện bạn đang giữ ở khe ${cat} hiện không phù hợp hoặc đã hết hàng trong kho.`,
+            { incompatiblePinnedCategory: cat },
+          );
+        }
         throw new AppError(
           500,
           'DATA_INCOMPLETE_ERROR',

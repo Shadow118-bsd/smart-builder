@@ -1,3 +1,4 @@
+// Implements: BR-008, BR-009, FR-005, FR-008
 import crypto from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 import {
@@ -10,11 +11,26 @@ import {
 import type { AuthActor } from '../../../shared/http/auth.middleware.js';
 import type { CatalogQueryPort, InventoryPort } from '../../catalog/contracts/index.js';
 import type { BuildHistoryPort } from '../../buildHistory/contracts/index.js';
+import {
+  assertCanCancelOrder,
+  assertCanConfirmDelivery,
+  assertShippingMetadata,
+  assertValidAdminTransition,
+  type OrderStatusValue,
+} from '../domain/order-lifecycle.js';
 import { SepayAdapter } from '../infrastructure/sepay.adapter.js';
 
 export interface CartOwner {
   userId?: string;
   sessionToken?: string;
+}
+
+export interface UpdateOrderStatusInput {
+  status: OrderStatusValue;
+  carrier?: string;
+  trackingCode?: string;
+  eta?: string;
+  note?: string;
 }
 
 function isPrismaUniqueError(err: unknown): boolean {
@@ -25,6 +41,23 @@ function isPrismaUniqueError(err: unknown): boolean {
       (err as { code?: string }).code === 'P2002',
   );
 }
+
+const ORDER_STATUS_VI: Record<OrderStatusValue, string> = {
+  PENDING_CONFIRMATION: 'Chờ xác nhận',
+  CONFIRMED: 'Đã xác nhận',
+  ASSEMBLING: 'Đang lắp ráp & kiểm tra',
+  SHIPPING: 'Đang giao hàng',
+  DELIVERED: 'Đã giao hàng',
+  CANCELLED: 'Đã hủy',
+};
+
+const ORDER_DETAIL_INCLUDE = {
+  items: true,
+  paymentTransactions: true,
+  statusHistories: {
+    orderBy: { createdAt: 'asc' as const },
+  },
+};
 
 export class CommerceService {
   constructor(
@@ -37,9 +70,59 @@ export class CommerceService {
 
   private async getOrCreateCart(owner: CartOwner) {
     if (owner.userId) {
-      const existing = await this.prisma.cart.findUnique({ where: { userId: owner.userId } });
-      if (existing) return existing;
-      return this.prisma.cart.create({ data: { userId: owner.userId } });
+      let userCart = await this.prisma.cart.findUnique({ where: { userId: owner.userId } });
+      if (!userCart) {
+        userCart = await this.prisma.cart.create({ data: { userId: owner.userId } });
+      }
+
+      // Seamlessly merge guest session cart into user cart upon login
+      if (owner.sessionToken && owner.sessionToken !== 'guest-default-session') {
+        const guestCart = await this.prisma.cart.findUnique({
+          where: { sessionToken: owner.sessionToken },
+          include: { items: true },
+        });
+        if (guestCart && guestCart.id !== userCart.id) {
+          if (guestCart.items.length > 0) {
+            await this.prisma.$transaction(async (tx) => {
+              const existingUserItems = await tx.cartItem.findMany({
+                where: { cartId: userCart!.id },
+              });
+              for (const gItem of guestCart.items) {
+                const match = existingUserItems.find(
+                  (uItem) =>
+                    uItem.componentId === gItem.componentId &&
+                    (uItem.bundleBuildId ?? null) === (gItem.bundleBuildId ?? null),
+                );
+                if (match) {
+                  await tx.cartItem.update({
+                    where: { id: match.id },
+                    data: {
+                      quantity: Math.min(20, match.quantity + gItem.quantity),
+                      unitPriceSnapshotVnd: gItem.unitPriceSnapshotVnd,
+                    },
+                  });
+                } else {
+                  await tx.cartItem.create({
+                    data: {
+                      cartId: userCart!.id,
+                      componentId: gItem.componentId,
+                      quantity: gItem.quantity,
+                      bundleBuildId: gItem.bundleBuildId,
+                      unitPriceSnapshotVnd: gItem.unitPriceSnapshotVnd,
+                    },
+                  });
+                }
+              }
+              await tx.cartItem.deleteMany({ where: { cartId: guestCart.id } });
+              await tx.cart.delete({ where: { id: guestCart.id } });
+            });
+          } else {
+            await this.prisma.cart.delete({ where: { id: guestCart.id } }).catch(() => {});
+          }
+        }
+      }
+
+      return userCart;
     }
     if (owner.sessionToken) {
       const existing = await this.prisma.cart.findUnique({ where: { sessionToken: owner.sessionToken } });
@@ -75,6 +158,7 @@ export class CommerceService {
               name: part.name,
               brand: part.brand,
               category: part.category,
+              slotGroup: part.slotGroup,
               imageUrl: part.imageUrl,
               stockQuantity: part.stockQuantity,
             }
@@ -153,6 +237,7 @@ export class CommerceService {
     return this.getCart(owner);
   }
 
+  // Implements: BR-008 (3-tier build revalidate-on-export with newPriceVnd & exact quantity)
   async exportBuildToCart(
     owner: CartOwner,
     buildId: string,
@@ -183,20 +268,21 @@ export class CommerceService {
 
     const cart = await this.getOrCreateCart(owner);
     for (const item of reval.priceChanges) {
+      const qtyToAdd = Math.max(1, item.quantity ?? 1);
       const existing = await this.prisma.cartItem.findFirst({
         where: { cartId: cart.id, componentId: item.componentId, bundleBuildId: buildId },
       });
       if (existing) {
         await this.prisma.cartItem.update({
           where: { id: existing.id },
-          data: { quantity: existing.quantity + (item.quantity ?? 1), unitPriceSnapshotVnd: item.newPriceVnd },
+          data: { quantity: existing.quantity + qtyToAdd, unitPriceSnapshotVnd: item.newPriceVnd },
         });
       } else {
         await this.prisma.cartItem.create({
           data: {
             cartId: cart.id,
             componentId: item.componentId,
-            quantity: item.quantity ?? 1,
+            quantity: qtyToAdd,
             bundleBuildId: buildId,
             unitPriceSnapshotVnd: item.newPriceVnd,
           },
@@ -251,6 +337,7 @@ export class CommerceService {
     return this.getCart(owner);
   }
 
+  // Implements: BR-008, BR-009 (ACID order creation + atomic stock reserve + initial OrderStatusHistory)
   async createOrder(
     userId: string,
     idempotencyKey: string,
@@ -259,6 +346,7 @@ export class CommerceService {
       phone: string;
       paymentMethod: 'COD' | 'BANK_TRANSFER_SEPAY';
       note?: string;
+      selectedCartItemIds?: string[];
     },
   ) {
     if (!idempotencyKey || idempotencyKey.trim().length < 8) {
@@ -280,9 +368,19 @@ export class CommerceService {
             throw new UnprocessableAppError('EMPTY_CART', 'Giỏ hàng hiện đang trống');
           }
 
-          // Aggregate quantities by componentId so concurrent/same-part checks are exact
+          const selectedSet =
+            input.selectedCartItemIds && input.selectedCartItemIds.length > 0
+              ? new Set(input.selectedCartItemIds)
+              : null;
+          const itemsToOrder = selectedSet
+            ? cart.items.filter((item) => selectedSet.has(item.id))
+            : cart.items;
+          if (itemsToOrder.length === 0) {
+            throw new UnprocessableAppError('EMPTY_CART', 'Vui lòng chọn ít nhất một sản phẩm để đặt hàng');
+          }
+
           const qtyByComponent = new Map<string, number>();
-          for (const item of cart.items) {
+          for (const item of itemsToOrder) {
             qtyByComponent.set(item.componentId, (qtyByComponent.get(item.componentId) ?? 0) + item.quantity);
           }
 
@@ -340,11 +438,29 @@ export class CommerceService {
               items: {
                 createMany: { data: orderItemsData },
               },
+              statusHistories: {
+                create: {
+                  fromStatus: null,
+                  toStatus: 'PENDING_CONFIRMATION',
+                  actorId: userId,
+                  actorRole: 'USER',
+                  note:
+                    input.paymentMethod === 'BANK_TRANSFER_SEPAY'
+                      ? 'Khách hàng khởi tạo đơn hàng thanh toán VietQR (giữ kho 10 phút)'
+                      : 'Khách hàng đặt đơn hàng thanh toán khi nhận (COD)',
+                },
+              },
             },
-            include: { items: true },
+            include: ORDER_DETAIL_INCLUDE,
           });
 
-          await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
+          if (selectedSet) {
+            await tx.cartItem.deleteMany({
+              where: { cartId: cart.id, id: { in: itemsToOrder.map((i) => i.id) } },
+            });
+          } else {
+            await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
+          }
           await tx.idempotencyKey.update({
             where: { key: idempotencyKey },
             data: { status: 'COMPLETED', responseJson: JSON.stringify(createdOrder) },
@@ -371,7 +487,7 @@ export class CommerceService {
   async listOrders(actor: AuthActor) {
     return this.prisma.order.findMany({
       where: actor.role === 'ADMIN' ? {} : { userId: actor.id },
-      include: { items: true, paymentTransactions: true },
+      include: ORDER_DETAIL_INCLUDE,
       orderBy: { createdAt: 'desc' },
     });
   }
@@ -379,7 +495,7 @@ export class CommerceService {
   async getOrder(actor: AuthActor, orderId: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { items: true, paymentTransactions: true },
+      include: ORDER_DETAIL_INCLUDE,
     });
     if (!order) throw new NotFoundAppError('ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
     if (order.userId !== actor.id && actor.role !== 'ADMIN') {
@@ -421,6 +537,9 @@ export class CommerceService {
     if (!order) {
       return { matched: false, reason: 'ORDER_NOT_FOUND' };
     }
+    if (order.orderStatus === 'CANCELLED') {
+      return { matched: false, reason: 'ORDER_CANCELLED' };
+    }
     if (Math.round(payload.transferAmount) < order.totalAmountVnd) {
       return { matched: false, reason: 'AMOUNT_LESS_THAN_ORDER_TOTAL' };
     }
@@ -457,10 +576,34 @@ export class CommerceService {
             provider: txData.provider,
           },
         });
+
+        const existing =
+          typeof tx.order.findUnique === 'function'
+            ? await tx.order.findUnique({ where: { id: orderId } })
+            : null;
+        const shouldConfirm = !existing || existing.orderStatus === 'PENDING_CONFIRMATION';
+
         await tx.order.update({
           where: { id: orderId },
-          data: { paymentStatus: 'PAID' },
+          data: shouldConfirm
+            ? { paymentStatus: 'PAID', orderStatus: 'CONFIRMED' }
+            : { paymentStatus: 'PAID' },
         });
+
+        if (shouldConfirm && tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+          await tx.orderStatusHistory.create({
+            data: {
+              orderId,
+              fromStatus: 'PENDING_CONFIRMATION',
+              toStatus: 'CONFIRMED',
+              actorRole: 'SYSTEM',
+              note:
+                txData.provider === 'DEV_SIMULATE'
+                  ? 'Ghi nhận thanh toán VietQR (chế độ demo) và tự động xác nhận đơn'
+                  : 'Hệ thống SePay xác nhận thanh toán VietQR thành công',
+            },
+          });
+        }
       });
       return { duplicate: false };
     } catch (err: unknown) {
@@ -471,32 +614,119 @@ export class CommerceService {
     }
   }
 
-  async cancelOrder(actor: AuthActor, orderId: string) {
+  // Implements: BR-009, FR-008 (Cancel allowed in PENDING_CONFIRMATION, CONFIRMED, ASSEMBLING + Atomic stock release)
+  async cancelOrder(actor: AuthActor, orderId: string, reason?: string) {
     const order = await this.getOrder(actor, orderId);
-    if (order.orderStatus !== 'PENDING_CONFIRMATION') {
-      throw new ConflictAppError('ORDER_CANNOT_CANCEL', 'Chỉ có thể hủy đơn khi đang chờ xác nhận');
-    }
+    const currentStatus = order.orderStatus as OrderStatusValue;
+    assertCanCancelOrder(currentStatus);
 
     return this.prisma.$transaction(async (tx) => {
       await this.inventory.releaseStock(tx, order.id);
+      if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: order.id,
+            fromStatus: currentStatus,
+            toStatus: 'CANCELLED',
+            actorId: actor.id,
+            actorRole: actor.role,
+            note: reason?.trim() || (actor.role === 'ADMIN' ? 'Quản trị viên hủy đơn hàng' : 'Khách hàng yêu cầu hủy đơn'),
+          },
+        });
+      }
       return tx.order.update({
         where: { id: order.id },
         data: { orderStatus: 'CANCELLED' },
-        include: { items: true },
+        include: ORDER_DETAIL_INCLUDE,
       });
     });
   }
 
-  async confirmOrderAdmin(orderId: string) {
+  // Implements: BR-009, FR-008 (Customer confirms delivery when order is SHIPPING -> DELIVERED)
+  async confirmDelivery(actor: AuthActor, orderId: string) {
+    const order = await this.getOrder(actor, orderId);
+    const currentStatus = order.orderStatus as OrderStatusValue;
+    assertCanConfirmDelivery(currentStatus);
+
+    return this.prisma.$transaction(async (tx) => {
+      if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: order.id,
+            fromStatus: currentStatus,
+            toStatus: 'DELIVERED',
+            actorId: actor.id,
+            actorRole: actor.role,
+            note: 'Khách hàng xác nhận đã nhận đủ hàng',
+          },
+        });
+      }
+      return tx.order.update({
+        where: { id: order.id },
+        data: { orderStatus: 'DELIVERED' },
+        include: ORDER_DETAIL_INCLUDE,
+      });
+    });
+  }
+
+  // Implements: BR-009, FR-006, FR-008 (Admin 6-status transition with shipping info & atomic stock release on cancel)
+  async updateOrderStatusAdmin(actor: AuthActor, orderId: string, input: UpdateOrderStatusInput) {
     const order = await this.prisma.order.findUnique({ where: { id: orderId } });
     if (!order) throw new NotFoundAppError('ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
-    if (order.orderStatus === 'CANCELLED') {
-      throw new ConflictAppError('ORDER_CANCELLED', 'Đơn hàng đã bị hủy');
+
+    const currentStatus = order.orderStatus as OrderStatusValue;
+    assertValidAdminTransition(currentStatus, input.status);
+
+    if (input.status === 'SHIPPING') {
+      assertShippingMetadata(input);
     }
-    return this.prisma.order.update({
-      where: { id: orderId },
-      data: { orderStatus: 'CONFIRMED' },
-      include: { items: true },
+
+    return this.prisma.$transaction(async (tx) => {
+      if (input.status === 'CANCELLED') {
+        await this.inventory.releaseStock(tx, order.id);
+      }
+
+      if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: order.id,
+            fromStatus: currentStatus,
+            toStatus: input.status,
+            actorId: actor.id,
+            actorRole: 'ADMIN',
+            note:
+              input.note?.trim() ||
+              (input.status === 'SHIPPING'
+                ? `Bàn giao vận chuyển ${input.carrier} (${input.trackingCode}), dự kiến ${input.eta}`
+                : `Quản trị viên cập nhật trạng thái: ${ORDER_STATUS_VI[input.status]}`),
+          },
+        });
+      }
+
+      return tx.order.update({
+        where: { id: order.id },
+        data: {
+          orderStatus: input.status,
+          ...(input.carrier !== undefined ? { carrier: input.carrier.trim() || null } : {}),
+          ...(input.trackingCode !== undefined ? { trackingCode: input.trackingCode.trim() || null } : {}),
+          ...(input.eta !== undefined ? { eta: input.eta.trim() || null } : {}),
+        },
+        include: ORDER_DETAIL_INCLUDE,
+      });
+    });
+  }
+
+  // Backward-compatible shortcut for POST /api/orders/:id/confirm
+  async confirmOrderAdmin(orderId: string, actor?: AuthActor) {
+    const adminActor: AuthActor = actor ?? {
+      id: 'admin',
+      email: 'admin@smartpc.example',
+      fullName: 'Admin',
+      role: 'ADMIN',
+    };
+    return this.updateOrderStatusAdmin(adminActor, orderId, {
+      status: 'CONFIRMED',
+      note: 'Quản trị viên xác nhận đơn hàng',
     });
   }
 }

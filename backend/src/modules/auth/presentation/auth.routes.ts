@@ -1,3 +1,4 @@
+// Implements: FR-009
 import { Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
@@ -11,6 +12,8 @@ const RegisterSchema = z
     email: z.string().email(),
     password: z.string().min(6).max(128),
     fullName: z.string().trim().min(2).max(100),
+    phone: z.string().trim().min(8).max(20).optional(),
+    defaultAddress: z.string().trim().min(5).max(300).optional(),
   })
   .strict();
 
@@ -18,6 +21,17 @@ const LoginSchema = z
   .object({
     email: z.string().email(),
     password: z.string().min(1).max(128),
+  })
+  .strict();
+
+const UpdateProfileSchema = z
+  .object({
+    fullName: z.string().trim().min(2).max(100).optional(),
+    name: z.string().trim().min(2).max(100).optional(),
+    phone: z.string().trim().max(20).nullable().optional(),
+    defaultAddress: z.string().trim().max(300).nullable().optional(),
+    currentPassword: z.string().min(1).max(128).optional(),
+    newPassword: z.string().min(8).max(128).optional(),
   })
   .strict();
 
@@ -43,8 +57,22 @@ export function createAuthRouter(prisma: PrismaClient) {
     }
   });
 
-  router.get('/me', requireAuth, (req, res) => {
-    return sendOk(res, { user: req.actor });
+  router.get('/me', requireAuth, async (req, res, next) => {
+    try {
+      const result = await service.getProfile(req.actor!.id);
+      return sendOk(res, result);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.patch('/me', requireAuth, validateBody(UpdateProfileSchema), async (req, res, next) => {
+    try {
+      const result = await service.updateProfile(req.actor!.id, req.body);
+      return sendOk(res, result);
+    } catch (err) {
+      return next(err);
+    }
   });
 
   return router;

@@ -8,7 +8,7 @@ import { logger } from './shared/infrastructure/logger.js';
 import { errorMiddleware } from './shared/http/error.middleware.js';
 import { createAuthRouter } from './modules/auth/index.js';
 import { createCatalogRouter } from './modules/catalog/index.js';
-import { createCompatibilityRouter, CompatibilityEngine } from './modules/compatibility/index.js';
+import { createCompatibilityRouter } from './modules/compatibility/index.js';
 import { createRecommendationsRouter } from './modules/requirement/presentation/recommendations.routes.js';
 import { createBuildsRouter } from './modules/buildHistory/index.js';
 import {
@@ -18,9 +18,6 @@ import {
   createWebhooksRouter,
 } from './modules/commerce/index.js';
 import { createAiAssistantRouter } from './modules/aiAssistant/index.js';
-import { createUpgradeRouter, UpgradeService } from './modules/upgrade/index.js';
-import { PrismaCatalogRepository } from './modules/catalog/index.js';
-import { ScoringEngine } from './modules/scoring/index.js';
 
 export interface AppOptions {
   prisma: PrismaClient;
@@ -57,13 +54,6 @@ export function createApp({ prisma, isShuttingDown }: AppOptions) {
   app.use('/api/admin/orders', createAdminOrdersRouter(prisma));
   app.use('/api/webhooks', createWebhooksRouter(prisma));
   app.use('/api/assistant', createAiAssistantRouter(prisma));
-  const compatibility = new CompatibilityEngine();
-  const scoring = new ScoringEngine();
-  app.use('/api/upgrades', createUpgradeRouter(new UpgradeService(
-    new PrismaCatalogRepository(prisma),
-    (build) => compatibility.evaluate(build),
-    (build) => scoring.score(build),
-  )));
 
   app.use(errorMiddleware);
   return app;

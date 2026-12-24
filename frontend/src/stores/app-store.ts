@@ -13,7 +13,6 @@ export type PageTab =
   | 'storefront'
   | 'configurator'
   | 'workbench'
-  | 'upgrade'
   | 'compare'
   | 'saved'
   | 'cart'

@@ -17,7 +17,7 @@ export type PageTab =
   | 'saved'
   | 'cart'
   | 'admin';
-export type AdminSection = 'overview' | 'inventory' | 'orders';
+export type AdminSection = 'overview' | 'inventory' | 'workloads' | 'orders';
 export type ThemeMode = 'dark' | 'light';
 
 export interface AuthUser {
@@ -78,7 +78,7 @@ interface AppState {
   setChatOpen: (open: boolean) => void;
   setAuthModalOpen: (open: boolean) => void;
   setProfileModalOpen: (open: boolean) => void;
-  setAuth: (token: string, user: AuthUser) => void;
+  setAuth: (token: string, user: AuthUser, rememberMe?: boolean) => void;
   updateUserProfile: (patch: Partial<Pick<AuthUser, 'fullName' | 'phone' | 'defaultAddress'>>) => void;
   logout: () => void;
   setActiveBuild: (buildId: string | null) => void;
@@ -106,9 +106,32 @@ const storedSession =
     : 'demo-cart-session';
 
 const storedTheme: ThemeMode =
-  typeof window !== 'undefined' && window.localStorage.getItem('spcb_theme') === 'light'
-    ? 'light'
-    : 'dark';
+  typeof window !== 'undefined' && window.localStorage.getItem('spcb_theme_v2') === 'dark'
+    ? 'dark'
+    : 'light';
+
+interface StoredAuthPayload {
+  token: string;
+  user: AuthUser;
+}
+
+function readStoredAuth(): StoredAuthPayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw =
+      window.localStorage.getItem('spcb_auth') ?? window.sessionStorage.getItem('spcb_auth');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredAuthPayload>;
+    if (parsed && typeof parsed.token === 'string' && parsed.user?.id) {
+      return { token: parsed.token, user: parsed.user };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const initialAuth = readStoredAuth();
 
 function syncHtmlTheme(theme: ThemeMode) {
   if (typeof document === 'undefined') return;
@@ -158,8 +181,8 @@ export const useAppStore = create<AppState>((set) => ({
   authModalOpen: false,
   profileModalOpen: false,
   cartTab: 'cart',
-  token: null,
-  user: null,
+  token: initialAuth?.token ?? null,
+  user: initialAuth?.user ?? null,
   cartSessionToken: storedSession,
   activeBuildId: null,
   recentBuilds: [],
@@ -178,7 +201,7 @@ export const useAppStore = create<AppState>((set) => ({
     set((s) => {
       const next: ThemeMode = s.theme === 'dark' ? 'light' : 'dark';
       if (typeof window !== 'undefined') {
-        window.localStorage.setItem('spcb_theme', next);
+        window.localStorage.setItem('spcb_theme_v2', next);
       }
       syncHtmlTheme(next);
       return { theme: next };
@@ -191,21 +214,39 @@ export const useAppStore = create<AppState>((set) => ({
   setChatOpen: (chatOpen) => set({ chatOpen }),
   setAuthModalOpen: (authModalOpen) => set({ authModalOpen }),
   setProfileModalOpen: (profileModalOpen) => set({ profileModalOpen }),
-  setAuth: (token, user) =>
+  setAuth: (token, user, rememberMe = true) => {
+    const normalizedUser: AuthUser = {
+      ...user,
+      phone: user.phone ?? '0909 123 456',
+      defaultAddress: user.defaultAddress ?? '268 Lý Thường Kiệt, Quận 10, TP.HCM',
+    };
+    if (typeof window !== 'undefined') {
+      const payload = JSON.stringify({ token, user: normalizedUser });
+      if (rememberMe) {
+        window.localStorage.setItem('spcb_auth', payload);
+        window.sessionStorage.removeItem('spcb_auth');
+      } else {
+        window.sessionStorage.setItem('spcb_auth', payload);
+        window.localStorage.removeItem('spcb_auth');
+      }
+    }
     set({
       token,
-      user: {
-        ...user,
-        phone: user.phone ?? '0909 123 456',
-        defaultAddress: user.defaultAddress ?? '268 Lý Thường Kiệt, Quận 10, TP.HCM',
-      },
+      user: normalizedUser,
       authModalOpen: false,
-    }),
+    });
+  },
   updateUserProfile: (patch) =>
     set((s) => ({
       user: s.user ? { ...s.user, ...patch } : null,
     })),
-  logout: () => set({ token: null, user: null, profileModalOpen: false }),
+  logout: () => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem('spcb_auth');
+      window.sessionStorage.removeItem('spcb_auth');
+    }
+    set({ token: null, user: null, profileModalOpen: false });
+  },
   setActiveBuild: (activeBuildId) => set({ activeBuildId }),
   setRecentBuilds: (recentBuilds) =>
     set({

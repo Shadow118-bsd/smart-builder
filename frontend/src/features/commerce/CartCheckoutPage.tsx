@@ -14,6 +14,7 @@ import {
   PackageCheck,
   Plus,
   QrCode,
+  RotateCcw,
   Search,
   ShieldCheck,
   ShoppingBag,
@@ -81,6 +82,7 @@ export function CartCheckoutPage() {
   const queryClient = useQueryClient();
   const { user, cartTab, setCartTab, setAuthModalOpen, setActivePage, showToast } = useAppStore();
 
+  const [recipientName, setRecipientName] = useState(user?.fullName || '');
   const [shippingAddress, setShippingAddress] = useState(
     user?.defaultAddress || '268 Lý Thường Kiệt, Quận 10, TP.HCM',
   );
@@ -89,6 +91,7 @@ export function CartCheckoutPage() {
   const [paymentMethod, setPaymentMethod] = useState<'COD' | 'BANK_TRANSFER_SEPAY'>('BANK_TRANSFER_SEPAY');
   const [activeQrOrder, setActiveQrOrder] = useState<OrderView | null>(null);
   const [qrCountdown, setQrCountdown] = useState(600);
+  const [checkingSepay, setCheckingSepay] = useState(false);
   const [expandedBundles, setExpandedBundles] = useState<Record<string, boolean>>({});
   const [uncheckedKeys, setUncheckedKeys] = useState<Record<string, boolean>>({});
   const [orderFilter, setOrderFilter] = useState<string>('ALL');
@@ -105,6 +108,7 @@ export function CartCheckoutPage() {
 
   // Sync checkout fields with user's Profile edits
   useEffect(() => {
+    if (user?.fullName) setRecipientName(user.fullName);
     if (user?.phone) setPhone(user.phone);
     if (user?.defaultAddress) setShippingAddress(user.defaultAddress);
     if (!user) setActiveQrOrder(null);
@@ -178,20 +182,27 @@ export function CartCheckoutPage() {
   });
 
   const checkoutMutation = useMutation({
-    mutationFn: (selectedCartItemIds: string[]) =>
-      apiRequest<OrderView>('/orders', {
+    mutationFn: (selectedCartItemIds: string[]) => {
+      const trimmedRecipient = recipientName.trim();
+      const baseNote = note.trim();
+      const mergedNote =
+        trimmedRecipient && trimmedRecipient !== (user?.fullName ?? '').trim()
+          ? `[Người nhận: ${trimmedRecipient}]${baseNote ? ` ${baseNote}` : ''}`
+          : baseNote;
+      return apiRequest<OrderView>('/orders', {
         method: 'POST',
         headers: { 'Idempotency-Key': crypto.randomUUID() },
         body: JSON.stringify({
           shippingAddress,
           phone,
           paymentMethod,
-          ...(note.trim() ? { note: note.trim() } : {}),
+          ...(mergedNote ? { note: mergedNote } : {}),
           ...(selectedCartItemIds.length > 0 && selectedCartItemIds.length < items.length
             ? { selectedCartItemIds }
             : {}),
         }),
-      }),
+      });
+    },
     onSuccess: (order) => {
       setUncheckedKeys({});
       void queryClient.invalidateQueries({ queryKey: ['cart'] });
@@ -362,94 +373,42 @@ export function CartCheckoutPage() {
   }
 
   return (
-    <div className="flex flex-col gap-5">
-      {/* Borderless Top Bar: Segmented Switch Left + 4-Step Checkout Stepper Right */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-1">
-        <div className="inline-flex gap-0.5 rounded-[8px] border border-border bg-secondary p-[3px]">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveQrOrder(null);
-              setCartTab('cart');
-            }}
-            className={`h-[32px] rounded-[6px] px-3.5 text-[12.5px] transition-all ${
-              cartTab === 'cart' && !activeQrOrder
-                ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                : 'font-medium text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            Giỏ hàng hiện tại ({items.reduce((s, i) => s + i.quantity, 0)})
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveQrOrder(null);
-              setCartTab('orders');
-            }}
-            className={`h-[32px] rounded-[6px] px-3.5 text-[12.5px] transition-all ${
-              cartTab === 'orders' && !activeQrOrder
-                ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                : 'font-medium text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            Đơn hàng của tôi ({orders.length})
-          </button>
-        </div>
-
-        {/* 4-Step Checkout Progress (.u444-st) */}
-        <ol className="m-0 flex min-w-[300px] list-none items-start gap-2 p-0 sm:min-w-[360px]">
-          {['Giỏ hàng', 'Thanh toán', 'VietQR', 'Theo dõi'].map((label, idx) => {
-            const done = idx < currentCheckoutStep;
-            const current = idx === currentCheckoutStep;
-            return (
-              <li key={label} className="relative flex flex-1 flex-col items-center gap-1">
-                <div className="flex w-full items-center">
-                  {idx > 0 && (
-                    <div
-                      className={`h-[2px] flex-1 rounded-full transition-colors ${
-                        idx <= currentCheckoutStep ? 'bg-primary' : 'bg-border'
-                      }`}
-                    />
-                  )}
-                  <span
-                    className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-[11.5px] font-bold transition-all ${
-                      done
-                        ? 'bg-primary text-primary-foreground'
-                        : current
-                          ? 'bg-card text-[var(--accent-text)] ring-2 ring-primary'
-                          : 'bg-card text-muted-foreground ring-1 ring-input'
-                    }`}
-                  >
-                    {done ? <Check size={13} strokeWidth={3} /> : idx + 1}
-                  </span>
-                  {idx < 3 && (
-                    <div
-                      className={`h-[2px] flex-1 rounded-full transition-colors ${
-                        idx < currentCheckoutStep ? 'bg-primary' : 'bg-border'
-                      }`}
-                    />
-                  )}
-                </div>
-                <span
-                  className={`text-[11px] whitespace-nowrap ${
-                    current
-                      ? 'font-semibold text-foreground'
-                      : done
-                        ? 'font-medium text-[var(--fg-2)]'
-                        : 'text-muted-foreground'
-                  }`}
-                >
-                  {label}
-                </span>
-              </li>
-            );
-          })}
-        </ol>
+    <div className="mx-auto flex max-w-[1440px] flex-col gap-6 px-6 py-7 lg:px-10">
+      {/* Minimalist Underline Tabs (Matches MinimalCartOrdersScreen 1:1 — removed 4-circle stepper) */}
+      <div className="flex items-center gap-6 border-b border-border pb-4 text-[14px]">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveQrOrder(null);
+            setCartTab('cart');
+          }}
+          className={`border-0 bg-transparent p-0 font-semibold transition-colors ${
+            cartTab === 'cart' && !activeQrOrder
+              ? 'text-foreground'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          Giỏ hàng hiện tại ({items.reduce((s, i) => s + i.quantity, 0)})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveQrOrder(null);
+            setCartTab('orders');
+          }}
+          className={`border-0 bg-transparent p-0 font-semibold transition-colors ${
+            cartTab === 'orders' && !activeQrOrder
+              ? 'text-foreground'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          Đơn hàng của tôi ({orders.length})
+        </button>
       </div>
 
-      {/* Dedicated VietQR 10:00 Payment Screen (.vietqr-screen) */}
+      {/* Dedicated VietQR 10:00 Payment Screen */}
       {activeQrOrder ? (
-        <div className="mx-auto w-full max-w-[820px] overflow-hidden rounded-[14px] bg-card">
+        <div className="mx-auto w-full max-w-3xl overflow-hidden rounded-2xl border border-border bg-card">
           {/* Depleting Timer Progress Bar (.vietqr-timer-track) */}
           <div className="h-1 w-full bg-secondary">
             <div
@@ -496,10 +455,35 @@ export function CartCheckoutPage() {
             </div>
 
             <div className="flex flex-col gap-4">
-              <div className="divide-y divide-border/70 border-y border-border/70 text-[13px]">
-                {[
-                  { label: 'Ngân hàng thụ hưởng', value: 'MBBank · Quân Đội', copyVal: 'MBBank' },
-                  { label: 'Số tài khoản', value: '0987 6543 2100', copyVal: '098765432100', mono: true },
+              {(() => {
+                const bank = activeQrOrder.sepayBankInfo;
+                const bankRows: Array<{
+                  label: string;
+                  value: string;
+                  copyVal: string;
+                  mono?: boolean;
+                  accent?: boolean;
+                }> = [
+                  {
+                    label: 'Ngân hàng thụ hưởng',
+                    value: bank?.bankCode || 'MBBank',
+                    copyVal: bank?.bankCode || 'MBBank',
+                  },
+                  {
+                    label: 'Số tài khoản',
+                    value: bank?.accountNumber || 'Chưa cấu hình SEPAY_ACCOUNT_NUMBER',
+                    copyVal: bank?.accountNumber || '',
+                    mono: Boolean(bank?.accountNumber),
+                  },
+                  ...(bank?.accountName
+                    ? [
+                        {
+                          label: 'Chủ tài khoản',
+                          value: bank.accountName,
+                          copyVal: bank.accountName,
+                        },
+                      ]
+                    : []),
                   {
                     label: 'Số tiền chính xác',
                     value: formatVnd(activeQrOrder.totalAmountVnd),
@@ -513,42 +497,86 @@ export function CartCheckoutPage() {
                     copyVal: activeQrOrder.orderCode,
                     mono: true,
                   },
-                ].map((row) => (
-                  <div key={row.label} className="flex items-center justify-between gap-3 py-2.5">
-                    <span className="text-muted-foreground">{row.label}</span>
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`${row.mono ? 'mono' : ''} ${
-                          row.accent
-                            ? 'text-[15px] font-bold text-[var(--accent-text)]'
-                            : 'font-semibold text-foreground'
-                        }`}
-                      >
-                        {row.value}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyText(row.label, row.copyVal)}
-                        className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground transition-colors hover:border-primary"
-                      >
-                        <Copy size={11} />
-                        <span>Sao chép</span>
-                      </button>
-                    </div>
+                ];
+                return (
+                  <div className="divide-y divide-border/70 border-y border-border/70 text-[13px]">
+                    {bankRows.map((row) => (
+                      <div key={row.label} className="flex items-center justify-between gap-3 py-2.5">
+                        <span className="text-muted-foreground">{row.label}</span>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`${row.mono ? 'mono' : ''} ${
+                              row.accent
+                                ? 'text-[15px] font-bold text-foreground'
+                                : 'font-semibold text-foreground'
+                            }`}
+                          >
+                            {row.value}
+                          </span>
+                          {row.copyVal && (
+                            <button
+                              type="button"
+                              onClick={() => copyText(row.label, row.copyVal)}
+                              className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground transition-colors hover:border-primary"
+                            >
+                              <Copy size={11} />
+                              <span>Sao chép</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                );
+              })()}
+
+              <div className="flex items-center gap-2.5 rounded-xl bg-secondary px-3.5 py-2.5 text-[12px] text-[var(--fg-2)]">
+                <span className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--ok)]" />
+                <span>Đang lắng nghe thông báo từ SePay (tự động kiểm tra mỗi 5 giây)...</span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
                 <Button
                   type="button"
-                  disabled={simulatePaidMutation.isPending}
-                  onClick={() => simulatePaidMutation.mutate(activeQrOrder.id)}
-                  className="flex-1 rounded-full font-semibold"
+                  variant={activeQrOrder.sepayBankInfo?.configured ? 'default' : 'outline'}
+                  disabled={checkingSepay}
+                  className="rounded-full"
+                  onClick={async () => {
+                    setCheckingSepay(true);
+                    try {
+                      const updated = await apiRequest<OrderView>(
+                        `/orders/${activeQrOrder.id}/payment-status`,
+                      );
+                      if (updated.paymentStatus === 'PAID') {
+                        setActiveQrOrder(null);
+                        setCartTab('orders');
+                        void queryClient.invalidateQueries({ queryKey: ['orders'] });
+                        showToast(`Đã nhận thanh toán VietQR cho đơn ${updated.orderCode}!`);
+                      } else {
+                        showToast('Chưa ghi nhận giao dịch mới từ SePay, vui lòng thử lại sau vài giây.');
+                      }
+                    } catch {
+                      showToast('Không thể kiểm tra trạng thái thanh toán lúc này.');
+                    } finally {
+                      setCheckingSepay(false);
+                    }
+                  }}
                 >
-                  <CheckCircle2 size={15} />
-                  <span>Xác nhận đã chuyển khoản (Giả lập Dev)</span>
+                  <RotateCcw size={14} className={checkingSepay ? 'animate-spin' : ''} />
+                  <span>{checkingSepay ? 'Đang kiểm tra...' : 'Kiểm tra thanh toán ngay'}</span>
                 </Button>
+
+                {!activeQrOrder.sepayBankInfo?.configured && (
+                  <Button
+                    type="button"
+                    disabled={simulatePaidMutation.isPending}
+                    onClick={() => simulatePaidMutation.mutate(activeQrOrder.id)}
+                    className="flex-1 rounded-full font-semibold"
+                  >
+                    <CheckCircle2 size={15} />
+                    <span>Xác nhận đã chuyển khoản (Giả lập Dev)</span>
+                  </Button>
+                )}
 
                 <Button
                   type="button"
@@ -597,9 +625,9 @@ export function CartCheckoutPage() {
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[1.38fr_1fr]">
-            {/* Left Column: Flat Hairline Cart List + Select All Bar */}
-            <div className="overflow-hidden rounded-[14px] bg-card">
+          <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-12">
+            {/* Left 7/12: Flat Hairline Cart List */}
+            <div className="overflow-hidden lg:col-span-7">
               <div className="flex items-center justify-between gap-3 border-b border-border/70 px-[18px] py-3.5 text-[13px]">
                 <label className="inline-flex cursor-pointer items-center gap-2.5 font-medium text-foreground">
                   <input
@@ -835,10 +863,10 @@ export function CartCheckoutPage() {
               </div>
             </div>
 
-            {/* Right Sticky Column: Borderless Checkout Summary + Compact 2-Column Payment Selector */}
+            {/* Right 5/12 Sticky Checkout Surface */}
             <form
               onSubmit={handlePlaceOrder}
-              className="flex flex-col gap-4 rounded-[14px] bg-card p-5 lg:sticky lg:top-20"
+              className="flex flex-col gap-4 rounded-2xl bg-secondary p-6 lg:sticky lg:top-20 lg:col-span-5"
             >
               <div className="flex items-center justify-between border-b border-border/70 pb-3">
                 <h2 className="m-0 text-[15px] font-semibold text-foreground">
@@ -867,17 +895,32 @@ export function CartCheckoutPage() {
               </div>
 
               <div className="space-y-2.5">
-                <div>
-                  <label className="field-label" htmlFor="chk-phone">
-                    Số điện thoại nhận hàng
-                  </label>
-                  <Input
-                    id="chk-phone"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    required
-                    className="h-9 bg-background text-[13px]"
-                  />
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label className="field-label" htmlFor="chk-recipient">
+                      Họ tên người nhận
+                    </label>
+                    <Input
+                      id="chk-recipient"
+                      value={recipientName}
+                      onChange={(e) => setRecipientName(e.target.value)}
+                      placeholder="Họ và tên người nhận"
+                      required
+                      className="h-9 bg-background text-[13px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="chk-phone">
+                      Số điện thoại nhận hàng
+                    </label>
+                    <Input
+                      id="chk-phone"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      required
+                      className="h-9 bg-background text-[13px]"
+                    />
+                  </div>
                 </div>
                 <div>
                   <label className="field-label" htmlFor="chk-address">

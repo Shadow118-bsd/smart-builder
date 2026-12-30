@@ -1,12 +1,16 @@
 // Implements: BR-007, FR-002, FR-004
 import type {
   ComponentCategory,
+  ExpansionComponentCategory,
   PeripheralComponentCategory,
 } from '../../catalog/contracts/index.js';
 import type { BuildSnapshotDto } from '../../buildHistory/contracts/index.js';
 import type {
+  AddonRequestSpec,
   BudgetSplitSummary,
   BudgetTradeoffOption,
+  ExperienceFilterSpecs,
+  SurplusAdvice,
 } from '../../optimization/index.js';
 import type { ObjectivePolicy } from '../../scoring/index.js';
 
@@ -37,8 +41,12 @@ export interface RequirementState {
   objectivePolicy: ObjectivePolicy;
   needsMonitor?: boolean;
   useIgpu?: boolean;
+  includeAddons: ExpansionComponentCategory[];
+  addonSpecs?: AddonRequestSpec[];
   includePeripherals: PeripheralComponentCategory[];
+  experienceFilters?: ExperienceFilterSpecs;
   pinnedSlots: Partial<Record<ComponentCategory, string>>;
+  mentionedPartIds?: string[];
   softPreferences: {
     preferredBrand?: string;
     colorTheme?: 'BLACK' | 'WHITE' | 'SILVER' | 'ANY';
@@ -78,7 +86,63 @@ export interface RequirementOverrideInput {
   objectivePolicy?: ObjectivePolicy;
   needsMonitor?: boolean;
   useIgpu?: boolean;
+  includeAddons?: ExpansionComponentCategory[];
+  addonSpecs?: AddonRequestSpec[];
   includePeripherals?: PeripheralComponentCategory[];
+  experienceFilters?: ExperienceFilterSpecs;
+  pinnedSlots?: Partial<Record<ComponentCategory, string>>;
+  clearPinnedSlots?: boolean;
+}
+
+export interface AuditFindingDto {
+  componentId: string;
+  componentName: string;
+  category: ComponentCategory;
+  severity: 'ERROR' | 'WARN' | 'INFO';
+  code: string;
+  reason: string;
+  recommendation: string;
+}
+
+export interface AuditFactSheetDto {
+  workloadId: string;
+  workloadName: string;
+  budgetVnd: number;
+  mentionedParts: Array<{
+    id: string;
+    name: string;
+    category: ComponentCategory;
+    priceVnd: number;
+  }>;
+  findings: AuditFindingDto[];
+  compatibleMentionSlots: Partial<Record<ComponentCategory, string>>;
+  keepMentionsEstimatedTotalVnd?: number;
+  keepMentionsBudgetGapVnd?: number;
+  hasHardConflict: boolean;
+}
+
+export interface SalesAdvisoryOptionDto {
+  id: 'KEEP_MENTIONS' | 'TECH_RECOMMENDED';
+  title: string;
+  subtitle: string;
+  estimatedTotalVnd?: number;
+  budgetGapVnd?: number;
+  requirementOverride: RequirementOverrideInput;
+}
+
+export interface SalesAdvisoryDto {
+  hasFindings: boolean;
+  summaryText: string;
+  source: 'GEMINI' | 'FACT_RENDERER';
+  findings: AuditFindingDto[];
+  options: SalesAdvisoryOptionDto[];
+}
+
+export interface SuggestedAction {
+  id: string;
+  label: string;
+  userMessage: string;
+  requirementOverride: RequirementOverrideInput;
 }
 
 export interface ProposedChangeCard {
@@ -113,8 +177,12 @@ export interface ActionableChatResponse {
   interviewQuestion?: InterviewQuestion | null;
   build?: BuildSnapshotDto;
   budgetSplit?: BudgetSplitSummary | null;
+  suggestedActions?: SuggestedAction[];
   tradeoffOptions?: BudgetTradeoffOption[];
   budgetDeficitVnd?: number;
+  advisoryNotes?: string[];
+  salesAdvisory?: SalesAdvisoryDto | null;
+  surplusAdvice?: SurplusAdvice | null;
 }
 
 export interface ConversationRecord {
@@ -133,6 +201,9 @@ export interface ConversationStorePort {
 export interface HybridSolveResult {
   build: BuildSnapshotDto;
   budgetSplit: BudgetSplitSummary | null;
+  suggestedActions?: SuggestedAction[];
+  advisoryNotes?: string[];
+  surplusAdvice?: SurplusAdvice | null;
 }
 
 export interface HybridSolverPort {

@@ -18,6 +18,21 @@ const SafeImageUrlSchema = z
     'imageUrl phải là đường dẫn nội bộ /assets/ hoặc https:// hợp lệ',
   );
 
+const BenchmarkProfileSchema = z
+  .object({
+    singleCoreIndex: z.number().positive().max(300).optional(),
+    multiCoreIndex: z.number().positive().max(400).optional(),
+    igpuIndex: z.number().min(0).max(200).optional(),
+    gaming1080pIndex: z.number().positive().max(300).optional(),
+    gaming1440pIndex: z.number().positive().max(300).optional(),
+    creatorComputeIndex: z.number().positive().max(300).optional(),
+    hasCuda: z.boolean().optional(),
+    hasHardwareAv1: z.boolean().optional(),
+    confidence: z.enum(['MEASURED', 'ESTIMATED']).default('MEASURED'),
+    sourceSummary: z.string().trim().min(1).max(200).default('Admin Verified'),
+  })
+  .strict();
+
 export const ImportComponentItemSchema = z
   .object({
     externalSku: z.string().trim().min(2).max(64),
@@ -53,6 +68,9 @@ export const ImportComponentItemSchema = z
     ramSlots: z.number().int().positive().nullable().optional(),
     ramSticks: z.number().int().positive().nullable().optional(),
     ramCapacityGb: z.number().int().positive().nullable().optional(),
+    ramSpeedMhz: z.number().int().positive().nullable().optional(),
+    casLatency: z.number().int().positive().nullable().optional(),
+    isEcc: z.boolean().nullable().optional(),
     formFactor: z.string().trim().nullable().optional(),
     supportedFormFactors: z.array(z.string()).optional(),
     psuWattage: z.number().int().positive().nullable().optional(),
@@ -88,6 +106,7 @@ export const ImportComponentItemSchema = z
     benchmarkScore: z.number().int().positive().nullable().optional(),
     benchmarkSource: z.string().nullable().optional(),
     benchmarkVersion: z.string().nullable().optional(),
+    benchmarkProfile: BenchmarkProfileSchema.nullable().optional(),
     isEstimated: z.boolean().optional(),
     estimationMethod: z.string().nullable().optional(),
     referenceComponentId: z.string().nullable().optional(),
@@ -115,6 +134,8 @@ const NUMERIC_CSV_FIELDS = new Set([
   'ramSlots',
   'ramSticks',
   'ramCapacityGb',
+  'ramSpeedMhz',
+  'casLatency',
   'psuWattage',
   'pcie8PinCount',
   'eps8PinCount',
@@ -142,6 +163,7 @@ const BOOLEAN_CSV_FIELDS = new Set([
   'has12vhpwr',
   'hasIntegratedGpu',
   'hasIntegratedWifi',
+  'isEcc',
   'isEstimated',
 ]);
 
@@ -319,7 +341,10 @@ export class CatalogSourceAdapter {
 
       // Load verified CPU/GPU peers once if any incoming item needs automatic benchmark resolution
       const needsAutoBenchmark = items.some(
-        (item) => (item.category === 'CPU' || item.category === 'GPU') && item.benchmarkScore == null,
+        (item) =>
+          (item.category === 'CPU' || item.category === 'GPU') &&
+          item.benchmarkScore == null &&
+          !item.benchmarkProfile,
       );
       let peers: BenchmarkPeer[] = [];
       if (needsAutoBenchmark && typeof client.component.findMany === 'function') {
@@ -335,9 +360,13 @@ export class CatalogSourceAdapter {
           id: r.id,
           externalSku: r.externalSku,
           name: r.name,
+          brand: r.brand,
           category: r.category,
           priceVnd: r.priceVnd,
+          vramGb: r.vramGb,
+          tdpWatts: r.tdpWatts,
           benchmarkScore: r.benchmarkScore,
+          benchmarkProfile: (r.benchmarkProfileJson as BenchmarkPeer['benchmarkProfile']) ?? null,
           isEstimated: r.isEstimated,
         }));
       }
@@ -350,18 +379,27 @@ export class CatalogSourceAdapter {
         const canonicalSlotGroup = getCategorySlotGroup(item.category);
 
         const shouldAutoResolve =
-          (item.category === 'CPU' || item.category === 'GPU') && item.benchmarkScore == null;
+          (item.category === 'CPU' || item.category === 'GPU') &&
+          (item.benchmarkScore == null || Boolean(item.benchmarkProfile));
         const resolved = shouldAutoResolve
           ? this.benchmarkResolver.resolve(
               {
                 name: item.name,
+                brand: item.brand,
                 category: item.category,
                 priceVnd: item.priceVnd,
+                vramGb: item.vramGb,
+                tdpWatts: item.tdpWatts,
                 hasIntegratedGpu: item.hasIntegratedGpu,
+                overrideProfile: item.benchmarkProfile ?? null,
               },
               peers,
             )
           : null;
+
+        const nextProfile = resolved
+          ? (resolved.benchmarkProfile ?? null)
+          : (item.benchmarkProfile ?? null);
 
         const data = {
           name: item.name,
@@ -381,6 +419,9 @@ export class CatalogSourceAdapter {
           ramSlots: item.ramSlots ?? null,
           ramSticks: item.ramSticks ?? null,
           ramCapacityGb: item.ramCapacityGb ?? null,
+          ramSpeedMhz: item.ramSpeedMhz ?? null,
+          casLatency: item.casLatency ?? null,
+          isEcc: item.isEcc ?? null,
           formFactor: item.formFactor ?? null,
           supportedFormFactors: item.supportedFormFactors ?? [],
           psuWattage: item.psuWattage ?? null,
@@ -418,6 +459,9 @@ export class CatalogSourceAdapter {
           benchmarkScore: resolved ? resolved.benchmarkScore : (item.benchmarkScore ?? null),
           benchmarkSource: resolved ? resolved.benchmarkSource : (item.benchmarkSource ?? null),
           benchmarkVersion: resolved ? resolved.benchmarkVersion : (item.benchmarkVersion ?? null),
+          benchmarkProfileJson: nextProfile
+            ? (nextProfile as unknown as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
           isEstimated: resolved ? resolved.isEstimated : (item.isEstimated ?? false),
           estimationMethod: resolved ? resolved.estimationMethod : (item.estimationMethod ?? null),
           referenceComponentId: resolved

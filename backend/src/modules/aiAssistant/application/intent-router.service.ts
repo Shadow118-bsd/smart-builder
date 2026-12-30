@@ -1,15 +1,23 @@
 // Implements: BR-007, BR-010, FR-002, FR-004
 import { AppError } from '../../../shared/errors/app-error.js';
-import type { ComponentCategory } from '../../catalog/contracts/index.js';
+import type {
+  ComponentCategory,
+  ComponentRecord,
+  WorkloadRecord,
+} from '../../catalog/contracts/index.js';
 import type { BudgetTradeoffOption } from '../../optimization/index.js';
+import type { ParsedIntentResult } from '../infrastructure/llm.adapter.js';
 import type {
   ActionableChatResponse,
+  AuditFactSheetDto,
   ConversationStorePort,
   HybridSolverPort,
   InterviewAnswerInput,
   QuickActionType,
   RequirementOverrideInput,
   RequirementState,
+  SalesAdvisoryDto,
+  SalesAdvisoryOptionDto,
 } from '../contracts/index.js';
 import {
   applyInterviewAnswer,
@@ -19,9 +27,11 @@ import {
   DEFAULT_WORKLOAD_ID,
   extractMultiSlotRequirements,
   getNextInterviewQuestion,
+  resolveMentionedParts,
   sanitizeCustomerCopy,
   WORKLOAD_DISPLAY_LABELS,
 } from '../domain/requirement-state.js';
+import { AdvisoryAuditService } from '../domain/advisory-audit.service.js';
 import {
   AgentOrchestratorService,
   extractProposalsFromToolOutputs,
@@ -31,6 +41,17 @@ import type { ToolExecutorService } from './tool-executor.service.js';
 export interface IntentRouterHybridDeps {
   conversations: ConversationStorePort;
   solver: HybridSolverPort;
+  listWorkloads?: () => Promise<WorkloadRecord[]>;
+  listComponents?: () => Promise<ComponentRecord[]>;
+  advisoryAudit?: AdvisoryAuditService;
+  generateSalesAdvisory?: (input: {
+    userMessage: string;
+    factSheet: AuditFactSheetDto;
+  }) => Promise<{ summaryText: string; source: 'GEMINI' | 'FACT_RENDERER' }>;
+  parseIntentFallback?: (input: {
+    userMessage: string;
+    workloads: Array<{ id: string; name: string; description: string }>;
+  }) => Promise<ParsedIntentResult | null>;
 }
 
 export interface HandleChatInput {
@@ -140,7 +161,8 @@ export class IntentRouterService {
       conv.requirementState = createDefaultRequirementState();
       conv.activeBuildId = null;
       conv.messages = [];
-      const firstQuestion = getNextInterviewQuestion(conv.requirementState);
+      const dynamicWorkloads = hybrid.listWorkloads ? await hybrid.listWorkloads() : undefined;
+      const firstQuestion = getNextInterviewQuestion(conv.requirementState, dynamicWorkloads);
       const replyText =
         'Đã làm mới cuộc trò chuyện. Bạn muốn chọn bộ máy cho nhu cầu chính nào và tầm ngân sách bao nhiêu?';
       conv.messages.push({ role: 'assistant', text: replyText, createdAt: new Date().toISOString() });
@@ -169,7 +191,10 @@ export class IntentRouterService {
     }
 
     if (input.requirementOverride) {
-      state = applyRequirementOverride(state, input.requirementOverride);
+      state = {
+        ...applyRequirementOverride(state, input.requirementOverride),
+        mentionedPartIds: undefined,
+      };
       state.interviewCompleted = true;
       shouldHandleHybrid = true;
     }
@@ -191,11 +216,85 @@ export class IntentRouterService {
       if (extracted.isReset) {
         conv.activeBuildId = null;
       }
+      state = extracted.extractedFields.length > 0 || extracted.isReset ? extracted.nextState : state;
+      changeNotes = [...extracted.changeNotes];
+
       if (extracted.extractedFields.length > 0 || extracted.isReset) {
-        state = extracted.nextState;
-        changeNotes = extracted.changeNotes;
         shouldHandleHybrid = true;
-      } else if (!conv.activeBuildId && !input.activeBuildId) {
+      }
+
+      // Resolve mentioned hardware parts from natural customer messages (zero-tech entity resolution)
+      let mentionedParts: ComponentRecord[] = [];
+      if (!extracted.isReset && hybrid.listComponents && input.message.trim().length >= 3) {
+        const allActive = await hybrid.listComponents();
+        mentionedParts = resolveMentionedParts(input.message, allActive);
+        if (mentionedParts.length > 0) {
+          state = {
+            ...state,
+            mentionedPartIds: mentionedParts.map((p) => p.id),
+          };
+          changeNotes.push(`nhận diện linh kiện: ${mentionedParts.map((p) => p.name).join(', ')}`);
+          shouldHandleHybrid = true;
+        } else if (state.mentionedPartIds && state.mentionedPartIds.length > 0) {
+          // Clear previous turn's mentions so unrelated follow-up messages don't replay stale advisory
+          state = {
+            ...state,
+            mentionedPartIds: undefined,
+          };
+        }
+      } else if (state.mentionedPartIds && state.mentionedPartIds.length > 0) {
+        state = {
+          ...state,
+          mentionedPartIds: undefined,
+        };
+      }
+
+      // Layer 1 Neuro-Symbolic Fallback: only call LLM intent parser when Regex missed intent on a natural sentence
+      const needsLlmParse =
+        Boolean(hybrid.parseIntentFallback) &&
+        !extracted.isReset &&
+        input.message.trim().length >= 8 &&
+        (extracted.extractedFields.length === 0 ||
+          (!state.workloadId && input.message.trim().length >= 20));
+
+      if (needsLlmParse) {
+        const workloadsList = hybrid.listWorkloads ? await hybrid.listWorkloads() : [];
+        const llmParsed = await hybrid.parseIntentFallback!({
+          userMessage: input.message,
+          workloads: workloadsList.map((w) => ({
+            id: w.id,
+            name: w.name,
+            description: w.description,
+          })),
+        });
+        if (llmParsed) {
+          state = applyRequirementOverride(state, {
+            budgetVnd: llmParsed.budgetVnd,
+            workloadId: llmParsed.workloadId,
+            objectivePolicy: llmParsed.objectivePolicy,
+            useIgpu: llmParsed.useIgpu,
+            needsMonitor: llmParsed.needsMonitor,
+            includeAddons: llmParsed.includeAddons,
+            includePeripherals: llmParsed.includePeripherals,
+          });
+          if (llmParsed.preferredBrand) {
+            state.softPreferences.preferredBrand = llmParsed.preferredBrand;
+          }
+          if (llmParsed.colorTheme) {
+            state.softPreferences.colorTheme = llmParsed.colorTheme;
+          }
+          if (llmParsed.workloadId) {
+            const matched = workloadsList.find((w) => w.id === llmParsed.workloadId);
+            if (matched) changeNotes.push(`hiểu nhu cầu ${matched.name}`);
+          }
+          if (llmParsed.budgetVnd) {
+            changeNotes.push(`ngân sách khoảng ${Math.round(llmParsed.budgetVnd / 1_000_000)} triệu`);
+          }
+          shouldHandleHybrid = true;
+        }
+      }
+
+      if (!shouldHandleHybrid && !conv.activeBuildId && !input.activeBuildId) {
         // User greeted / asked generically with no active build yet -> start Adaptive Interview
         shouldHandleHybrid = true;
       }
@@ -215,12 +314,14 @@ export class IntentRouterService {
 
     // Decide whether to ask the next adaptive interview question or solve now
     const hasCoreSpec = Boolean(state.workloadId && state.budgetVnd);
+    const shouldFetchWorkloads = Boolean(hybrid.listWorkloads);
+    const dynamicWorkloads = shouldFetchWorkloads ? await hybrid.listWorkloads!() : undefined;
     const nextQuestion =
       input.requirementOverride || input.skipInterview
         ? null
         : hasCoreSpec && state.interviewCompleted
           ? null
-          : getNextInterviewQuestion(state);
+          : getNextInterviewQuestion(state, dynamicWorkloads);
 
     // If user typed a multi-slot prompt that already includes both workload and budget (e.g. "25tr gaming 2K"),
     // skip remaining optional question only if monitor was also mentioned; otherwise ask 1 quick monitor question unless skipped.
@@ -248,7 +349,7 @@ export class IntentRouterService {
     }
 
     // Ready to solve fresh 3-tier build
-    const finalizedState: RequirementState = {
+    let finalizedState: RequirementState = {
       ...state,
       budgetVnd: state.budgetVnd ?? DEFAULT_BUDGET_VND,
       workloadId: state.workloadId ?? DEFAULT_WORKLOAD_ID,
@@ -256,23 +357,132 @@ export class IntentRouterService {
       interviewCompleted: true,
     };
 
+    // Pre-Solve 3-Layer Consultative Advisory Audit when customer mentioned specific components
+    let salesAdvisory: SalesAdvisoryDto | null = null;
+    if (
+      !input.requirementOverride?.pinnedSlots &&
+      !input.requirementOverride?.clearPinnedSlots &&
+      hybrid.listComponents &&
+      finalizedState.mentionedPartIds &&
+      finalizedState.mentionedPartIds.length > 0
+    ) {
+      const allActive = await hybrid.listComponents();
+      const byId = new Map(allActive.map((c) => [c.id, c]));
+      const mentionedParts = finalizedState.mentionedPartIds
+        .map((id) => byId.get(id))
+        .filter((p): p is ComponentRecord => Boolean(p));
+
+      const targetWl =
+        dynamicWorkloads?.find((w) => w.id === finalizedState.workloadId) ??
+        dynamicWorkloads?.[0];
+
+      if (mentionedParts.length > 0 && targetWl) {
+        const auditSvc = hybrid.advisoryAudit ?? new AdvisoryAuditService();
+        const factSheet = auditSvc.audit({
+          mentionedParts,
+          state: finalizedState,
+          workload: targetWl,
+          activeComponents: allActive,
+          budgetVnd: finalizedState.budgetVnd ?? DEFAULT_BUDGET_VND,
+        });
+
+        if (factSheet.findings.length === 0) {
+          // 0 issues -> honor 100% of mentioned parts directly!
+          finalizedState = {
+            ...finalizedState,
+            pinnedSlots: { ...finalizedState.pinnedSlots, ...factSheet.compatibleMentionSlots },
+          };
+        } else {
+          const advisoryUserMessage = input.message.trim() || 'Tư vấn theo linh kiện đã nhắc';
+          const rendered = hybrid.generateSalesAdvisory
+            ? await hybrid.generateSalesAdvisory({ userMessage: advisoryUserMessage, factSheet })
+            : {
+                summaryText: factSheet.findings
+                  .map((f) => `• ${f.reason} ${f.recommendation}`)
+                  .join('\n'),
+                source: 'FACT_RENDERER' as const,
+              };
+
+          const keepGap = factSheet.keepMentionsBudgetGapVnd ?? 0;
+          const keepBudget =
+            keepGap > 0
+              ? (factSheet.keepMentionsEstimatedTotalVnd ?? finalizedState.budgetVnd)
+              : finalizedState.budgetVnd;
+
+          const options: SalesAdvisoryOptionDto[] = [
+            {
+              id: 'TECH_RECOMMENDED',
+              title: 'Áp dụng phương án kỹ thuật viên khuyên dùng',
+              subtitle: `Tối ưu cân bằng & đúng nhu cầu "${targetWl.name}" trong ngân sách ${((finalizedState.budgetVnd ?? DEFAULT_BUDGET_VND) / 1_000_000).toFixed(1).replace('.0', '')} triệu.`,
+              requirementOverride: {
+                clearPinnedSlots: true,
+                budgetVnd: finalizedState.budgetVnd,
+                workloadId: finalizedState.workloadId,
+              },
+            },
+            {
+              id: 'KEEP_MENTIONS',
+              title: factSheet.hasHardConflict
+                ? 'Giữ các món tương thích bạn đã nhắc'
+                : 'Giữ 100% món bạn đã nhắc',
+              subtitle:
+                keepGap > 0
+                  ? `Cần nâng ngân sách lên khoảng ${((keepBudget ?? 0) / 1_000_000).toFixed(1).replace('.0', '')} triệu (+${(keepGap / 1_000_000).toFixed(1).replace('.0', '')} triệu).`
+                  : 'Chấp nhận lưu ý kỹ thuật và tự động lắp các khe còn lại cho khớp.',
+              estimatedTotalVnd: factSheet.keepMentionsEstimatedTotalVnd,
+              budgetGapVnd: keepGap,
+              requirementOverride: {
+                clearPinnedSlots: true,
+                pinnedSlots: factSheet.compatibleMentionSlots,
+                budgetVnd: keepBudget,
+                workloadId: finalizedState.workloadId,
+              },
+            },
+          ];
+
+          salesAdvisory = {
+            hasFindings: true,
+            summaryText: sanitizeCustomerCopy(rendered.summaryText),
+            source: rendered.source,
+            findings: factSheet.findings,
+            options,
+          };
+
+          // Solve default recommended build right away (without pinning problematic parts)
+          finalizedState = {
+            ...finalizedState,
+            pinnedSlots: {},
+          };
+        }
+      }
+    }
+
     try {
       const solved = await hybrid.solver.solveFromRequirement({
         userId: input.userId,
         state: finalizedState,
       });
 
+      // Mentions are single-solve inputs; clear them after consuming so later text turns don't replay advisory
+      finalizedState = {
+        ...finalizedState,
+        mentionedPartIds: undefined,
+      };
       conv.requirementState = finalizedState;
       conv.activeBuildId = solved.build.id;
 
+      const targetWlId = finalizedState.workloadId ?? DEFAULT_WORKLOAD_ID;
+      const matchedDynamicWl = dynamicWorkloads?.find((w) => w.id === targetWlId);
       const workloadName =
-        WORKLOAD_DISPLAY_LABELS[finalizedState.workloadId ?? DEFAULT_WORKLOAD_ID] ?? 'nhu cầu đã chọn';
+        matchedDynamicWl?.name ?? WORKLOAD_DISPLAY_LABELS[targetWlId] ?? targetWlId;
       const hasMon = solved.build.slots.some((s) => s.category === 'MONITOR');
-      const replyText = sanitizeCustomerCopy(
-        changeNotes.length > 0
-          ? `Tôi đã ${changeNotes.join(', ')} và cập nhật cấu hình tối ưu ở khung bên phải.`
-          : `Tôi đã chọn trọn bộ ${hasMon ? 'thùng PC kèm màn hình ' : ''}phù hợp cho ${workloadName} trong tầm ngân sách của bạn. Bạn có thể xem chi tiết linh kiện và hiệu năng ước lượng ở khung bên phải.`,
-      );
+      const replyText = salesAdvisory
+        ? salesAdvisory.summaryText
+        : sanitizeCustomerCopy(
+            changeNotes.length > 0
+              ? `Tôi đã ${changeNotes.join(', ')} và cập nhật cấu hình tối ưu ở khung bên phải.`
+              : `Tôi đã chọn trọn bộ ${hasMon ? 'thùng PC kèm màn hình ' : ''}phù hợp cho ${workloadName} trong tầm ngân sách của bạn. Bạn có thể xem chi tiết linh kiện và hiệu năng ước lượng ở khung bên phải.`,
+          );
 
       conv.messages.push({ role: 'assistant', text: replyText, createdAt: new Date().toISOString() });
       await hybrid.conversations.save(conv);
@@ -280,7 +490,7 @@ export class IntentRouterService {
       return {
         conversationId: input.conversationId,
         routeUsed: 'HYBRID_SOLVE',
-        llmCallsCount: 0,
+        llmCallsCount: salesAdvisory?.source === 'GEMINI' ? 1 : 0,
         stepsExecuted: 1,
         loopAborted: false,
         replyText,
@@ -290,12 +500,22 @@ export class IntentRouterService {
         interviewQuestion: null,
         build: solved.build,
         budgetSplit: solved.budgetSplit,
+        suggestedActions: solved.suggestedActions ?? [],
+        ...(solved.advisoryNotes && solved.advisoryNotes.length > 0
+          ? { advisoryNotes: solved.advisoryNotes }
+          : {}),
+        ...(salesAdvisory ? { salesAdvisory } : {}),
+        ...(solved.surplusAdvice ? { surplusAdvice: solved.surplusAdvice } : {}),
       };
     } catch (err: unknown) {
       if (err instanceof AppError && err.code === 'BUDGET_EXCEEDED') {
         const details = (err.details ?? {}) as {
           deficitVnd?: number;
           tradeoffOptions?: BudgetTradeoffOption[];
+        };
+        finalizedState = {
+          ...finalizedState,
+          mentionedPartIds: undefined,
         };
         conv.requirementState = finalizedState;
         const replyText = sanitizeCustomerCopy(

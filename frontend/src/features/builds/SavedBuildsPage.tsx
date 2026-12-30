@@ -284,28 +284,28 @@ export function SavedBuildsPage() {
   }
 
   return (
-    <div className="flex flex-col gap-5 pb-16">
-      {/* Clean Borderless Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="mx-auto flex max-w-[1440px] flex-col gap-5 px-6 py-7 pb-16 lg:px-10">
+      {/* Clean Hairline Header */}
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4">
         <div>
-          <h1 className="m-0 text-[20px] font-semibold tracking-tight text-foreground">
-            Cấu hình đã lưu <span className="mono text-[15px] font-normal text-muted-foreground">({items.length})</span>
+          <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+            Thư viện cá nhân
+          </div>
+          <h1 className="mt-1 mb-0 text-[24px] font-semibold tracking-[-0.03em] text-foreground">
+            Cấu hình đã lưu <span className="mono text-[16px] font-normal text-muted-foreground">({items.length})</span>
           </h1>
-          <p className="mt-0.5 mb-0 text-[13px] text-muted-foreground">
-            Bấm <strong>So sánh</strong> trên 2–3 bộ để đối chiếu tại chỗ, hoặc bấm icon mắt để xem thông số &amp; ghi chú chi tiết.
-          </p>
         </div>
         <button
           type="button"
           onClick={() => setActivePage('configurator')}
-          className="inline-flex h-[34px] items-center rounded-full border border-input bg-card px-4 text-[12.5px] font-medium text-foreground transition-colors hover:border-primary"
+          className="inline-flex h-9 items-center rounded-full border-0 bg-primary px-4 text-[12.5px] font-semibold text-primary-foreground transition-opacity hover:opacity-85"
         >
           + Tạo cấu hình mới
         </button>
       </div>
 
-      {/* Compact Borderless Cards Matching preview.html */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+      {/* Flat Hairline Saved Builds List (Matches MinimalSavedScreen 1:1) */}
+      <div>
         {items.map((item) => {
           const isInCompare = compareBuildIds.includes(item.buildId);
           const reval = revalidatedByBuildId[item.buildId];
@@ -317,7 +317,7 @@ export function SavedBuildsPage() {
           return (
             <article
               key={item.id}
-              className="flex flex-col justify-between gap-4 rounded-[14px] bg-card p-5 transition-colors hover:bg-card/95"
+              className="flex flex-col justify-between gap-4 border-b border-border py-5"
             >
               <div>
                 {/* Top row: Title + Compare pill */}

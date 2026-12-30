@@ -27,6 +27,13 @@ export interface WorkloadMetrics {
   bottleneckSide: 'CPU' | 'GPU' | 'BALANCED';
 }
 
+export interface BudgetAllocationBreakdown {
+  cpuPct: number;
+  gpuPct: number;
+  platformPct: number;
+  peripheralsPct: number;
+}
+
 export interface ScoreBreakdown {
   sPerf: number;
   sValue: number;
@@ -34,12 +41,17 @@ export interface ScoreBreakdown {
   sOverall: number;
   sQuiet: number;
   sUpgrade: number;
+  sBalance?: number;
   psuLoadPercent: number | null;
   hasEstimatedBenchmark: boolean;
   benchmarkStatus?: 'FULL' | 'PARTIAL_LIVE';
   pcTotalPriceVnd?: number;
   peripheralsTotalPriceVnd?: number;
   metrics?: WorkloadMetrics;
+  rationale?: string;
+  pros?: string[];
+  tradeoffs?: string[];
+  budgetAllocation?: BudgetAllocationBreakdown;
 }
 
 export interface ScoringInput {
@@ -56,6 +68,7 @@ export interface ScoringInput {
   peripherals?: ComponentRecord[];
   workload: WorkloadRecord;
   softPreferences?: SoftPreferences;
+  targetBudgetVnd?: number;
 }
 
 export interface PartialScoringInput {
@@ -72,4 +85,5 @@ export interface PartialScoringInput {
   peripherals?: ComponentRecord[];
   workload: WorkloadRecord;
   softPreferences?: SoftPreferences;
+  targetBudgetVnd?: number;
 }

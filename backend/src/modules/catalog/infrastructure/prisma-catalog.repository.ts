@@ -4,10 +4,33 @@ import type {
   CatalogFilter,
   CatalogQueryPort,
   ComponentRecord,
+  CreateWorkloadInput,
+  HardwareBenchmarkProfileDto,
   InventoryPort,
   StockReserveItem,
+  UpdateWorkloadInput,
   WorkloadRecord,
 } from '../contracts/index.js';
+
+function parseBenchmarkProfileJson(raw: unknown): HardwareBenchmarkProfileDto | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const confidence = obj.confidence === 'MEASURED' || obj.confidence === 'ESTIMATED'
+    ? obj.confidence
+    : 'ESTIMATED';
+  return {
+    ...(typeof obj.singleCoreIndex === 'number' ? { singleCoreIndex: obj.singleCoreIndex } : {}),
+    ...(typeof obj.multiCoreIndex === 'number' ? { multiCoreIndex: obj.multiCoreIndex } : {}),
+    ...(typeof obj.igpuIndex === 'number' ? { igpuIndex: obj.igpuIndex } : {}),
+    ...(typeof obj.gaming1080pIndex === 'number' ? { gaming1080pIndex: obj.gaming1080pIndex } : {}),
+    ...(typeof obj.gaming1440pIndex === 'number' ? { gaming1440pIndex: obj.gaming1440pIndex } : {}),
+    ...(typeof obj.creatorComputeIndex === 'number' ? { creatorComputeIndex: obj.creatorComputeIndex } : {}),
+    ...(typeof obj.hasCuda === 'boolean' ? { hasCuda: obj.hasCuda } : {}),
+    ...(typeof obj.hasHardwareAv1 === 'boolean' ? { hasHardwareAv1: obj.hasHardwareAv1 } : {}),
+    confidence,
+    sourceSummary: typeof obj.sourceSummary === 'string' ? obj.sourceSummary : 'DB benchmark profile',
+  };
+}
 
 export function mapComponent(row: Component): ComponentRecord {
   return {
@@ -31,6 +54,9 @@ export function mapComponent(row: Component): ComponentRecord {
     ramSlots: row.ramSlots,
     ramSticks: row.ramSticks,
     ramCapacityGb: row.ramCapacityGb,
+    ramSpeedMhz: row.ramSpeedMhz,
+    casLatency: row.casLatency,
+    isEcc: row.isEcc,
     formFactor: row.formFactor,
     supportedFormFactors: row.supportedFormFactors,
     psuWattage: row.psuWattage,
@@ -66,6 +92,7 @@ export function mapComponent(row: Component): ComponentRecord {
     benchmarkScore: row.benchmarkScore,
     benchmarkSource: row.benchmarkSource,
     benchmarkVersion: row.benchmarkVersion,
+    benchmarkProfile: parseBenchmarkProfileJson(row.benchmarkProfileJson),
     isEstimated: row.isEstimated,
     estimationMethod: row.estimationMethod,
     referenceComponentId: row.referenceComponentId,
@@ -140,6 +167,38 @@ export class PrismaCatalogRepository implements CatalogQueryPort, InventoryPort 
   async listWorkloads(): Promise<WorkloadRecord[]> {
     const rows = await this.prisma.workload.findMany({ orderBy: { id: 'asc' } });
     return rows.map(mapWorkload);
+  }
+
+  async createWorkload(data: CreateWorkloadInput): Promise<WorkloadRecord> {
+    try {
+      const created = await this.prisma.workload.create({ data });
+      return mapWorkload(created);
+    } catch (err: unknown) {
+      if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'P2002') {
+        throw new ConflictAppError('WORKLOAD_ALREADY_EXISTS', 'Mã nhu cầu này đã tồn tại');
+      }
+      throw err;
+    }
+  }
+
+  async updateWorkload(id: string, data: UpdateWorkloadInput): Promise<WorkloadRecord> {
+    const updated = await this.prisma.workload.update({
+      where: { id },
+      data,
+    });
+    return mapWorkload(updated);
+  }
+
+  async deleteWorkload(id: string): Promise<{ deleted: true; id: string }> {
+    const total = await this.prisma.workload.count();
+    if (total <= 1) {
+      throw new ConflictAppError(
+        'LAST_WORKLOAD_REQUIRED',
+        'Hệ thống phải giữ tối thiểu 1 nhu cầu sử dụng',
+      );
+    }
+    await this.prisma.workload.delete({ where: { id } });
+    return { deleted: true, id };
   }
 
   async updateComponent(id: string, data: Prisma.ComponentUpdateInput): Promise<ComponentRecord> {

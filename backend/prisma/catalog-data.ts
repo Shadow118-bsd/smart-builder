@@ -133,6 +133,30 @@ export const SEED_WORKLOADS: SeedWorkload[] = [
     minVramGb: 0,
     minSsdGb: 500,
   },
+  {
+    id: 'graphic_design_2d',
+    name: 'Thiết kế Đồ họa 2D (Ps / Ai / Figma)',
+    description: 'Ưu tiên xung đơn nhân CPU nhanh, RAM rộng và màn hình chuẩn màu ≥99% sRGB.',
+    alphaCpu: 0.6,
+    betaPerf: 0.35,
+    betaFit: 0.4,
+    betaValue: 0.25,
+    minRamGb: 16,
+    minVramGb: 6,
+    minSsdGb: 1000,
+  },
+  {
+    id: '3d_render_ai',
+    name: '3D Kiến trúc & AI Local',
+    description: 'Ưu tiên GPU VRAM ≥12GB (khuyến nghị CUDA), CPU đa nhân và RAM tối thiểu 32GB.',
+    alphaCpu: 0.35,
+    betaPerf: 0.45,
+    betaFit: 0.35,
+    betaValue: 0.2,
+    minRamGb: 32,
+    minVramGb: 12,
+    minSsdGb: 1000,
+  },
 ];
 
 // Official verified commercial PC components across 3 tiers (CORE, EXPANSION, PERIPHERAL)

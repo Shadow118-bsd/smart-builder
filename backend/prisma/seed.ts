@@ -1,10 +1,30 @@
 import 'dotenv/config';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { ALL_SEED_COMPONENTS, SEED_WORKLOADS } from './catalog-data.js';
 import { getCategorySlotGroup } from '../src/modules/catalog/contracts/index.js';
+import { BenchmarkResolverService } from '../src/modules/catalog/domain/benchmark-resolver.service.js';
 import { hashPassword } from '../src/shared/utils/password.js';
 
 const prisma = new PrismaClient();
+const benchmarkResolver = new BenchmarkResolverService();
+
+function extractRamMeta(name: string, category: string): {
+  ramSpeedMhz: number | null;
+  casLatency: number | null;
+  isEcc: boolean | null;
+} {
+  if (category !== 'RAM') {
+    return { ramSpeedMhz: null, casLatency: null, isEcc: null };
+  }
+  const speedMatch = name.match(/(\d{4})\s*MHz/i);
+  const clMatch = name.match(/\bCL(\d{2})\b/i);
+  const isEcc = /\bECC\b/i.test(name);
+  return {
+    ramSpeedMhz: speedMatch ? Number(speedMatch[1]) : null,
+    casLatency: clMatch ? Number(clMatch[1]) : null,
+    isEcc,
+  };
+}
 
 async function main() {
   for (const w of SEED_WORKLOADS) {
@@ -27,6 +47,23 @@ async function main() {
 
   for (const c of ALL_SEED_COMPONENTS) {
     const slotGroup = c.slotGroup ?? getCategorySlotGroup(c.category);
+    const ramMeta = extractRamMeta(c.name, c.category);
+    const resolvedBench =
+      c.category === 'CPU' || c.category === 'GPU'
+        ? benchmarkResolver.resolve({
+            name: c.name,
+            brand: c.brand,
+            category: c.category,
+            priceVnd: c.priceVnd,
+            vramGb: c.vramGb,
+            tdpWatts: c.tdpWatts,
+            hasIntegratedGpu: c.hasIntegratedGpu,
+          })
+        : null;
+    const benchmarkProfileJson = resolvedBench?.benchmarkProfile
+      ? (resolvedBench.benchmarkProfile as unknown as Prisma.InputJsonValue)
+      : Prisma.JsonNull;
+
     await prisma.component.upsert({
       where: { externalSku: c.externalSku },
       update: {
@@ -46,6 +83,9 @@ async function main() {
         ramSlots: c.ramSlots ?? null,
         ramSticks: c.ramSticks ?? null,
         ramCapacityGb: c.ramCapacityGb ?? null,
+        ramSpeedMhz: ramMeta.ramSpeedMhz,
+        casLatency: ramMeta.casLatency,
+        isEcc: ramMeta.isEcc,
         formFactor: c.formFactor ?? null,
         supportedFormFactors: c.supportedFormFactors ?? [],
         psuWattage: c.psuWattage ?? null,
@@ -81,6 +121,7 @@ async function main() {
         benchmarkScore: c.benchmarkScore ?? null,
         benchmarkSource: c.benchmarkSource ?? null,
         benchmarkVersion: c.benchmarkVersion ?? null,
+        benchmarkProfileJson,
         isEstimated: c.isEstimated ?? false,
         estimationMethod: c.estimationMethod ?? null,
         referenceComponentId: c.referenceComponentId ?? null,
@@ -88,6 +129,10 @@ async function main() {
       create: {
         ...c,
         slotGroup,
+        ramSpeedMhz: ramMeta.ramSpeedMhz,
+        casLatency: ramMeta.casLatency,
+        isEcc: ramMeta.isEcc,
+        benchmarkProfileJson,
         supportedFormFactors: c.supportedFormFactors ?? [],
         supportedRadiatorSizesMm: c.supportedRadiatorSizesMm ?? [],
         supportedSockets: c.supportedSockets ?? [],

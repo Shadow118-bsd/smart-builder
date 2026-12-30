@@ -27,89 +27,90 @@
 }
 
 :root,
-html.dark {
-  color-scheme: dark;
-  --background: #0b0a08;
-  --foreground: #f7f3ec;
-  --fg-2: #e6ddd0;
-  --card: #1a1612;
-  --card-foreground: #f7f3ec;
-  --popover: #201b16;
-  --popover-foreground: #f7f3ec;
-  --primary: #e6aa3c;
-  --primary-foreground: #14110e;
-  --secondary: #241f19;
-  --secondary-foreground: #f7f3ec;
-  --muted: #241f19;
-  --muted-foreground: #c2b6a6;
-  --accent: #302921;
-  --accent-foreground: #f7f3ec;
-  --destructive: #e06c65;
-  --destructive-foreground: #14110e;
-  --border: rgba(247, 243, 236, 0.14);
-  --input: rgba(247, 243, 236, 0.26);
-  --ring: #e6aa3c;
+html.light {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #111111;
+  --fg-2: #3a3a3c;
+  --card: #ffffff;
+  --card-foreground: #111111;
+  --popover: #ffffff;
+  --popover-foreground: #111111;
+  --primary: #111111;
+  --primary-foreground: #ffffff;
+  --secondary: #f6f6f4;
+  --secondary-foreground: #111111;
+  --muted: #f6f6f4;
+  --muted-foreground: #737378;
+  --accent: #efefec;
+  --accent-foreground: #111111;
+  --destructive: #b91c1c;
+  --destructive-foreground: #ffffff;
+  --border: #e6e6e2;
+  --input: #d4d4d0;
+  --ring: #111111;
 
-  --surface-3: #302921;
-  --img-backdrop: #15120e;
-  --hero-band: radial-gradient(ellipse 85% 90% at 68% 18%, rgba(230, 170, 60, 0.08), transparent 64%),
-    linear-gradient(180deg, #16130f 0%, #0e0c09 100%);
-  --accent-text: #e6aa3c;
-  --accent-soft: rgba(230, 170, 60, 0.14);
-  --ok: #65b886;
-  --ok-soft: rgba(101, 184, 134, 0.13);
-  --warn: #d99b38;
-  --warn-soft: rgba(217, 155, 56, 0.14);
-  --err: #e06c65;
-  --err-soft: rgba(224, 108, 101, 0.14);
-  --col-hl: rgba(230, 170, 60, 0.07);
+  --surface-3: #efefec;
+  --img-backdrop: #f4f4f2;
+  --hero-band: #ffffff;
+  --accent-text: #111111;
+  --accent-soft: #f6f6f4;
+  --ok: #15803d;
+  --ok-soft: #ecfdf3;
+  --warn: #b45309;
+  --warn-soft: #fef3c7;
+  --err: #b91c1c;
+  --err-soft: #fee2e2;
+  --col-hl: #f6f6f4;
 
-  --shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.34);
-  --shadow-md: 0 18px 44px -14px rgba(0, 0, 0, 0.72);
+  --shadow-sm: 0 1px 2px rgba(17, 17, 17, 0.05);
+  --shadow-md: 0 12px 30px -12px rgba(17, 17, 17, 0.12);
   --font-heading: 'Plus Jakarta Sans', 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
   --font-sans: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 }
 
-html.light {
-  color-scheme: light;
-  --background: #efece3;
-  --foreground: #141210;
-  --fg-2: #3a352e;
-  --card: #ffffff;
-  --card-foreground: #141210;
-  --popover: #ffffff;
-  --popover-foreground: #141210;
-  --primary: #6f4e37;
-  --primary-foreground: #ffffff;
-  --secondary: #f5f1e8;
-  --secondary-foreground: #141210;
-  --muted: #f5f1e8;
-  --muted-foreground: #665e54;
-  --accent: #e6dfd0;
-  --accent-foreground: #141210;
-  --destructive: #c43e37;
-  --destructive-foreground: #ffffff;
-  --border: rgba(20, 18, 16, 0.12);
-  --input: rgba(20, 18, 16, 0.24);
-  --ring: #6f4e37;
+html.dark {
+  color-scheme: dark;
+  --background: #09090b;
+  --foreground: #fafafa;
+  --fg-2: #d4d4d8;
+  --card: #111113;
+  --card-foreground: #fafafa;
+  --popover: #111113;
+  --popover-foreground: #fafafa;
+  --primary: #fafafa;
+  --primary-foreground: #09090b;
+  --secondary: #18181b;
+  --secondary-foreground: #fafafa;
+  --muted: #18181b;
+  --muted-foreground: #71717a;
+  --accent: #27272a;
+  --accent-foreground: #fafafa;
+  --destructive: #f87171;
+  --destructive-foreground: #09090b;
+  --border: rgba(255, 255, 255, 0.09);
+  --input: rgba(255, 255, 255, 0.18);
+  --ring: #fafafa;
 
-  --surface-3: #e6dfd0;
-  --img-backdrop: #f0ece3;
-  --hero-band: radial-gradient(ellipse 80% 90% at 70% 18%, rgba(111, 78, 55, 0.09), transparent 64%),
-    linear-gradient(180deg, #e7e1d4 0%, #efece3 100%);
-  --accent-text: #6f4e37;
-  --accent-soft: rgba(111, 78, 55, 0.11);
-  --ok: #2b7a4b;
-  --ok-soft: rgba(43, 122, 75, 0.11);
-  --warn: #b45309;
-  --warn-soft: rgba(180, 83, 9, 0.11);
-  --err: #c43e37;
-  --err-soft: rgba(196, 62, 55, 0.11);
-  --col-hl: rgba(111, 78, 55, 0.06);
+  --surface-3: #27272a;
+  --img-backdrop: #111113;
+  --hero-band: #09090b;
+  --accent-text: #fafafa;
+  --accent-soft: #18181b;
+  --ok: #4ade80;
+  --ok-soft: rgba(74, 222, 128, 0.12);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.12);
+  --err: #f87171;
+  --err-soft: rgba(248, 113, 113, 0.12);
+  --col-hl: rgba(255, 255, 255, 0.04);
 
-  --shadow-sm: 0 1px 2px rgba(20, 18, 16, 0.06), 0 6px 16px rgba(20, 18, 16, 0.05);
-  --shadow-md: 0 14px 34px -12px rgba(20, 18, 16, 0.16);
+  --shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 18px 44px -14px rgba(0, 0, 0, 0.72);
+  --font-heading: 'Plus Jakarta Sans', 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 }
 
 * {
@@ -158,6 +159,11 @@ textarea {
 
 button {
   cursor: pointer;
+}
+
+input[type='checkbox'] {
+  background-color: var(--background);
+  accent-color: var(--primary);
 }
 
 :focus-visible {

@@ -338,4 +338,175 @@ describe('Suite 2: ScoringEngine & OptimizationSolver (Full, Partial, iGPU, Two-
       expect(appErr.code).toBe('NO_CATALOG_SOLUTION');
     }
   });
+
+  it('defaults solve() to returning exactly 1 optimal build with XAI rationale, pros, tradeoffs & budgetAllocation', () => {
+    const builds = solver.solve({
+      components,
+      workload: wl2k,
+      budgetVnd: 28_000_000,
+      objectivePolicy: 'BEST_BALANCED',
+    });
+    expect(builds).toHaveLength(1);
+    const s = builds[0]!.scores;
+    expect(s.sBalance).toBeDefined();
+    expect(s.rationale).toBeTruthy();
+    expect((s.pros ?? []).length).toBeGreaterThan(0);
+    expect((s.tradeoffs ?? []).length).toBeGreaterThan(0);
+    expect(s.budgetAllocation).toBeDefined();
+    const alloc = s.budgetAllocation!;
+    expect(alloc.cpuPct + alloc.gpuPct + alloc.platformPct + alloc.peripheralsPct).toBe(100);
+  });
+
+  it('solves new workloads graphic_design_2d (with sRGB monitor) and 3d_render_ai (CUDA + >=12GB VRAM)', () => {
+    const wl2d = SEED_WORKLOADS.find((w) => w.id === 'graphic_design_2d')!;
+    const wl3d = SEED_WORKLOADS.find((w) => w.id === '3d_render_ai')!;
+    expect(wl2d).toBeDefined();
+    expect(wl3d).toBeDefined();
+
+    const designBuilds = solver.solve({
+      components,
+      workload: wl2d,
+      budgetVnd: 32_000_000,
+      objectivePolicy: 'BEST_BALANCED',
+      includePeripherals: ['MONITOR'],
+    });
+    expect(designBuilds).toHaveLength(1);
+    const monitor = designBuilds[0]!.peripherals.find((p) => p.category === 'MONITOR');
+    expect(monitor).toBeDefined();
+    expect(monitor!.srgbCoverage ?? 0).toBeGreaterThanOrEqual(99);
+    expect(designBuilds[0]!.scores.budgetAllocation?.peripheralsPct).toBeGreaterThan(0);
+
+    const aiBuilds = solver.solve({
+      components,
+      workload: wl3d,
+      budgetVnd: 40_000_000,
+      objectivePolicy: 'BEST_PERFORMANCE',
+    });
+    expect(aiBuilds).toHaveLength(1);
+    const gpu = aiBuilds[0]!.slots.gpu!;
+    expect(gpu.vramGb ?? 0).toBeGreaterThanOrEqual(12);
+    expect(gpu.name.toUpperCase()).toMatch(/RTX|NVIDIA/);
+  });
+
+  it('handles 500+ synthetic SKUs cleanly in under 250ms via Dominance Pruning & 2-layer Decomposition', () => {
+    const expanded: ComponentRecord[] = [...components];
+    const perBaseCopies = 10;
+    let idx = 0;
+    while (expanded.length < 520) {
+      const base = components[idx % components.length]!;
+      idx += 1;
+      expanded.push({
+        ...base,
+        id: `${base.id}-VAR-${idx}`,
+        externalSku: `${base.externalSku}-VAR-${idx}`,
+        name: `${base.name} Variant ${idx}`,
+        // Mostly slightly pricier/dominated clones simulating real-world retail catalog noise
+        priceVnd: base.priceVnd + ((idx % perBaseCopies) + 1) * 150_000,
+      });
+    }
+    expect(expanded.length).toBeGreaterThanOrEqual(500);
+
+    const t0 = performance.now();
+    const result = solver.solve({
+      components: expanded,
+      workload: wl2k,
+      budgetVnd: 30_000_000,
+      objectivePolicy: 'BEST_BALANCED',
+    });
+    const elapsedMs = performance.now() - t0;
+
+    expect(result).toHaveLength(1);
+    expect(result[0]!.compatibility.isCompatible).toBe(true);
+    expect(result[0]!.compatibility.verificationStatus).toBe('VERIFIED');
+    expect(result[0]!.totalPriceVnd).toBeLessThanOrEqual(30_000_000);
+    expect(elapsedMs).toBeLessThan(250);
+  });
+
+  it('prevents MIN_NOISE and MAX_UPGRADEABILITY from collapsing to cheap low-perf builds on high budgets', () => {
+    const [balanced] = solver.solve({
+      components,
+      workload: wl2k,
+      budgetVnd: 35_000_000,
+      objectivePolicy: 'BEST_BALANCED',
+    });
+    const [quiet] = solver.solve({
+      components,
+      workload: wl2k,
+      budgetVnd: 35_000_000,
+      objectivePolicy: 'MIN_NOISE',
+    });
+    const [upgrade] = solver.solve({
+      components,
+      workload: wl2k,
+      budgetVnd: 35_000_000,
+      objectivePolicy: 'MAX_UPGRADEABILITY',
+    });
+
+    expect(quiet!.scores.sQuiet).toBeGreaterThanOrEqual(balanced!.scores.sQuiet);
+    expect(quiet!.scores.sPerf).toBeGreaterThanOrEqual(balanced!.scores.sPerf * 0.8);
+    expect(upgrade!.scores.sUpgrade).toBeGreaterThanOrEqual(balanced!.scores.sUpgrade);
+    expect(upgrade!.scores.sPerf).toBeGreaterThanOrEqual(balanced!.scores.sPerf * 0.8);
+  });
+
+  it('does not suggest SWITCH_IGPU for GPU-mandatory high-VRAM workloads like 3d_render_ai', () => {
+    const wl3d = SEED_WORKLOADS.find((w) => w.id === '3d_render_ai')!;
+    try {
+      solver.solve({
+        components,
+        workload: wl3d,
+        budgetVnd: 12_000_000,
+        objectivePolicy: 'BEST_BALANCED',
+      });
+      expect.fail('Expected BUDGET_EXCEEDED');
+    } catch (err: unknown) {
+      const appErr = err as {
+        code: string;
+        details: { tradeoffOptions: BudgetTradeoffOption[] };
+      };
+      expect(appErr.code).toBe('BUDGET_EXCEEDED');
+      expect(appErr.details.tradeoffOptions.map((o) => o.id)).not.toContain('SWITCH_IGPU');
+      expect(appErr.details.tradeoffOptions.map((o) => o.id)).toContain('INCREASE_BUDGET');
+    }
+  });
+
+  it('passes VRM/cooler/PSU engineering guard and sBalance >= 75 across workloads and all 5 policies', () => {
+    const cases: Array<{ id: string; budget: number; useIgpu?: boolean }> = [
+      { id: 'office_igpu', budget: 16_000_000, useIgpu: true },
+      { id: 'gaming_2k_aaa', budget: 35_000_000 },
+      { id: 'graphic_design_2d', budget: 30_000_000 },
+      { id: 'web_dev_docker', budget: 32_000_000 },
+      { id: 'video_editing_4k', budget: 42_000_000 },
+      { id: '3d_render_ai', budget: 50_000_000 },
+    ];
+    const policies = [
+      'BEST_BALANCED',
+      'BEST_PERFORMANCE',
+      'BEST_VALUE',
+      'MIN_NOISE',
+      'MAX_UPGRADEABILITY',
+    ] as const;
+    const forbidden = new Set([
+      'WARN_VRM_CPU_MISMATCH',
+      'WARN_COOLER_TDP_MISMATCH',
+      'WARN_PSU_HEADROOM_LOW',
+    ]);
+
+    for (const c of cases) {
+      const wl = SEED_WORKLOADS.find((w) => w.id === c.id)!;
+      for (const policy of policies) {
+        const [build] = solver.solve({
+          components,
+          workload: wl,
+          budgetVnd: c.budget,
+          objectivePolicy: policy,
+          useIgpu: c.useIgpu,
+          topK: 1,
+        });
+        expect(
+          build!.compatibility.warnings.filter((w) => forbidden.has(w.code)),
+        ).toEqual([]);
+        expect(build!.scores.sBalance ?? 0).toBeGreaterThanOrEqual(75);
+      }
+    }
+  });
 });

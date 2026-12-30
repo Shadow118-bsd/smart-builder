@@ -9,7 +9,7 @@ import { errorMiddleware } from './shared/http/error.middleware.js';
 import { createAuthRouter } from './modules/auth/index.js';
 import { createCatalogRouter } from './modules/catalog/index.js';
 import { createCompatibilityRouter } from './modules/compatibility/index.js';
-import { createRecommendationsRouter } from './modules/requirement/presentation/recommendations.routes.js';
+import { createRecommendationsRouter } from './modules/requirement/index.js';
 import { createBuildsRouter } from './modules/buildHistory/index.js';
 import {
   createAdminOrdersRouter,

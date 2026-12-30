@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { optionalAuth, requireAuth } from '../../../shared/http/auth.middleware.js';
 import { sendOk } from '../../../shared/http/api-response.js';
 import { paramStr, validateBody } from '../../../shared/http/validate.middleware.js';
+import { quantitiesSchema } from '../../../shared/utils/core-quantity.js';
 import { PrismaCatalogRepository } from '../../catalog/index.js';
 import { HistoryService } from '../application/history.service.js';
 
@@ -84,6 +85,7 @@ const CustomBuildSchema = z
         ssdId: z.string().uuid(),
       })
       .strict(),
+    quantities: quantitiesSchema.optional(),
     addons: z
       .array(
         z

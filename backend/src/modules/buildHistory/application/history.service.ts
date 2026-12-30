@@ -1,4 +1,6 @@
 import { Prisma, PrismaClient } from '@prisma/client';
+import { AuditService } from '../../../shared/infrastructure/audit.service.js';
+import { aggregate, type Quantities } from '../../../shared/utils/core-quantity.js';
 import {
   ConflictAppError,
   ForbiddenAppError,
@@ -51,7 +53,14 @@ function hydrateBuildSlots(
     if (!part) continue;
     const tier = slot.tier ?? getCategorySlotGroup(slot.category);
     if (tier === 'CORE') {
-      core[slot.category as CoreComponentCategory] = part;
+      const slotQty = slot.quantity === 2 ? 2 : 1;
+      const qtyObj: Quantities | undefined =
+        slot.category === 'RAM'
+          ? { RAM: slotQty }
+          : slot.category === 'SSD'
+            ? { SSD: slotQty }
+            : undefined;
+      core[slot.category as CoreComponentCategory] = aggregate(part, qtyObj);
     } else if (tier === 'EXPANSION') {
       addons.push({ component: part, quantity: Math.max(1, slot.quantity ?? 1) });
     } else {
@@ -82,11 +91,15 @@ export class HistoryService implements BuildHistoryPort {
   private readonly compatibility = new CompatibilityEngine();
   private readonly scoring = new ScoringEngine();
   private readonly solver = new OptimizationSolver(this.compatibility, this.scoring);
+  private readonly audit: AuditService;
 
   constructor(
     private readonly prisma: PrismaClient,
     private readonly catalog: CatalogQueryPort,
-  ) {}
+    audit?: AuditService,
+  ) {
+    this.audit = audit ?? new AuditService(prisma);
+  }
 
   async createBuildSnapshot(input: {
     sessionId?: string | null;
@@ -96,12 +109,18 @@ export class HistoryService implements BuildHistoryPort {
     objectivePolicy: ObjectivePolicy;
     useIgpu?: boolean;
     slots: Partial<Record<CoreComponentCategory, ComponentRecord | null>>;
+    quantities?: Quantities;
     addons?: BuildAddonInput[];
     peripherals?: ComponentRecord[];
     scores: ScoreBreakdown;
     compatibility: ReturnType<CompatibilityEngine['evaluate']>;
   }): Promise<BuildSnapshotDto> {
-    const slotSnapshots = buildSlotSnapshots(input.slots, input.addons, input.peripherals);
+    const slotSnapshots = buildSlotSnapshots(
+      input.slots,
+      input.addons,
+      input.peripherals,
+      input.quantities,
+    );
     const pcTotalPriceVnd = slotSnapshots
       .filter((s) => (s.tier ?? getCategorySlotGroup(s.category)) !== 'PERIPHERAL')
       .reduce((sum, s) => sum + s.priceVnd * (s.quantity ?? 1), 0);
@@ -255,6 +274,17 @@ export class HistoryService implements BuildHistoryPort {
     }
 
     await this.prisma.savedBuild.delete({ where: { id: savedBuildId } });
+    await this.audit.record({
+      actorId: userId,
+      actorRole: 'USER',
+      action: 'SAVED_BUILD_DELETE',
+      resource: `saved_build:${savedBuildId}`,
+      result: 'SUCCESS',
+      context: {
+        buildId: existing.buildId,
+        customName: existing.customName,
+      },
+    });
     return { deleted: true, id: savedBuildId };
   }
 
@@ -559,6 +589,7 @@ export class HistoryService implements BuildHistoryPort {
       coolerId: string;
       ssdId: string;
     };
+    quantities?: Quantities;
     addons?: Array<{ componentId: string; quantity: number }>;
     peripheralIds?: string[];
   }): Promise<BuildSnapshotDto> {
@@ -631,15 +662,18 @@ export class HistoryService implements BuildHistoryPort {
       resolvedPeripherals.push(part);
     }
 
+    const aggRam = slots.RAM ? aggregate(slots.RAM, input.quantities) : undefined;
+    const aggSsd = slots.SSD ? aggregate(slots.SSD, input.quantities) : undefined;
+
     const compat = this.compatibility.evaluate({
       cpu: slots.CPU,
       mainboard: slots.MAINBOARD,
-      ram: slots.RAM,
+      ram: aggRam,
       gpu: slots.GPU ?? null,
       psu: slots.PSU,
       casePart: slots.CASE,
       cooler: slots.COOLER,
-      ssd: slots.SSD,
+      ssd: aggSsd,
       useIgpu: useIgpuMode,
       addons: resolvedAddons,
       peripherals: resolvedPeripherals,
@@ -662,12 +696,12 @@ export class HistoryService implements BuildHistoryPort {
     const scores = this.scoring.score({
       cpu: slots.CPU!,
       mainboard: slots.MAINBOARD!,
-      ram: slots.RAM!,
+      ram: aggRam!,
       gpu: slots.GPU ?? null,
       psu: slots.PSU!,
       casePart: slots.CASE!,
       cooler: slots.COOLER!,
-      ssd: slots.SSD!,
+      ssd: aggSsd!,
       useIgpu: useIgpuMode,
       addons: resolvedAddons,
       peripherals: resolvedPeripherals,
@@ -687,6 +721,7 @@ export class HistoryService implements BuildHistoryPort {
       objectivePolicy: 'BEST_BALANCED',
       useIgpu: useIgpuMode,
       slots,
+      quantities: input.quantities,
       addons: resolvedAddons,
       peripherals: resolvedPeripherals,
       scores,

@@ -128,7 +128,7 @@ export function createRecommendationsRouter(prisma: PrismaClient) {
             pinnedAddons: body.pinnedAddons,
             pinnedPeripheralIds: body.pinnedPeripheralIds,
             inStockOnly: true,
-            topK: 3,
+            topK: 1,
           });
           if (solverCache.size >= SOLVER_CACHE_MAX_ENTRIES) {
             const firstKey = solverCache.keys().next().value;

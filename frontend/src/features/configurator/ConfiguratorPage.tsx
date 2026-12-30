@@ -25,9 +25,16 @@ import type {
   ActionableChatResponse,
   BuildSnapshot,
   ComponentItem,
+  ExpansionComponentCategory,
+  GroundedBuildReview,
   InterviewQuestionView,
   ObjectivePolicy,
+  PeripheralComponentCategory,
   ProposedChangeCard,
+  RequirementOverrideView,
+  SalesAdvisoryView,
+  SuggestedActionView,
+  SurplusAdviceView,
   WorkloadItem,
 } from '../../lib/types';
 import { useAppStore } from '../../stores/app-store';
@@ -75,14 +82,6 @@ interface SolveFailureState {
   tradeoffOptions?: TradeoffOptionDto[];
 }
 
-const WORKLOAD_LABELS: Record<string, string> = {
-  gaming_1080p: 'Gaming Full HD 1080p',
-  gaming_2k_aaa: 'Gaming 2K AAA',
-  video_editing_4k: 'Đồ họa & Dựng phim 4K',
-  web_dev_docker: 'Lập trình & Đa nhiệm',
-  office_igpu: 'Văn phòng & Học tập (iGPU)',
-};
-
 export function ConfiguratorPage() {
   const queryClient = useQueryClient();
   const {
@@ -105,6 +104,9 @@ export function ConfiguratorPage() {
   const [objectivePolicy, setObjectivePolicy] = useState<ObjectivePolicy>('BEST_BALANCED');
   const [useIgpu, setUseIgpu] = useState(false);
   const [includeMonitor, setIncludeMonitor] = useState(false);
+  const [includeAddons, setIncludeAddons] = useState<ExpansionComponentCategory[]>([]);
+  const [includePeripherals, setIncludePeripherals] = useState<PeripheralComponentCategory[]>([]);
+  const [suggestedActions, setSuggestedActions] = useState<SuggestedActionView[]>([]);
 
   // Interview step (0..2 = asking, 3 = solved/ready)
   const [interviewStep, setInterviewStep] = useState<number>(recentBuilds.length > 0 ? 3 : 0);
@@ -112,6 +114,11 @@ export function ConfiguratorPage() {
   const [canvasTab, setCanvasTab] = useState<'active' | 'previous'>('active');
   const [previousBuild, setPreviousBuild] = useState<BuildSnapshot | null>(null);
   const [solveError, setSolveError] = useState<SolveFailureState | null>(null);
+  const [salesAdvisory, setSalesAdvisory] = useState<SalesAdvisoryView | null>(null);
+  const [surplusAdvice, setSurplusAdvice] = useState<SurplusAdviceView | null>(null);
+  const [advisoryNotes, setAdvisoryNotes] = useState<string[]>([]);
+  const [configTier, setConfigTier] = useState<'CORE' | 'EXPANSION' | 'PERIPHERAL'>('CORE');
+  const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
 
   const [chatInput, setChatInput] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -124,7 +131,6 @@ export function ConfiguratorPage() {
 
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
-  const [chipRemoveConfirm, setChipRemoveConfirm] = useState<'monitor' | 'igpu' | null>(null);
   const [customBuildName, setCustomBuildName] = useState('');
   const [customBuildNotes, setCustomBuildNotes] = useState('');
   const [justSavedBuildId, setJustSavedBuildId] = useState<string | null>(null);
@@ -159,14 +165,7 @@ export function ConfiguratorPage() {
       };
       skipInterview?: boolean;
       resetConversation?: boolean;
-      requirementOverride?: {
-        budgetVnd?: number;
-        workloadId?: string;
-        objectivePolicy?: ObjectivePolicy;
-        needsMonitor?: boolean;
-        useIgpu?: boolean;
-        includePeripherals?: Array<'MONITOR' | 'KEYBOARD' | 'MOUSE' | 'AUDIO'>;
-      };
+      requirementOverride?: RequirementOverrideView;
       userSummary?: string;
     }) =>
       apiRequest<ActionableChatResponse>('/assistant/chat', {
@@ -189,10 +188,24 @@ export function ConfiguratorPage() {
         if (res.requirementState.workloadId) setWorkloadId(res.requirementState.workloadId);
         setObjectivePolicy(res.requirementState.objectivePolicy);
         if (res.requirementState.useIgpu !== undefined) setUseIgpu(res.requirementState.useIgpu);
+        const nextAddons = res.requirementState.includeAddons ?? [];
+        const nextPeriphs = res.requirementState.includePeripherals ?? [];
+        setIncludeAddons(nextAddons);
+        setIncludePeripherals(nextPeriphs);
         if (res.requirementState.needsMonitor !== undefined) {
-          setIncludeMonitor(res.requirementState.needsMonitor);
+          setIncludeMonitor(
+            res.requirementState.needsMonitor || nextPeriphs.includes('MONITOR'),
+          );
+        } else {
+          setIncludeMonitor(nextPeriphs.includes('MONITOR'));
         }
       }
+      if (res.suggestedActions) {
+        setSuggestedActions(res.suggestedActions);
+      }
+      setSalesAdvisory(res.salesAdvisory ?? null);
+      setSurplusAdvice(res.surplusAdvice ?? null);
+      setAdvisoryNotes(res.advisoryNotes ?? []);
 
       if (res.interviewQuestion) {
         setServerQuestion(res.interviewQuestion);
@@ -244,6 +257,7 @@ export function ConfiguratorPage() {
       }
 
       if (res.tradeoffOptions && res.tradeoffOptions.length > 0) {
+        setCanvasTab('active');
         setSolveError({
           message: res.warnings[0] ?? 'Ngân sách hiện tại chưa đủ cho cấu hình tối thiểu trong kho.',
           deficitVnd: res.budgetDeficitVnd,
@@ -272,6 +286,7 @@ export function ConfiguratorPage() {
         const details = err.details as
           | { deficitVnd?: number; tradeoffOptions?: TradeoffOptionDto[] }
           | undefined;
+        setCanvasTab('active');
         setSolveError({
           message: err.message,
           deficitVnd: details?.deficitVnd,
@@ -287,6 +302,7 @@ export function ConfiguratorPage() {
           },
         ]);
       } else {
+        setCanvasTab('active');
         setSolveError({ message: 'Không thể tối ưu cấu hình lúc này. Vui lòng thử lại.' });
       }
     },
@@ -415,6 +431,9 @@ export function ConfiguratorPage() {
   function handleResetConversation() {
     setResetConfirmOpen(false);
     setSolveError(null);
+    setSalesAdvisory(null);
+    setSurplusAdvice(null);
+    setAdvisoryNotes([]);
     setPreviousBuild(null);
     setRecentBuilds([]);
     setServerQuestion(null);
@@ -424,6 +443,9 @@ export function ConfiguratorPage() {
     setObjectivePolicy('BEST_BALANCED');
     setUseIgpu(false);
     setIncludeMonitor(false);
+    setIncludeAddons([]);
+    setIncludePeripherals([]);
+    setSuggestedActions([]);
     const nextConvId = crypto.randomUUID();
     setConversationId(nextConvId);
     setMessages([
@@ -466,7 +488,73 @@ export function ConfiguratorPage() {
     });
   }
 
+  function handleToggleAddon(cat: ExpansionComponentCategory, label: string) {
+    if (generateMutation.isPending) return;
+    const exists = includeAddons.includes(cat);
+    const nextAddons = exists
+      ? includeAddons.filter((c) => c !== cat)
+      : [...includeAddons, cat];
+    setIncludeAddons(nextAddons);
+    const msg = exists ? `Bỏ ${label}` : `Thêm ${label}`;
+    setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: msg }]);
+    generateMutation.mutate({
+      requirementOverride: {
+        budgetVnd: budget,
+        workloadId,
+        objectivePolicy,
+        useIgpu,
+        needsMonitor: includePeripherals.includes('MONITOR'),
+        includeAddons: nextAddons,
+        includePeripherals,
+      },
+      userSummary: exists
+        ? `Đã bỏ ${label} và tối ưu lại cấu hình.`
+        : `Đã thêm ${label} và kiểm tra lại tương thích nguồn/vỏ/khe cắm.`,
+    });
+  }
+
+  function handleTogglePeripheral(cat: PeripheralComponentCategory, label: string) {
+    if (generateMutation.isPending) return;
+    const exists = includePeripherals.includes(cat);
+    const nextPeriphs = exists
+      ? includePeripherals.filter((c) => c !== cat)
+      : [...includePeripherals, cat];
+    setIncludePeripherals(nextPeriphs);
+    const nextMonitor = nextPeriphs.includes('MONITOR');
+    setIncludeMonitor(nextMonitor);
+    const msg = exists ? `Bỏ ${label}` : `Kèm ${label}`;
+    setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: msg }]);
+    generateMutation.mutate({
+      requirementOverride: {
+        budgetVnd: budget,
+        workloadId,
+        objectivePolicy,
+        useIgpu,
+        needsMonitor: nextMonitor,
+        includeAddons,
+        includePeripherals: nextPeriphs,
+      },
+      userSummary: exists
+        ? `Đã bỏ ${label} và dồn lại ngân sách cho thùng PC.`
+        : `Đã thêm ${label} và cân đối lại ngân sách.`,
+    });
+  }
+
   const displayedBuild = canvasTab === 'previous' && previousBuild ? previousBuild : activeBuild;
+
+  const explainQuery = useQuery({
+    queryKey: ['explain-build', displayedBuild?.id],
+    queryFn: ({ signal }) =>
+      apiRequest<GroundedBuildReview>('/assistant/explain-build', {
+        method: 'POST',
+        body: JSON.stringify({ buildId: displayedBuild!.id }),
+        signal,
+      }),
+    enabled: reviewDialogOpen && Boolean(displayedBuild),
+    staleTime: 10 * 60_000,
+  });
+  const workloadNameById = new Map((workloadsQuery.data?.items ?? []).map((w) => [w.id, w.name]));
+  const getWorkloadName = (id: string) => workloadNameById.get(id) ?? id;
   const coreSlots = displayedBuild?.slots.filter((s) => (s.tier ?? getSlotGroup(s.category)) === 'CORE') ?? [];
   const expansionSlots =
     displayedBuild?.slots.filter((s) => (s.tier ?? getSlotGroup(s.category)) === 'EXPANSION') ?? [];
@@ -507,11 +595,11 @@ export function ConfiguratorPage() {
   }
 
   return (
-    <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-[minmax(340px,0.62fr)_minmax(0,1fr)]">
-      {/* LEFT COLUMN (~38%): Borderless Open Chat Pane (.gpt-pane) */}
+    <div className="mx-auto grid min-h-[calc(100vh-57px)] max-w-[1440px] grid-cols-1 items-stretch px-2 lg:grid-cols-12 lg:px-4">
+      {/* LEFT COLUMN (5/12): Flat Open Chat Pane */}
       <section
         aria-label="Trợ lý AI cấu hình"
-        className="flex flex-col overflow-hidden bg-transparent lg:h-[740px]"
+        className="flex flex-col overflow-hidden bg-transparent p-7 lg:col-span-5 lg:h-[calc(100vh-57px)] lg:border-r lg:border-border"
       >
         {/* Hairline Chat Header */}
         <div className="flex flex-none items-center justify-between gap-2.5 border-b border-border/70 pt-1 pb-2.5">
@@ -534,31 +622,182 @@ export function ConfiguratorPage() {
           </button>
         </div>
 
-        {/* Single-Row Scrollable Flat Constraint Pills (.gpt-constraints) */}
+        {/* Single-Row Quick-Select Constraint Pills (.gpt-constraints) */}
         <div className="no-scrollbar flex flex-none items-center gap-1.5 overflow-x-auto py-2 text-[11.5px]">
-          <span className="inline-flex h-6 shrink-0 items-center rounded-[6px] bg-secondary px-2.5 font-medium text-[var(--fg-2)]">
-            {WORKLOAD_LABELS[workloadId] ?? workloadId}
-          </span>
-          <span className="mono inline-flex h-6 shrink-0 items-center rounded-[6px] bg-secondary px-2.5 font-semibold text-[var(--accent-text)]">
-            {Math.round(budget / 1_000_000)} triệu
-          </span>
-          <span className="inline-flex h-6 shrink-0 items-center rounded-[6px] bg-secondary px-2.5 text-[var(--fg-2)]">
-            {OBJECTIVE_LABELS[objectivePolicy]}
-          </span>
+          <select
+            aria-label="Mục đích sử dụng"
+            value={workloadId}
+            disabled={generateMutation.isPending}
+            onChange={(e) => {
+              const nextWl = e.target.value;
+              const nextUseIgpu = nextWl === 'office_igpu';
+              setWorkloadId(nextWl);
+              setUseIgpu(nextUseIgpu);
+              if (activeBuild || interviewStep >= 3) {
+                const wlLabel = getWorkloadName(nextWl);
+                setMessages((prev) => [
+                  ...prev,
+                  { id: `u-${Date.now()}`, role: 'user', text: `Đổi mục đích sang ${wlLabel}` },
+                ]);
+                generateMutation.mutate({
+                  requirementOverride: {
+                    budgetVnd: budget,
+                    workloadId: nextWl,
+                    objectivePolicy,
+                    useIgpu: nextUseIgpu,
+                    needsMonitor: includePeripherals.includes('MONITOR'),
+                    includeAddons,
+                    includePeripherals,
+                  },
+                  userSummary: `Đã đổi mục đích sang ${wlLabel} và tối ưu lại cấu hình.`,
+                });
+              }
+            }}
+            className="h-6 max-w-[180px] shrink-0 cursor-pointer rounded-[6px] border border-transparent bg-secondary px-2 font-medium text-[var(--fg-2)] outline-none transition-colors hover:border-primary focus:border-primary disabled:opacity-50"
+          >
+            {(workloadsQuery.data?.items && workloadsQuery.data.items.length > 0
+              ? workloadsQuery.data.items
+              : [{ id: workloadId, name: getWorkloadName(workloadId) }]
+            ).map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Ngân sách dự kiến"
+            value={budget}
+            disabled={generateMutation.isPending}
+            onChange={(e) => {
+              const nextBudget = Number(e.target.value);
+              setBudget(nextBudget);
+              if (activeBuild || interviewStep >= 3) {
+                const trLabel =
+                  nextBudget % 1_000_000 === 0
+                    ? `${nextBudget / 1_000_000} triệu`
+                    : formatVnd(nextBudget);
+                setMessages((prev) => [
+                  ...prev,
+                  { id: `u-${Date.now()}`, role: 'user', text: `Đổi ngân sách thành ${trLabel}` },
+                ]);
+                generateMutation.mutate({
+                  requirementOverride: {
+                    budgetVnd: nextBudget,
+                    workloadId,
+                    objectivePolicy,
+                    useIgpu,
+                    needsMonitor: includePeripherals.includes('MONITOR'),
+                    includeAddons,
+                    includePeripherals,
+                  },
+                  userSummary: `Đã cập nhật ngân sách ${trLabel} và tối ưu lại cấu hình.`,
+                });
+              }
+            }}
+            className="mono h-6 shrink-0 cursor-pointer rounded-[6px] border border-transparent bg-secondary px-2 font-semibold text-[var(--accent-text)] outline-none transition-colors hover:border-primary focus:border-primary disabled:opacity-50"
+          >
+            {Array.from(
+              new Set([
+                12_000_000,
+                15_000_000,
+                18_000_000,
+                20_000_000,
+                22_000_000,
+                25_000_000,
+                28_000_000,
+                30_000_000,
+                35_000_000,
+                40_000_000,
+                45_000_000,
+                50_000_000,
+                60_000_000,
+                budget,
+              ]),
+            )
+              .sort((a, b) => a - b)
+              .map((val) => (
+                <option key={val} value={val}>
+                  {val % 1_000_000 === 0 ? `${val / 1_000_000} triệu` : formatVnd(val)}
+                </option>
+              ))}
+          </select>
+
+          <select
+            aria-label="Mục tiêu ưu tiên"
+            value={objectivePolicy}
+            disabled={generateMutation.isPending}
+            onChange={(e) => {
+              const nextPolicy = e.target.value as ObjectivePolicy;
+              setObjectivePolicy(nextPolicy);
+              if (activeBuild || interviewStep >= 3) {
+                const pLabel = OBJECTIVE_LABELS[nextPolicy];
+                setMessages((prev) => [
+                  ...prev,
+                  { id: `u-${Date.now()}`, role: 'user', text: `Ưu tiên: ${pLabel}` },
+                ]);
+                generateMutation.mutate({
+                  requirementOverride: {
+                    budgetVnd: budget,
+                    workloadId,
+                    objectivePolicy: nextPolicy,
+                    useIgpu,
+                    needsMonitor: includePeripherals.includes('MONITOR'),
+                    includeAddons,
+                    includePeripherals,
+                  },
+                  userSummary: `Đã đổi mục tiêu sang ${pLabel} và tối ưu lại cấu hình.`,
+                });
+              }
+            }}
+            className="h-6 max-w-[175px] shrink-0 cursor-pointer rounded-[6px] border border-transparent bg-secondary px-2 text-[var(--fg-2)] outline-none transition-colors hover:border-primary focus:border-primary disabled:opacity-50"
+          >
+            {(
+              [
+                'BEST_BALANCED',
+                'BEST_PERFORMANCE',
+                'BEST_VALUE',
+                'MIN_NOISE',
+                'MAX_UPGRADEABILITY',
+              ] as const
+            ).map((policy) => (
+              <option key={policy} value={policy}>
+                {OBJECTIVE_LABELS[policy]}
+              </option>
+            ))}
+          </select>
+
           {includeMonitor && (
             <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[6px] bg-[var(--accent-soft)] px-2.5 font-medium text-[var(--accent-text)]">
               <span>Kèm màn hình</span>
               <button
                 type="button"
                 aria-label="Bỏ chọn kèm màn hình"
+                disabled={generateMutation.isPending}
                 onClick={() => {
+                  const nextPeriphs = includePeripherals.filter((c) => c !== 'MONITOR');
+                  setIncludeMonitor(false);
+                  setIncludePeripherals(nextPeriphs);
                   if (activeBuild) {
-                    setChipRemoveConfirm('monitor');
-                  } else {
-                    setIncludeMonitor(false);
+                    setMessages((prev) => [
+                      ...prev,
+                      { id: `u-${Date.now()}`, role: 'user', text: 'Bỏ kèm màn hình' },
+                    ]);
+                    generateMutation.mutate({
+                      requirementOverride: {
+                        budgetVnd: budget,
+                        workloadId,
+                        objectivePolicy,
+                        useIgpu,
+                        needsMonitor: false,
+                        includeAddons,
+                        includePeripherals: nextPeriphs,
+                      },
+                      userSummary: 'Đã gỡ màn hình và dồn toàn bộ ngân sách cho thùng PC.',
+                    });
                   }
                 }}
-                className="border-0 bg-transparent p-0 text-current opacity-70 hover:text-[var(--err)] hover:opacity-100"
+                className="border-0 bg-transparent p-0 text-current opacity-70 hover:text-[var(--err)] hover:opacity-100 disabled:opacity-40"
               >
                 <X size={11} />
               </button>
@@ -570,16 +809,32 @@ export function ConfiguratorPage() {
               <button
                 type="button"
                 aria-label="Bỏ chọn iGPU"
+                disabled={generateMutation.isPending}
                 onClick={() => {
+                  const nextWl = workloadId === 'office_igpu' ? 'gaming_2k_aaa' : workloadId;
+                  setUseIgpu(false);
+                  setWorkloadId(nextWl);
                   if (activeBuild) {
-                    setChipRemoveConfirm('igpu');
-                  } else {
-                    const nextWl = workloadId === 'office_igpu' ? 'gaming_2k_aaa' : workloadId;
-                    setUseIgpu(false);
-                    setWorkloadId(nextWl);
+                    setMessages((prev) => [
+                      ...prev,
+                      { id: `u-${Date.now()}`, role: 'user', text: 'Bỏ dùng iGPU, gắn card rời' },
+                    ]);
+                    generateMutation.mutate({
+                      requirementOverride: {
+                        budgetVnd: budget,
+                        workloadId: nextWl,
+                        objectivePolicy,
+                        useIgpu: false,
+                        needsMonitor: includePeripherals.includes('MONITOR'),
+                        includeAddons,
+                        includePeripherals,
+                      },
+                      userSummary:
+                        'Đã tắt chế độ đồ họa tích hợp và bổ sung card đồ họa rời tối ưu theo ngân sách.',
+                    });
                   }
                 }}
-                className="border-0 bg-transparent p-0 text-current opacity-70 hover:text-[var(--err)] hover:opacity-100"
+                className="border-0 bg-transparent p-0 text-current opacity-70 hover:text-[var(--err)] hover:opacity-100 disabled:opacity-40"
               >
                 <X size={11} />
               </button>
@@ -805,25 +1060,44 @@ export function ConfiguratorPage() {
           )}
         </div>
 
-        {/* Quick Refine Chips + Pill Composer (.adv-chips + .cp-box) */}
+        {/* Context-Aware Suggested Actions + Pill Composer (.adv-chips + .cp-box) */}
         <div className="flex-none pt-1">
           <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto py-1.5">
-            {[
-              budget > 14_000_000 ? 'Hạ ngân sách 3 triệu' : 'Tăng ngân sách 5 triệu',
-              includeMonitor ? 'Bỏ màn hình, chỉ lấy thùng PC' : 'Kèm màn hình 2K chuẩn màu',
-              useIgpu ? 'Gắn thêm card đồ họa rời' : 'Chuyển dùng đồ họa tích hợp',
-              objectivePolicy === 'MIN_NOISE' ? 'Ưu tiên hiệu năng tối đa' : 'Ưu tiên máy chạy êm ái',
-            ].map((chip) => (
-              <button
-                key={chip}
-                type="button"
-                disabled={generateMutation.isPending}
-                onClick={() => handleSendChat(chip)}
-                className="h-7 shrink-0 rounded-full border border-input bg-transparent px-2.5 text-[11.5px] font-medium text-[var(--fg-2)] transition-colors hover:border-primary hover:bg-secondary hover:text-foreground"
-              >
-                {chip}
-              </button>
-            ))}
+            {suggestedActions.length > 0
+              ? suggestedActions.map((action) => (
+                  <button
+                    key={action.id}
+                    type="button"
+                    disabled={generateMutation.isPending}
+                    onClick={() => {
+                      setMessages((prev) => [
+                        ...prev,
+                        { id: `u-${Date.now()}`, role: 'user', text: action.userMessage },
+                      ]);
+                      generateMutation.mutate({
+                        requirementOverride: action.requirementOverride,
+                      });
+                    }}
+                    className="h-7 shrink-0 rounded-full border border-input bg-transparent px-2.5 text-[11.5px] font-medium text-[var(--fg-2)] transition-colors hover:border-primary hover:bg-secondary hover:text-foreground"
+                  >
+                    {action.label}
+                  </button>
+                ))
+              : [
+                  'Gaming 2K tầm 25 triệu',
+                  'Đồ họa 2D kèm màn 22 triệu',
+                  'Văn phòng iGPU 12 triệu',
+                ].map((starter) => (
+                  <button
+                    key={starter}
+                    type="button"
+                    disabled={generateMutation.isPending}
+                    onClick={() => handleSendChat(starter)}
+                    className="h-7 shrink-0 rounded-full border border-input bg-transparent px-2.5 text-[11.5px] font-medium text-[var(--fg-2)] transition-colors hover:border-primary hover:bg-secondary hover:text-foreground"
+                  >
+                    {starter}
+                  </button>
+                ))}
           </div>
 
           <form
@@ -853,10 +1127,10 @@ export function ConfiguratorPage() {
         </div>
       </section>
 
-      {/* RIGHT COLUMN (~62%): Quiet Borderless Surface Sheet (.canvas-pane) */}
-      <section className="flex flex-col overflow-hidden rounded-[14px] bg-card lg:h-[740px]">
-        {/* Top Switch Bar (.canvas-switch-bar) */}
-        <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-border/60 px-[18px] py-3">
+      {/* RIGHT COLUMN (7/12): Flat Hairline Spec Sheet & Benchmark */}
+      <section className="flex flex-col overflow-hidden bg-transparent lg:col-span-7 lg:min-h-[calc(100vh-57px)]">
+        {/* Top Switch Bar */}
+        <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-border px-8 py-3">
           <div className="inline-flex gap-0.5 rounded-[8px] border border-border bg-secondary p-[3px]">
             <button
               type="button"
@@ -909,14 +1183,14 @@ export function ConfiguratorPage() {
 
         {/* Scrollable Canvas Body (.canvas-body) */}
         <div className="min-h-0 flex-1 overflow-y-auto px-[18px] py-4">
-          {/* Trade-off 3-Option Card when budget is exceeded */}
-          {solveError && (
+          {/* Trade-off 3-Option Card when budget is exceeded (active tab only) */}
+          {solveError && canvasTab === 'active' && (
             <div className="mb-4 rounded-xl border border-[var(--warn)]/45 bg-[var(--warn-soft)]/40 p-4">
               <div className="flex items-start gap-2.5">
                 <AlertTriangle size={17} className="mt-0.5 shrink-0 text-[var(--warn)]" />
                 <div className="flex-1">
                   <h2 className="m-0 text-[13.5px] font-semibold text-foreground">
-                    Ngân sách hiện tại chưa đủ cho cấu hình tối thiểu
+                    Ngân sách {formatVnd(budget)} chưa đủ cho cấu hình tối thiểu ({getWorkloadName(workloadId)})
                   </h2>
                   <p className="mt-1 mb-0 text-[12px] text-muted-foreground">{solveError.message}</p>
                 </div>
@@ -948,6 +1222,115 @@ export function ConfiguratorPage() {
             </div>
           )}
 
+          {salesAdvisory?.hasFindings && canvasTab === 'active' && (
+            <div className="mb-4 rounded-xl border border-[var(--warn)]/45 bg-[var(--warn-soft)] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] font-semibold text-[var(--warn)]">
+                <span className="flex items-center gap-1.5">
+                  <Sparkles size={14} aria-hidden="true" />
+                  <span>Góp ý từ kỹ thuật viên</span>
+                </span>
+                <span className="rounded-full bg-card px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                  {salesAdvisory.source === 'GEMINI' ? 'AI Gemini · đối chiếu kho' : 'Đối chiếu kho thực tế'}
+                </span>
+              </div>
+              <p className="mt-1.5 mb-3 whitespace-pre-line text-[12.5px] leading-relaxed text-foreground">
+                {salesAdvisory.summaryText}
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {salesAdvisory.options.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={generateMutation.isPending}
+                    onClick={() => {
+                      setMessages((prev) => [
+                        ...prev,
+                        { id: `u-adv-${Date.now()}`, role: 'user', text: opt.title },
+                      ]);
+                      generateMutation.mutate({
+                        requirementOverride: opt.requirementOverride,
+                        userSummary:
+                          opt.id === 'KEEP_MENTIONS'
+                            ? 'Đã giữ các linh kiện tương thích bạn nhắc và hoàn thiện phần còn lại.'
+                            : 'Đã áp dụng phương án tối ưu do kỹ thuật viên đề xuất.',
+                      });
+                    }}
+                    className={`flex flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
+                      opt.id === 'TECH_RECOMMENDED'
+                        ? 'border-primary bg-card hover:bg-secondary/60'
+                        : 'border-border bg-card hover:border-primary'
+                    }`}
+                  >
+                    <div className="text-[12.5px] font-semibold text-foreground">{opt.title}</div>
+                    <p className="mt-1 mb-0 text-[11.5px] leading-relaxed text-muted-foreground">
+                      {opt.subtitle}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {displayedBuild && surplusAdvice && canvasTab === 'active' && (
+            <div className="mb-4 rounded-xl border border-[var(--ok)]/40 bg-[var(--ok-soft)] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] font-semibold text-[var(--ok)]">
+                <span>Tiết kiệm được {formatVnd(surplusAdvice.surplusVnd)} ({surplusAdvice.surplusRatioPct}%)</span>
+              </div>
+              <p className="mt-1 mb-2 text-[12px] leading-relaxed text-foreground">
+                {surplusAdvice.message}
+              </p>
+              {surplusAdvice.recommendedUpgrades.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {surplusAdvice.recommendedUpgrades.map((up) => (
+                    <button
+                      key={up.id}
+                      type="button"
+                      disabled={generateMutation.isPending}
+                      onClick={() => {
+                        const nextPeriphs = up.action.includePeripherals
+                          ? Array.from(new Set([...includePeripherals, ...up.action.includePeripherals]))
+                          : includePeripherals;
+                        const nextAddons = up.action.includeAddons
+                          ? Array.from(new Set([...includeAddons, ...up.action.includeAddons]))
+                          : includeAddons;
+                        setIncludePeripherals(nextPeriphs);
+                        setIncludeAddons(nextAddons);
+                        setIncludeMonitor(nextPeriphs.includes('MONITOR'));
+                        setMessages((prev) => [
+                          ...prev,
+                          { id: `u-up-${Date.now()}`, role: 'user', text: up.label },
+                        ]);
+                        generateMutation.mutate({
+                          requirementOverride: {
+                            budgetVnd: budget,
+                            workloadId,
+                            objectivePolicy,
+                            useIgpu,
+                            needsMonitor: nextPeriphs.includes('MONITOR'),
+                            includeAddons: nextAddons,
+                            includePeripherals: nextPeriphs,
+                          },
+                          userSummary: `Đã ${up.label.toLowerCase()} từ phần ngân sách dư.`,
+                        });
+                      }}
+                      className="rounded-full border border-border bg-card px-3 py-1 text-[11.5px] font-medium text-foreground transition-colors hover:border-primary"
+                    >
+                      + {up.label} (~{formatVnd(up.estimatedDeltaVnd)})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {displayedBuild && advisoryNotes.length > 0 && canvasTab === 'active' && (
+            <div className="mb-3 rounded-lg bg-secondary/70 px-3 py-2 text-[11.5px] text-[var(--fg-2)]">
+              {advisoryNotes.map((note, idx) => (
+                <div key={idx}>• {note}</div>
+              ))}
+            </div>
+          )}
+
           {!displayedBuild ? (
             <div className="flex h-full flex-col items-center justify-center py-8 text-center">
               <div className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
@@ -963,7 +1346,7 @@ export function ConfiguratorPage() {
                 <div className="rounded-lg bg-secondary p-3">
                   <div className="text-[10.5px] text-muted-foreground">Mục đích</div>
                   <div className="mt-0.5 font-semibold text-foreground">
-                    {WORKLOAD_LABELS[workloadId] ?? workloadId}
+                    {getWorkloadName(workloadId)}
                   </div>
                 </div>
                 <div className="rounded-lg bg-secondary p-3">
@@ -1001,267 +1384,508 @@ export function ConfiguratorPage() {
             </div>
           ) : (
             <div>
-              {/* Build Header + Price + Compact .canvas-actions Bar */}
-              <div className="mb-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h2 className="m-0 text-[17px] font-semibold tracking-tight text-foreground">
-                      {WORKLOAD_LABELS[displayedBuild.workloadId] ?? displayedBuild.workloadId}
-                    </h2>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
-                      <span>{OBJECTIVE_LABELS[displayedBuild.objectivePolicy]}</span>
-                      {metrics && (
-                        <>
-                          <span>·</span>
-                          <span className="mono">
-                            Tải thực tế {Math.round(metrics.estimatedWatts)}W · Độ ồn ~{Math.round(metrics.noiseDb)} dB
-                          </span>
-                        </>
-                      )}
-                      {displayedBuild.useIgpu && (
-                        <span className="inline-flex items-center gap-1 rounded-[6px] bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground">
-                          <Cpu size={11} />
-                          <span>Đồ họa tích hợp</span>
-                        </span>
-                      )}
-                    </div>
+              {/* Build Header & Actions — 3-Row Left-Right Grid (Approved Direction A) */}
+              <div className="pb-5">
+                {/* Row 1: Compatibility status (left) | Balance score (right) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                  <div className="flex items-center gap-2 text-[var(--ok)]">
+                    <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ok)]" />
+                    <span>
+                      {displayedBuild.isCompatible ? 'Tương thích hoàn toàn · Sẵn kho' : 'Cần rà soát tương thích'}
+                    </span>
                   </div>
+                  <span className="text-right text-muted-foreground">
+                    {displayedBuild.scores.sBalance !== undefined
+                      ? `Cân bằng CPU–GPU ${Math.round(displayedBuild.scores.sBalance)}/100`
+                      : metrics?.bottleneckSide === 'BALANCED'
+                        ? 'CPU & GPU cân bằng tốt'
+                        : metrics
+                          ? `Thiên nhẹ ${metrics.bottleneckSide} (${metrics.bottleneckPct}%)`
+                          : OBJECTIVE_LABELS[displayedBuild.objectivePolicy]}
+                  </span>
+                </div>
 
-                  <div className="text-right">
-                    <div className="mono text-[22px] font-bold tracking-tight text-[var(--accent-text)]">
-                      {formatVnd(displayedBuild.totalPriceVnd)}
-                    </div>
-                    {(displayedBuild.peripheralsTotalPriceVnd ?? 0) > 0 && (
-                      <div className="mono text-[11px] text-muted-foreground">
-                        Thùng PC {formatVnd(displayedBuild.pcTotalPriceVnd ?? 0)} · Ngoại vi{' '}
-                        {formatVnd(displayedBuild.peripheralsTotalPriceVnd ?? 0)}
-                      </div>
-                    )}
+                {/* Row 2: Build Title (left) | Total Price (right) */}
+                <div className="mt-1.5 flex items-baseline justify-between gap-4">
+                  <h2 className="m-0 min-w-0 text-[22px] font-semibold tracking-[-0.03em] text-foreground">
+                    {getWorkloadName(displayedBuild.workloadId)}
+                  </h2>
+                  <div className="mono shrink-0 text-[24px] font-semibold tracking-[-0.03em] text-foreground">
+                    {formatVnd(displayedBuild.totalPriceVnd)}
                   </div>
                 </div>
 
-                {/* Compact .canvas-actions Right Below Price (Single Best Build — 1 Active + 1 Previous) */}
-                <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-border/60 pt-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!user) {
-                        setAuthModalOpen(true);
-                        return;
-                      }
-                      setCustomBuildName(
-                        `${WORKLOAD_LABELS[displayedBuild.workloadId] ?? 'PC'} ${Math.round(displayedBuild.totalPriceVnd / 1_000_000)}tr`,
-                      );
-                      setSaveDialogOpen(true);
-                    }}
-                    className="inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border border-border bg-secondary px-2.5 text-[12px] font-medium text-foreground transition-colors hover:border-primary"
-                  >
-                    {justSavedBuildId === displayedBuild.id ? (
-                      <BookmarkCheck size={13} className="text-[var(--ok)]" />
-                    ) : (
-                      <BookmarkPlus size={13} />
+                {/* Row 3: Tier count summary (left) | 3 Actions (right) */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-[12px] text-muted-foreground">
+                    {coreSlots.length} lõi PC · {expansionSlots.length} mở rộng · {peripheralSlots.length} ngoại vi
+                    {(displayedBuild.peripheralsTotalPriceVnd ?? 0) > 0 && (
+                      <> · Ngoại vi {formatVnd(displayedBuild.peripheralsTotalPriceVnd ?? 0)}</>
                     )}
-                    <span>{justSavedBuildId === displayedBuild.id ? 'Đã lưu' : 'Lưu cấu hình'}</span>
-                  </button>
+                  </span>
 
-                  <button
-                    type="button"
-                    onClick={() => cloneBuildToWorkbench(displayedBuild, allPartsQuery.data?.items ?? [])}
-                    className="inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border border-border bg-secondary px-2.5 text-[12px] font-medium text-foreground transition-colors hover:border-primary"
-                  >
-                    <Wrench size={13} aria-hidden="true" />
-                    <span>Sửa ở Tự lắp</span>
-                  </button>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!user) {
+                          setAuthModalOpen(true);
+                          return;
+                        }
+                        setCustomBuildName(
+                          `${getWorkloadName(displayedBuild.workloadId)} ${Math.round(displayedBuild.totalPriceVnd / 1_000_000)}tr`,
+                        );
+                        setSaveDialogOpen(true);
+                      }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-transparent px-3.5 text-[12.5px] font-medium text-[var(--fg-2)] transition-colors hover:border-foreground hover:text-foreground"
+                    >
+                      {justSavedBuildId === displayedBuild.id ? (
+                        <BookmarkCheck size={13} className="text-[var(--ok)]" />
+                      ) : (
+                        <BookmarkPlus size={13} />
+                      )}
+                      <span>{justSavedBuildId === displayedBuild.id ? 'Đã lưu' : 'Lưu cấu hình'}</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    disabled={exportCartMutation.isPending}
-                    onClick={() => exportCartMutation.mutate(displayedBuild.id)}
-                    className="inline-flex h-[30px] items-center gap-1.5 rounded-[7px] bg-primary px-3 text-[12px] font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-                  >
-                    <ShoppingBag size={13} aria-hidden="true" />
-                    <span>Thêm vào giỏ</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => cloneBuildToWorkbench(displayedBuild, allPartsQuery.data?.items ?? [])}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-transparent px-3.5 text-[12.5px] font-medium text-[var(--fg-2)] transition-colors hover:border-foreground hover:text-foreground"
+                    >
+                      <Wrench size={13} aria-hidden="true" />
+                      <span>Sửa ở Tự lắp</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={exportCartMutation.isPending}
+                      onClick={() => exportCartMutation.mutate(displayedBuild.id)}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full border-0 bg-primary px-4 text-[12.5px] font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                    >
+                      <ShoppingBag size={13} aria-hidden="true" />
+                      <span>Thêm vào giỏ</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {/* Clean Hairline Spec List (.spec-list) */}
-              <div className="border-t border-border">
-                {coreSlots.map((slot) => (
-                  <div
-                    key={`${slot.category}-${slot.componentId}`}
-                    className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-3 border-b border-border/70 py-2 text-[13px] last:border-b-0"
-                  >
-                    <span className="text-[11.5px] font-semibold uppercase tracking-wide text-muted-foreground">
-                      {CATEGORY_SHORT[slot.category]}
-                    </span>
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <PartThumbSm category={slot.category} imageUrl={slot.imageUrl} alt={slot.name} />
-                      <div className="min-w-0">
-                        <div className="truncate font-medium text-foreground">{slot.name}</div>
-                        <div className="truncate text-[11px] text-muted-foreground">
-                          {slot.specSummary}
-                        </div>
-                      </div>
+              {/* Typographic 4-Column Benchmark Strip */}
+              {metrics && (
+                <div className="grid grid-cols-2 gap-4 border-y border-border py-4 sm:grid-cols-4">
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">Game 1080p</div>
+                    <div className="mono mt-1 text-[20px] font-semibold tracking-[-0.02em] text-foreground">
+                      ~{metrics.fps1080p} FPS
                     </div>
-                    <span className="mono shrink-0 text-[12.5px] font-medium text-foreground">
-                      {formatVnd(slot.priceVnd)}
-                    </span>
                   </div>
-                ))}
-                {displayedBuild.useIgpu && (
-                  <div className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-3 border-t border-border/70 py-2 text-[13px]">
-                    <span className="text-[11.5px] font-semibold uppercase tracking-wide text-muted-foreground">
-                      GPU
-                    </span>
-                    <div className="min-w-0">
-                      <div className="font-medium text-foreground">Đồ họa tích hợp sẵn trên CPU</div>
-                      <div className="text-[11px] text-muted-foreground">
-                        Tiết kiệm chi phí, sẵn khe PCIe nâng cấp card rời bất kỳ lúc nào
-                      </div>
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">Game AAA 2K</div>
+                    <div className="mono mt-1 text-[20px] font-semibold tracking-[-0.02em] text-foreground">
+                      ~{metrics.fps2k} FPS
                     </div>
-                    <span className="mono shrink-0 text-[12.5px] font-medium text-[var(--ok)]">0 ₫</span>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">Làm việc / 4K</div>
+                    <div className="mono mt-1 text-[20px] font-semibold tracking-[-0.02em] text-foreground">
+                      {metrics.render4kScore}/100
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">Công suất &amp; Độ ồn</div>
+                    <div className="mono mt-1 text-[20px] font-semibold tracking-[-0.02em] text-foreground">
+                      {Math.round(metrics.estimatedWatts)}W · {Math.round(metrics.noiseDb)} dB
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Static Hairline Budget Allocation Bar + Review Dialog Trigger */}
+              <div className="border-b border-border py-3.5">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <span className="text-muted-foreground">Phân bổ ngân sách</span>
+                    {displayedBuild.scores.budgetAllocation && (
+                      <span className="mono font-medium text-foreground">
+                        GPU {displayedBuild.scores.budgetAllocation.gpuPct}% · Nền tảng{' '}
+                        {displayedBuild.scores.budgetAllocation.platformPct}% · CPU{' '}
+                        {displayedBuild.scores.budgetAllocation.cpuPct}%
+                        {displayedBuild.scores.budgetAllocation.peripheralsPct > 0
+                          ? ` · Ngoại vi ${displayedBuild.scores.budgetAllocation.peripheralsPct}%`
+                          : ''}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReviewDialogOpen(true)}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-secondary px-3 text-[12px] font-medium text-foreground transition-opacity hover:opacity-85"
+                  >
+                    <Sparkles size={12} />
+                    <span>Xem chi tiết nhận xét</span>
+                  </button>
+                </div>
+
+                {displayedBuild.scores.budgetAllocation && (
+                  <div
+                    className="pointer-events-none flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-secondary"
+                    aria-hidden="true"
+                  >
+                    <div
+                      className="h-full bg-foreground"
+                      style={{ width: `${displayedBuild.scores.budgetAllocation.gpuPct}%` }}
+                    />
+                    <div
+                      className="h-full bg-muted-foreground/60"
+                      style={{ width: `${displayedBuild.scores.budgetAllocation.platformPct}%` }}
+                    />
+                    <div
+                      className="h-full bg-muted-foreground/30"
+                      style={{ width: `${displayedBuild.scores.budgetAllocation.cpuPct}%` }}
+                    />
+                    {displayedBuild.scores.budgetAllocation.peripheralsPct > 0 && (
+                      <div
+                        className="h-full bg-border"
+                        style={{ width: `${displayedBuild.scores.budgetAllocation.peripheralsPct}%` }}
+                      />
+                    )}
                   </div>
                 )}
               </div>
 
-              {/* Parallel 2-Column Read-Only Hairline Split (.cfg-extra-split) */}
-              <div className="mt-2 grid grid-cols-1 gap-3 border-t border-border pt-3 sm:grid-cols-2">
-                <div className="flex min-w-0 flex-col gap-1.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.03em] text-muted-foreground">
-                    Mở rộng nội bộ ({expansionSlots.length})
+              {/* 3-Tier Spec Sheet Tabs (Lõi PC / Mở rộng / Ngoại vi) */}
+              <div
+                role="tablist"
+                aria-label="Nhóm linh kiện cấu hình"
+                className="mt-4 flex items-center gap-6 border-b border-border text-[13px]"
+              >
+                {(
+                  [
+                    ['CORE', `Lõi PC (${coreSlots.length})`],
+                    ['EXPANSION', `Mở rộng (${expansionSlots.length})`],
+                    ['PERIPHERAL', `Ngoại vi (${peripheralSlots.length})`],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={configTier === id}
+                    onClick={() => setConfigTier(id)}
+                    className={`border-0 border-b-[1.5px] bg-transparent px-0 pt-0 pb-2.5 font-medium transition-colors ${
+                      configTier === id
+                        ? 'border-b-foreground text-foreground'
+                        : 'border-b-transparent text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {configTier === 'CORE' && (
+                <div className="mt-1">
+                  {coreSlots.map((slot) => (
+                    <div
+                      key={`${slot.category}-${slot.componentId}`}
+                      className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-3 border-b border-border/70 py-2.5 text-[13px] last:border-b-0"
+                    >
+                      <span className="text-[11.5px] font-medium text-muted-foreground">
+                        {CATEGORY_SHORT[slot.category]}
+                      </span>
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <PartThumbSm category={slot.category} imageUrl={slot.imageUrl} alt={slot.name} />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-foreground">{slot.name}</div>
+                          <div className="truncate text-[11.5px] text-muted-foreground">
+                            {slot.specSummary}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="mono shrink-0 text-[12.5px] font-medium text-foreground">
+                        {formatVnd(slot.priceVnd)}
+                      </span>
+                    </div>
+                  ))}
+                  {displayedBuild.useIgpu && (
+                    <div className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-3 border-t border-border/70 py-2.5 text-[13px]">
+                      <span className="text-[11.5px] font-medium text-muted-foreground">GPU</span>
+                      <div className="min-w-0">
+                        <div className="font-medium text-foreground">Đồ họa tích hợp sẵn trên CPU</div>
+                        <div className="text-[11.5px] text-muted-foreground">
+                          Sẵn khe PCIe nâng cấp card rời bất kỳ lúc nào
+                        </div>
+                      </div>
+                      <span className="mono shrink-0 text-[12.5px] font-medium text-[var(--ok)]">0 ₫</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {configTier === 'EXPANSION' && (
+                <div className="mt-3 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(
+                      [
+                        { id: 'HDD', label: 'Ổ cứng HDD' },
+                        { id: 'CASE_FAN', label: 'Quạt thùng máy' },
+                        { id: 'EXPANSION_CARD', label: 'Card mở rộng / Wi-Fi' },
+                      ] as const
+                    ).map((opt) => {
+                      const active =
+                        includeAddons.includes(opt.id) ||
+                        expansionSlots.some((s) => s.category === opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={generateMutation.isPending}
+                          onClick={() => handleToggleAddon(opt.id, opt.label)}
+                          className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors disabled:opacity-50 ${
+                            active
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-border bg-secondary/50 text-[var(--fg-2)] hover:border-foreground hover:text-foreground'
+                          }`}
+                        >
+                          <span>{active ? '✓' : '+'}</span>
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
+
                   {expansionSlots.length === 0 ? (
-                    <div className="text-[12px] italic text-muted-foreground">
-                      Chưa gắn thêm ổ cứng HDD / quạt case / card mở rộng.
+                    <div className="rounded-xl bg-secondary px-5 py-5 text-center text-[12.5px] text-muted-foreground">
+                      Bấm nút phía trên để tự động thêm vào cấu hình, hoặc{' '}
+                      <button
+                        type="button"
+                        onClick={() => cloneBuildToWorkbench(displayedBuild, allPartsQuery.data?.items ?? [])}
+                        className="border-0 bg-transparent p-0 font-semibold text-foreground underline underline-offset-4"
+                      >
+                        Sửa ở Tự lắp
+                      </button>{' '}
+                      để chọn từng mẫu cụ thể.
                     </div>
                   ) : (
-                    expansionSlots.map((s) => (
-                      <div
-                        key={s.componentId}
-                        className="flex items-center justify-between gap-2 border-b border-border/50 py-1 text-[12px] last:border-b-0"
-                      >
-                        <span className="truncate text-foreground">
-                          {s.name} {(s.quantity ?? 1) > 1 ? `×${s.quantity}` : ''}
-                        </span>
-                        <span className="mono shrink-0 text-muted-foreground">
-                          {formatVnd(s.priceVnd * (s.quantity ?? 1))}
-                        </span>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                <div className="flex min-w-0 flex-col gap-1.5 sm:border-l sm:border-border/60 sm:pl-3">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.03em] text-muted-foreground">
-                    <Monitor size={12} />
-                    <span>Màn hình &amp; Ngoại vi ({peripheralSlots.length})</span>
-                  </div>
-                  {peripheralSlots.length === 0 ? (
-                    <div className="text-[12px] italic text-muted-foreground">
-                      Chưa kèm màn hình — nhắn &quot;Kèm màn hình 2K&quot; ở cột trái để bổ sung.
-                    </div>
-                  ) : (
-                    peripheralSlots.map((s) => (
-                      <div
-                        key={s.componentId}
-                        className="flex items-center justify-between gap-2 border-b border-border/50 py-1 text-[12px] last:border-b-0"
-                      >
-                        <span className="truncate font-medium text-foreground">{s.name}</span>
-                        <span className="mono shrink-0 text-foreground">{formatVnd(s.priceVnd)}</span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              <div className="mt-2 border-t border-dashed border-border/60 pt-1.5 text-[11px] text-muted-foreground">
-                Bản xem chỉ đọc — muốn đổi từng linh kiện hoặc gắn thêm mở rộng, bấm &quot;Sửa ở Tự lắp&quot;.
-              </div>
-
-              {/* Monochrome 3-Layer Objective Benchmark (.bench-list) + Stacked Pros/Cons (.pros-cons-stack) */}
-              {metrics && (
-                <div className="mt-4 border-t border-border pt-4">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[12.5px] font-semibold text-foreground">
-                      Hiệu năng ước lượng theo tác vụ
-                    </span>
-                    <span className="mono text-[11.5px] text-muted-foreground">
-                      {metrics.bottleneckSide === 'BALANCED'
-                        ? 'CPU & GPU cân bằng tốt'
-                        : `Thiên nhẹ ${metrics.bottleneckSide} (${metrics.bottleneckPct}%)`}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-col gap-2.5">
-                    {[
-                      {
-                        label: 'Esport / Game 1080p',
-                        value: `~${metrics.fps1080p} FPS`,
-                        pct: Math.min(100, Math.round((metrics.fps1080p / 240) * 100)),
-                      },
-                      {
-                        label: 'Game AAA 2K High',
-                        value: `~${metrics.fps2k} FPS`,
-                        pct: Math.min(100, Math.round((metrics.fps2k / 160) * 100)),
-                      },
-                      {
-                        label: 'Đồ họa / Render 4K',
-                        value: `${metrics.render4kScore}/100`,
-                        pct: metrics.render4kScore,
-                      },
-                    ].map((bar) => (
-                      <div key={bar.label}>
-                        <div className="mb-1 flex items-baseline justify-between text-[12.5px]">
-                          <span className="text-[var(--fg-2)]">{bar.label}</span>
-                          <span className="mono font-semibold text-foreground">{bar.value}</span>
-                        </div>
-                        <div className="h-[7px] w-full overflow-hidden rounded-full bg-secondary">
-                          <div
-                            className="h-full rounded-full bg-[var(--fg-2)] transition-all duration-300"
-                            style={{ width: `${bar.pct}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Stacked Pros / Cons Verdict (.pros-cons-stack) */}
-                  <div className="mt-4 flex flex-col gap-3 border-t border-border pt-3.5">
                     <div>
-                      <div className="text-[11.5px] font-semibold uppercase tracking-wide text-[var(--ok)]">
-                        Đáp ứng tốt cho
-                      </div>
-                      <ul className="mt-1.5 mb-0 flex list-none flex-col gap-1 p-0 text-[12.5px] leading-snug text-[var(--fg-2)]">
-                        {verdictPros.map((pro, i) => (
-                          <li key={i} className="flex items-start gap-2">
-                            <span className="mt-0.5 text-[var(--ok)]">✓</span>
-                            <span>{pro}</span>
-                          </li>
-                        ))}
-                      </ul>
+                      {expansionSlots.map((s) => (
+                        <div
+                          key={s.componentId}
+                          className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-3 border-b border-border/70 py-2.5 text-[13px] last:border-b-0"
+                        >
+                          <span className="text-[11.5px] font-medium text-muted-foreground">
+                            {CATEGORY_SHORT[s.category]}
+                          </span>
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <PartThumbSm category={s.category} imageUrl={s.imageUrl} alt={s.name} />
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-foreground">
+                                {s.name} {(s.quantity ?? 1) > 1 ? `×${s.quantity}` : ''}
+                              </div>
+                              <div className="truncate text-[11.5px] text-muted-foreground">
+                                {s.specSummary}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="mono shrink-0 text-[12.5px] font-medium text-foreground">
+                            {formatVnd(s.priceVnd * (s.quantity ?? 1))}
+                          </span>
+                        </div>
+                      ))}
                     </div>
+                  )}
+                </div>
+              )}
 
-                    <div className="border-t border-border/70 pt-2.5">
-                      <div className="text-[11.5px] font-semibold uppercase tracking-wide text-[var(--warn)]">
-                        Giới hạn kỹ thuật
-                      </div>
-                      <ul className="mt-1.5 mb-0 flex list-none flex-col gap-1 p-0 text-[12.5px] leading-snug text-[var(--fg-2)]">
-                        {verdictCons.map((con, i) => (
-                          <li key={i} className="flex items-start gap-2">
-                            <span className="mt-0.5 text-[var(--warn)]">•</span>
-                            <span>{con}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
+              {configTier === 'PERIPHERAL' && (
+                <div className="mt-3 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(
+                      [
+                        { id: 'MONITOR', label: 'Màn hình' },
+                        { id: 'KEYBOARD', label: 'Bàn phím' },
+                        { id: 'MOUSE', label: 'Chuột' },
+                        { id: 'AUDIO', label: 'Tai nghe / Loa' },
+                      ] as const
+                    ).map((opt) => {
+                      const active =
+                        includePeripherals.includes(opt.id) ||
+                        peripheralSlots.some((s) => s.category === opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={generateMutation.isPending}
+                          onClick={() => handleTogglePeripheral(opt.id, opt.label)}
+                          className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors disabled:opacity-50 ${
+                            active
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-border bg-secondary/50 text-[var(--fg-2)] hover:border-foreground hover:text-foreground'
+                          }`}
+                        >
+                          <span>{active ? '✓' : '+'}</span>
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
+
+                  {peripheralSlots.length === 0 ? (
+                    <div className="rounded-xl bg-secondary px-5 py-5 text-center text-[12.5px] text-muted-foreground">
+                      <Monitor size={16} className="mx-auto mb-1.5 text-muted-foreground" />
+                      Bấm nút phía trên để tự động thêm &amp; cân đối ngân sách, hoặc{' '}
+                      <button
+                        type="button"
+                        onClick={() => cloneBuildToWorkbench(displayedBuild, allPartsQuery.data?.items ?? [])}
+                        className="border-0 bg-transparent p-0 font-semibold text-foreground underline underline-offset-4"
+                      >
+                        Sửa ở Tự lắp
+                      </button>{' '}
+                      để chọn từng mẫu cụ thể.
+                    </div>
+                  ) : (
+                    <div>
+                      {peripheralSlots.map((s) => (
+                        <div
+                          key={s.componentId}
+                          className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-3 border-b border-border/70 py-2.5 text-[13px] last:border-b-0"
+                        >
+                          <span className="text-[11.5px] font-medium text-muted-foreground">
+                            {CATEGORY_SHORT[s.category]}
+                          </span>
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <PartThumbSm category={s.category} imageUrl={s.imageUrl} alt={s.name} />
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-foreground">{s.name}</div>
+                              <div className="truncate text-[11.5px] text-muted-foreground">
+                                {s.specSummary}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="mono shrink-0 text-[12.5px] font-medium text-foreground">
+                            {formatVnd(s.priceVnd)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           )}
         </div>
       </section>
+
+      {/* Build Review & XAI Rationale Dialog */}
+      <Dialog open={reviewDialogOpen} onOpenChange={setReviewDialogOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto border-border bg-card text-card-foreground sm:max-w-[600px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-[18px] font-semibold">
+              <Sparkles size={16} />
+              <span>Nhận xét &amp; Đánh giá cấu hình</span>
+            </DialogTitle>
+            {displayedBuild && (
+              <DialogDescription className="text-[12.5px] text-muted-foreground">
+                {getWorkloadName(displayedBuild.workloadId)}
+                {displayedBuild.scores.sBalance !== undefined
+                  ? ` · Cân bằng CPU–GPU ${Math.round(displayedBuild.scores.sBalance)}/100`
+                  : ''}
+              </DialogDescription>
+            )}
+          </DialogHeader>
+
+          {displayedBuild && (
+            <div className="space-y-4 py-1 text-[13px]">
+              <div className="text-[11.5px] text-muted-foreground">
+                {explainQuery.isFetching
+                  ? 'Đang tổng hợp phân tích...'
+                  : explainQuery.data?.source === 'GEMINI'
+                    ? 'Phân tích động bằng AI Gemini · bám sát thông số kho'
+                    : 'Phân tích theo thông số thực tế trong kho'}
+              </div>
+
+              {(explainQuery.data?.summary ?? displayedBuild.scores.rationale) && (
+                <div className="flex items-start gap-2.5 rounded-xl bg-secondary px-4 py-3 leading-relaxed text-[var(--fg-2)]">
+                  <Sparkles size={14} className="mt-1 shrink-0 text-muted-foreground" />
+                  <span>{explainQuery.data?.summary ?? displayedBuild.scores.rationale}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="rounded-xl border border-border p-3.5">
+                  <div className="mb-1.5 text-[12.5px] font-semibold text-[var(--ok)]">
+                    Điểm đạt thực tế
+                  </div>
+                  <ul className="m-0 space-y-1.5 pl-4 text-[12.5px] leading-relaxed text-[var(--fg-2)]">
+                    {(explainQuery.data?.strengths && explainQuery.data.strengths.length > 0
+                      ? explainQuery.data.strengths
+                      : displayedBuild.scores.pros && displayedBuild.scores.pros.length > 0
+                        ? displayedBuild.scores.pros
+                        : verdictPros
+                    ).map((p, i) => (
+                      <li key={i}>{p}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="rounded-xl border border-border p-3.5">
+                  <div className="mb-1.5 text-[12.5px] font-semibold text-[var(--warn)]">
+                    Lưu ý &amp; Giới hạn
+                  </div>
+                  <ul className="m-0 space-y-1.5 pl-4 text-[12.5px] leading-relaxed text-[var(--fg-2)]">
+                    {(explainQuery.data?.limitations && explainQuery.data.limitations.length > 0
+                      ? explainQuery.data.limitations
+                      : displayedBuild.scores.tradeoffs && displayedBuild.scores.tradeoffs.length > 0
+                        ? displayedBuild.scores.tradeoffs
+                        : verdictCons
+                    ).map((c, i) => (
+                      <li key={i}>{c}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              {displayedBuild.scores.budgetAllocation && (
+                <div>
+                  <div className="mb-2 text-[12px] font-semibold text-foreground">
+                    Phân bổ ngân sách chi tiết
+                  </div>
+                  <div className="border-t border-border">
+                    {[
+                      { label: 'Card đồ họa (GPU)', pct: displayedBuild.scores.budgetAllocation.gpuPct },
+                      {
+                        label: 'Nền tảng (Main / RAM / SSD / PSU / Case / Tản)',
+                        pct: displayedBuild.scores.budgetAllocation.platformPct,
+                      },
+                      { label: 'Vi xử lý (CPU)', pct: displayedBuild.scores.budgetAllocation.cpuPct },
+                      ...(displayedBuild.scores.budgetAllocation.peripheralsPct > 0
+                        ? [
+                            {
+                              label: 'Màn hình & Ngoại vi',
+                              pct: displayedBuild.scores.budgetAllocation.peripheralsPct,
+                            },
+                          ]
+                        : []),
+                    ].map((row) => (
+                      <div
+                        key={row.label}
+                        className="flex items-center justify-between border-b border-border py-2 text-[12.5px]"
+                      >
+                        <span className="text-[var(--fg-2)]">{row.label}</span>
+                        <span className="mono font-semibold text-foreground">{row.pct}%</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button type="button" className="rounded-full" onClick={() => setReviewDialogOpen(false)}>
+              Đã hiểu
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Centered Save Build Dialog */}
       <Dialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen}>
@@ -1315,70 +1939,6 @@ export function ConfiguratorPage() {
               }}
             >
               {saveMutation.isPending ? 'Đang lưu...' : 'Xác nhận lưu'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Confirm Remove Constraint Chip AlertDialog (BR-010) */}
-      <Dialog
-        open={Boolean(chipRemoveConfirm)}
-        onOpenChange={(open) => !open && setChipRemoveConfirm(null)}
-      >
-        <DialogContent
-          role="alertdialog"
-          className="border-border bg-card text-card-foreground sm:max-w-[420px]"
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {chipRemoveConfirm === 'monitor'
-                ? 'Gỡ ràng buộc Kèm màn hình?'
-                : 'Tắt chế độ Đồ họa tích hợp?'}
-            </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
-              {chipRemoveConfirm === 'monitor'
-                ? 'Hệ thống sẽ tính lại cấu hình mới và dồn toàn bộ ngân sách cho thùng PC.'
-                : 'Hệ thống sẽ tính lại cấu hình mới và bổ sung card đồ họa rời phù hợp với ngân sách.'}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="mt-2 gap-2">
-            <Button type="button" variant="outline" onClick={() => setChipRemoveConfirm(null)}>
-              Quay lại
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                if (chipRemoveConfirm === 'monitor') {
-                  setIncludeMonitor(false);
-                  generateMutation.mutate({
-                    requirementOverride: {
-                      budgetVnd: budget,
-                      workloadId,
-                      objectivePolicy,
-                      useIgpu,
-                      needsMonitor: false,
-                    },
-                    userSummary: 'Đã gỡ màn hình và dồn toàn bộ ngân sách cho thùng PC.',
-                  });
-                } else if (chipRemoveConfirm === 'igpu') {
-                  const nextWl = workloadId === 'office_igpu' ? 'gaming_2k_aaa' : workloadId;
-                  setUseIgpu(false);
-                  setWorkloadId(nextWl);
-                  generateMutation.mutate({
-                    requirementOverride: {
-                      budgetVnd: budget,
-                      workloadId: nextWl,
-                      objectivePolicy,
-                      useIgpu: false,
-                      needsMonitor: includeMonitor,
-                    },
-                    userSummary: 'Đã tắt chế độ đồ họa tích hợp và bổ sung card đồ họa rời tối ưu theo ngân sách.',
-                  });
-                }
-                setChipRemoveConfirm(null);
-              }}
-            >
-              Xác nhận cập nhật
             </Button>
           </DialogFooter>
         </DialogContent>

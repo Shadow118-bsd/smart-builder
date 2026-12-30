@@ -18,6 +18,7 @@ export type {
   ComponentRecord,
   CoreComponentCategory,
   ExpansionComponentCategory,
+  HardwareBenchmarkProfileDto,
   InventoryPort,
   PeripheralComponentCategory,
   SlotGroup,

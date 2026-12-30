@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
+  Download,
   Wand2,
   Plus,
   Search,
@@ -30,6 +31,7 @@ import type { ComponentCategory, ComponentItem, OrderView, SlotGroup } from '../
 import { useAppStore } from '../../stores/app-store';
 import { StatusPill } from '../../components/StatusPill';
 import { PartThumbSm } from '../../components/ProductThumb';
+import { AdminWorkloadsSection } from './AdminWorkloadsSection';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -875,49 +877,68 @@ export function AdminPage() {
   }
 
   return (
-    <div className="flex flex-col gap-5">
-      {/* 4 Uniform KPI Cards Matching preview.html dashboard20 */}
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-[14px] bg-card p-4">
-          <div className="flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
-            <span>Doanh thu hiệu lực</span>
-            <span className="mono rounded-full bg-[var(--ok-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--ok)]">
-              +14,2%
-            </span>
+    <div className="mx-auto flex max-w-[1440px] flex-col gap-6 px-6 py-7 lg:px-10">
+      {/* Minimalist Admin Studio Header + 4 Pill Tabs (Matches MinimalAdminScreen 1:1) */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+            Khu vực quản trị viên
           </div>
-          <div className="mono mt-2 text-[22px] font-bold tracking-tight text-foreground">
+          <h1 className="mt-1 mb-0 text-[24px] font-semibold tracking-[-0.03em] text-foreground">
+            Quản trị SPC Hardware Studio
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ['overview', 'Tổng quan'],
+              ['inventory', 'Kho linh kiện'],
+              ['workloads', 'Nhu cầu (Workloads)'],
+              ['orders', 'Đơn hàng'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setAdminSection(id)}
+              className={`h-8 rounded-full px-3.5 text-[12px] font-medium transition-colors ${
+                adminSection === id
+                  ? 'border-0 bg-primary text-primary-foreground'
+                  : 'border border-border bg-transparent text-[var(--fg-2)] hover:text-foreground'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 4 Flat Hairline KPIs (Matches MinimalAdminScreen 1:1) */}
+      <div className="grid grid-cols-2 gap-6 border-y border-border py-5 lg:grid-cols-4">
+        <div>
+          <div className="text-[11.5px] text-muted-foreground">Doanh thu hiệu lực</div>
+          <div className="mono mt-1 text-[22px] font-semibold tracking-tight text-foreground">
             {formatVnd(activeOrdersRevenue)}
           </div>
-          <div className="mt-1 text-[11.5px] text-muted-foreground">Không tính đơn đã hủy</div>
+          <div className="mt-0.5 text-[11px] text-[var(--ok)]">Không tính đơn đã hủy</div>
         </div>
 
-        <div className="rounded-[14px] bg-card p-4">
-          <div className="flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
-            <span>Đơn chờ xác nhận</span>
-            <span className="mono rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-text)]">
-              VietQR / COD
-            </span>
-          </div>
-          <div className="mono mt-2 text-[22px] font-bold tracking-tight text-[var(--accent-text)]">
+        <div>
+          <div className="text-[11.5px] text-muted-foreground">Đơn chờ xác nhận</div>
+          <div className="mono mt-1 text-[22px] font-semibold tracking-tight text-foreground">
             {pendingOrdersCount}
           </div>
-          <div className="mt-1 text-[11.5px] text-muted-foreground">Cần kiểm tra đóng gói</div>
+          <div className="mt-0.5 text-[11px] text-muted-foreground">VietQR / COD</div>
         </div>
 
-        <div className="rounded-[14px] bg-card p-4">
-          <div className="flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
-            <span>Sắp/hết hàng (≤ 5)</span>
-            <span className="mono rounded-full bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--warn)]">
-              Cần nhập
-            </span>
-          </div>
-          <div className="mono mt-2 text-[22px] font-bold tracking-tight text-[var(--warn)]">
+        <div>
+          <div className="text-[11.5px] text-muted-foreground">Sắp/hết hàng (≤ 5)</div>
+          <div className="mono mt-1 text-[22px] font-semibold tracking-tight text-foreground">
             {lowStockCount}
           </div>
-          <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
-            <span>
-              Trên tổng <span className="mono">{allParts.length}</span> SKU 3 tầng
-            </span>
+          <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
+            <span>Trên {allParts.length} SKU</span>
             <button
               type="button"
               onClick={() => {
@@ -927,24 +948,19 @@ export function AdminPage() {
                 setOnlyLowStock(true);
                 setAdminSection('inventory');
               }}
-              className="border-0 bg-transparent p-0 text-[11.5px] font-semibold text-[var(--accent-text)] hover:underline"
+              className="border-0 bg-transparent p-0 text-[11px] font-semibold text-foreground underline-offset-4 hover:underline"
             >
               Xem chi tiết →
             </button>
           </div>
         </div>
 
-        <div className="rounded-[14px] bg-card p-4">
-          <div className="flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
-            <span>Giá trị đơn trung bình</span>
-            <span className="mono rounded-full bg-[var(--ok-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--ok)]">
-              PC &amp; Lẻ
-            </span>
-          </div>
-          <div className="mono mt-2 text-[22px] font-bold tracking-tight text-foreground">
+        <div>
+          <div className="text-[11.5px] text-muted-foreground">Giá trị đơn trung bình</div>
+          <div className="mono mt-1 text-[22px] font-semibold tracking-tight text-foreground">
             {formatVnd(avgOrderValue)}
           </div>
-          <div className="mt-1 text-[11.5px] text-muted-foreground">
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
             Trên {activeOrders.length} đơn hiệu lực
           </div>
         </div>
@@ -1379,7 +1395,10 @@ export function AdminPage() {
         </div>
       )}
 
-      {/* TAB 3: ORDER MANAGEMENT (6-Status Filter + Shipping + Centered Detail Dialog) */}
+      {/* TAB 3: DYNAMIC WORKLOADS CRUD */}
+      {adminSection === 'workloads' && <AdminWorkloadsSection />}
+
+      {/* TAB 4: ORDER MANAGEMENT (6-Status Filter + Shipping + Centered Detail Dialog) */}
       {adminSection === 'orders' && (
         <div className="rounded-[14px] bg-card p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -2211,16 +2230,59 @@ export function AdminPage() {
                   </button>
                 ))}
               </div>
-              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-input bg-background px-3 text-xs font-medium text-foreground hover:border-primary">
-                <Upload size={12} aria-hidden="true" />
-                <span>Chọn file .json / .csv</span>
-                <input
-                  type="file"
-                  accept=".json,.csv,.txt"
-                  className="sr-only"
-                  onChange={(e) => handleImportFileChange(e.target.files?.[0] ?? null)}
-                />
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const isCsv = importMode === 'csv';
+                    const sample = isCsv
+                      ? `externalSku,name,brand,category,priceVnd,stockQuantity,imageUrl\nCPU-INT-12100,Intel Core i3-12100,Intel,CPU,2890000,10,/assets/parts/cpu.svg`
+                      : JSON.stringify(
+                          {
+                            sourceName: 'Sample Batch',
+                            items: [
+                              {
+                                externalSku: 'CPU-INT-12100',
+                                name: 'Intel Core i3-12100',
+                                brand: 'Intel',
+                                category: 'CPU',
+                                priceVnd: 2890000,
+                                stockQuantity: 10,
+                                imageUrl: '/assets/parts/cpu.svg',
+                              },
+                            ],
+                          },
+                          null,
+                          2,
+                        );
+                    const blob = new Blob([sample], {
+                      type: isCsv ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = isCsv ? 'mau-linh-kien.csv' : 'mau-linh-kien.json';
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-input bg-background px-3 text-xs font-medium text-foreground hover:border-primary"
+                >
+                  <Download size={12} aria-hidden="true" />
+                  <span>Tải file mẫu (.{importMode})</span>
+                </button>
+                <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-input bg-background px-3 text-xs font-medium text-foreground hover:border-primary">
+                  <Upload size={12} aria-hidden="true" />
+                  <span>Chọn file .json / .csv</span>
+                  <input
+                    type="file"
+                    accept=".json,.csv,.txt"
+                    className="sr-only"
+                    onChange={(e) => handleImportFileChange(e.target.files?.[0] ?? null)}
+                  />
+                </label>
+              </div>
             </div>
 
             {importMode === 'json' ? (

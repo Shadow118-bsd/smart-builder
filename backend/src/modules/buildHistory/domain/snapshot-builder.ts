@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { env } from '../../../shared/infrastructure/env.js';
+import type { Quantities } from '../../../shared/utils/core-quantity.js';
 import {
   getCategorySlotGroup,
   type ComponentRecord,
@@ -98,6 +99,7 @@ export function buildSlotSnapshots(
   slots: Partial<Record<CoreComponentCategory, ComponentRecord | null>>,
   addons: BuildAddonInput[] = [],
   peripherals: ComponentRecord[] = [],
+  quantities?: Quantities,
 ): BuildSlotSnapshot[] {
   const order: CoreComponentCategory[] = ['CPU', 'MAINBOARD', 'RAM', 'GPU', 'SSD', 'PSU', 'CASE', 'COOLER'];
   const out: BuildSlotSnapshot[] = [];
@@ -105,10 +107,16 @@ export function buildSlotSnapshots(
   for (const cat of order) {
     const part = slots[cat];
     if (!part) continue;
+    const quantity =
+      cat === 'RAM'
+        ? (quantities?.RAM ?? 1)
+        : cat === 'SSD'
+          ? (quantities?.SSD ?? 1)
+          : 1;
     out.push({
       category: cat,
       tier: 'CORE',
-      quantity: 1,
+      quantity,
       componentId: part.id,
       name: part.name,
       brand: part.brand,

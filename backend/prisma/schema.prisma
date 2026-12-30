@@ -127,6 +127,9 @@ model Component {
   ramSlots                 Int?
   ramSticks                Int?
   ramCapacityGb            Int?
+  ramSpeedMhz              Int?
+  casLatency               Int?
+  isEcc                    Boolean?
   formFactor               String?
   supportedFormFactors     String[] @default([])
   psuWattage               Int?
@@ -166,6 +169,7 @@ model Component {
   benchmarkScore       Int?
   benchmarkSource      String?
   benchmarkVersion     String?
+  benchmarkProfileJson Json?
   isEstimated          Boolean @default(false)
   estimationMethod     String?
   referenceComponentId String?
@@ -361,4 +365,19 @@ model PaymentTransaction {
   order Order @relation(fields: [orderId], references: [id])
 
   @@map("payment_transactions")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  actorId     String
+  actorRole   String
+  action      String
+  resource    String
+  result      String
+  contextJson Json     @default("{}")
+  createdAt   DateTime @default(now())
+
+  @@index([action, createdAt])
+  @@index([actorId, createdAt])
+  @@map("audit_logs")
 }

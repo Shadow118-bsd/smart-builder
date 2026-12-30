@@ -9,6 +9,7 @@ import {
   ValidationAppError,
 } from '../../../shared/errors/app-error.js';
 import type { AuthActor } from '../../../shared/http/auth.middleware.js';
+import { AuditService } from '../../../shared/infrastructure/audit.service.js';
 import type { CatalogQueryPort, InventoryPort } from '../../catalog/contracts/index.js';
 import type { BuildHistoryPort } from '../../buildHistory/contracts/index.js';
 import {
@@ -60,13 +61,25 @@ const ORDER_DETAIL_INCLUDE = {
 };
 
 export class CommerceService {
+  private readonly audit: AuditService;
+
   constructor(
     private readonly prisma: PrismaClient,
     private readonly catalog: CatalogQueryPort,
     private readonly inventory: InventoryPort,
     private readonly history: BuildHistoryPort,
     private readonly sepay = new SepayAdapter(),
-  ) {}
+    audit?: AuditService,
+  ) {
+    this.audit = audit ?? new AuditService(prisma);
+  }
+
+  private withSepayInfo<T extends Record<string, unknown>>(order: T) {
+    return {
+      ...order,
+      sepayBankInfo: this.sepay.getPublicBankInfo(),
+    };
+  }
 
   private async getOrCreateCart(owner: CartOwner) {
     if (owner.userId) {
@@ -442,12 +455,25 @@ export class CommerceService {
         { timeout: 10_000 },
       );
 
-      return { duplicate: false, order };
+      await this.audit.record({
+        actorId: userId,
+        actorRole: 'USER',
+        action: 'ORDER_CREATE',
+        resource: `order:${order.id}`,
+        result: 'SUCCESS',
+        context: {
+          orderCode: order.orderCode,
+          paymentMethod: order.paymentMethod,
+          totalAmountVnd: order.totalAmountVnd,
+        },
+      });
+
+      return { duplicate: false, order: this.withSepayInfo(order) };
     } catch (err: unknown) {
       if (isPrismaUniqueError(err)) {
         const saved = await this.prisma.idempotencyKey.findUnique({ where: { key: idempotencyKey } });
         if (saved?.status === 'COMPLETED' && saved.responseJson) {
-          return { duplicate: true, order: JSON.parse(saved.responseJson) };
+          return { duplicate: true, order: this.withSepayInfo(JSON.parse(saved.responseJson)) };
         }
         throw new ConflictAppError('DUPLICATE_IDEMPOTENCY', 'Yêu cầu đặt hàng đang được xử lý, vui lòng không bấm lặp');
       }
@@ -456,11 +482,12 @@ export class CommerceService {
   }
 
   async listOrders(actor: AuthActor) {
-    return this.prisma.order.findMany({
+    const orders = await this.prisma.order.findMany({
       where: actor.role === 'ADMIN' ? {} : { userId: actor.id },
       include: ORDER_DETAIL_INCLUDE,
       orderBy: { createdAt: 'desc' },
     });
+    return orders.map((o) => this.withSepayInfo(o));
   }
 
   async getOrder(actor: AuthActor, orderId: string) {
@@ -472,7 +499,7 @@ export class CommerceService {
     if (order.userId !== actor.id && actor.role !== 'ADMIN') {
       throw new ForbiddenAppError('FORBIDDEN', 'Bạn không có quyền xem đơn hàng này');
     }
-    return order;
+    return this.withSepayInfo(order);
   }
 
   async pollPaymentStatus(actor: AuthActor, orderId: string) {
@@ -576,6 +603,18 @@ export class CommerceService {
           });
         }
       });
+      await this.audit.record({
+        actorId: txData.provider === 'DEV_SIMULATE' ? 'dev:simulate' : 'webhook:sepay',
+        actorRole: 'SYSTEM',
+        action: 'ORDER_PAYMENT_PAID',
+        resource: `order:${orderId}`,
+        result: 'SUCCESS',
+        context: {
+          provider: txData.provider,
+          amountVnd: txData.amountVnd,
+          sepayTransactionId: txData.sepayTransactionId,
+        },
+      });
       return { duplicate: false };
     } catch (err: unknown) {
       if (isPrismaUniqueError(err)) {
@@ -591,7 +630,7 @@ export class CommerceService {
     const currentStatus = order.orderStatus as OrderStatusValue;
     assertCanCancelOrder(currentStatus);
 
-    return this.prisma.$transaction(async (tx) => {
+    const cancelledOrder = await this.prisma.$transaction(async (tx) => {
       await this.inventory.releaseStock(tx, order.id);
       if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
         await tx.orderStatusHistory.create({
@@ -605,12 +644,27 @@ export class CommerceService {
           },
         });
       }
-      return tx.order.update({
+      const updated = await tx.order.update({
         where: { id: order.id },
         data: { orderStatus: 'CANCELLED' },
         include: ORDER_DETAIL_INCLUDE,
       });
+      return this.withSepayInfo(updated);
     });
+
+    await this.audit.record({
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'ORDER_CANCEL',
+      resource: `order:${order.id}`,
+      result: 'SUCCESS',
+      context: {
+        fromStatus: currentStatus,
+        reason: reason?.trim() || null,
+      },
+    });
+
+    return cancelledOrder;
   }
 
   // Implements: BR-009, FR-008 (Customer confirms delivery when order is SHIPPING -> DELIVERED)
@@ -632,11 +686,12 @@ export class CommerceService {
           },
         });
       }
-      return tx.order.update({
+      const updated = await tx.order.update({
         where: { id: order.id },
         data: { orderStatus: 'DELIVERED' },
         include: ORDER_DETAIL_INCLUDE,
       });
+      return this.withSepayInfo(updated);
     });
   }
 
@@ -652,7 +707,7 @@ export class CommerceService {
       assertShippingMetadata(input);
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const updatedOrder = await this.prisma.$transaction(async (tx) => {
       if (input.status === 'CANCELLED') {
         await this.inventory.releaseStock(tx, order.id);
       }
@@ -674,7 +729,7 @@ export class CommerceService {
         });
       }
 
-      return tx.order.update({
+      const updated = await tx.order.update({
         where: { id: order.id },
         data: {
           orderStatus: input.status,
@@ -684,7 +739,23 @@ export class CommerceService {
         },
         include: ORDER_DETAIL_INCLUDE,
       });
+      return this.withSepayInfo(updated);
     });
+
+    await this.audit.record({
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'ORDER_STATUS_UPDATE',
+      resource: `order:${order.id}`,
+      result: 'SUCCESS',
+      context: {
+        fromStatus: currentStatus,
+        toStatus: input.status,
+        carrier: input.carrier ?? null,
+      },
+    });
+
+    return updatedOrder;
   }
 
   // Backward-compatible shortcut for POST /api/orders/:id/confirm

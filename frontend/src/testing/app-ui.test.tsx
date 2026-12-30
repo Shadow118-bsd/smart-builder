@@ -98,7 +98,7 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
 
   it('renders Editorial Home first, switches to 3-tier Storefront, and opens centered product detail dialog', async () => {
     render(<App />);
-    expect(screen.getByText(/Nói nhu cầu\./i)).toBeInTheDocument();
+    expect(screen.getByText(/Nói nhu cầu của bạn\./i)).toBeInTheDocument();
 
     const nav = screen.getByRole('navigation', { name: 'Điều hướng cửa hàng' });
     fireEvent.click(within(nav).getByText('Gian hàng'));
@@ -129,8 +129,7 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
     expect(screen.getByLabelText('Trợ lý AI cấu hình')).toBeInTheDocument();
 
     fireEvent.click(within(nav).getByText('Tự lắp thủ công'));
-    expect(await screen.findByText(/Bàn Tự lắp PC Thủ công/i)).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /Lõi PC/i })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: /Lõi PC/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Mở rộng/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Ngoại vi/i })).toBeInTheDocument();
     expect(screen.getByText('Lưu cấu hình')).toBeInTheDocument();
@@ -145,19 +144,20 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
 
   it('toggles Light Mode and Dark Mode cleanly and opens AuthModal from compact User dropdown', async () => {
     render(<App />);
-    const themeBtn = screen.getByRole('button', { name: /Chuyển sang giao diện/i });
+    const themeBtn = screen.getByRole('button', { name: /Chuyển sang giao diện tối/i });
     fireEvent.click(themeBtn);
-    expect(document.documentElement.classList.contains('light')).toBe(true);
-
-    fireEvent.click(screen.getByRole('button', { name: /Chuyển sang giao diện tối/i }));
     expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /Chuyển sang giao diện sáng/i }));
+    expect(document.documentElement.classList.contains('light')).toBe(true);
 
     fireEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: 'Tài khoản' }));
     fireEvent.click(await screen.findByRole('button', { name: /Đăng nhập \/ Đăng ký/i }));
-    expect(await screen.findByText(/Dùng thử nhanh/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Không gian cấu hình riêng\./i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Ghi nhớ đăng nhập/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Khách hàng mẫu'));
     const emailInput = screen.getByLabelText('Email') as HTMLInputElement;
+    fireEvent.change(emailInput, { target: { value: 'user@smartpc.example' } });
     expect(emailInput.value).toBe('user@smartpc.example');
 
     fireEvent.click(screen.getByRole('tab', { name: 'Đăng ký' }));

@@ -28,7 +28,25 @@ const SepayListResponseSchema = z.object({
     .default([]),
 });
 
+export interface SepayBankInfo {
+  bankCode: string;
+  accountNumber: string | null;
+  accountName: string | null;
+  configured: boolean;
+}
+
 export class SepayAdapter {
+  getPublicBankInfo(): SepayBankInfo {
+    const accountNumber = env.SEPAY_ACCOUNT_NUMBER?.trim() || null;
+    const accountName = env.SEPAY_ACCOUNT_NAME?.trim() || null;
+    return {
+      bankCode: env.SEPAY_BANK_CODE || 'MBBank',
+      accountNumber,
+      accountName,
+      configured: Boolean(accountNumber),
+    };
+  }
+
   buildVietQrUrl(orderCode: string, amountVnd: number): string | null {
     if (!env.SEPAY_ACCOUNT_NUMBER) {
       return null;

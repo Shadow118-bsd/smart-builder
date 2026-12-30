@@ -55,6 +55,19 @@ export function getCategorySlotGroup(category: ComponentCategory): SlotGroup {
   return 'CORE';
 }
 
+export interface HardwareBenchmarkProfileDto {
+  singleCoreIndex?: number;
+  multiCoreIndex?: number;
+  igpuIndex?: number;
+  gaming1080pIndex?: number;
+  gaming1440pIndex?: number;
+  creatorComputeIndex?: number;
+  hasCuda?: boolean;
+  hasHardwareAv1?: boolean;
+  confidence: 'MEASURED' | 'ESTIMATED';
+  sourceSummary: string;
+}
+
 export interface ComponentRecord {
   id: string;
   externalSku: string | null;
@@ -77,6 +90,9 @@ export interface ComponentRecord {
   ramSlots: number | null;
   ramSticks: number | null;
   ramCapacityGb: number | null;
+  ramSpeedMhz?: number | null;
+  casLatency?: number | null;
+  isEcc?: boolean | null;
   formFactor: string | null;
   supportedFormFactors: string[];
   psuWattage: number | null;
@@ -115,6 +131,7 @@ export interface ComponentRecord {
   benchmarkScore: number | null;
   benchmarkSource: string | null;
   benchmarkVersion: string | null;
+  benchmarkProfile?: HardwareBenchmarkProfileDto | null;
   isEstimated: boolean;
   estimationMethod: string | null;
   referenceComponentId: string | null;
@@ -132,6 +149,21 @@ export interface WorkloadRecord {
   minVramGb: number;
   minSsdGb: number;
 }
+
+export interface CreateWorkloadInput {
+  id: string;
+  name: string;
+  description: string;
+  alphaCpu: number;
+  betaPerf: number;
+  betaFit: number;
+  betaValue: number;
+  minRamGb: number;
+  minVramGb: number;
+  minSsdGb: number;
+}
+
+export type UpdateWorkloadInput = Partial<Omit<CreateWorkloadInput, 'id'>>;
 
 export interface CatalogFilter {
   category?: ComponentCategory;

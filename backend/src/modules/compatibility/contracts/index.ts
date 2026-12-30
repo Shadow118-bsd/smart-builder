@@ -34,7 +34,10 @@ export interface CompatibilityWarning {
     | 'WARN_ESTIMATED_BENCHMARK'
     | 'WARN_INCOMPLETE_SLOTS'
     | 'WARN_MONITOR_RES_GPU_MISMATCH'
-    | 'WARN_REDUNDANT_WIFI';
+    | 'WARN_REDUNDANT_WIFI'
+    | 'WARN_PSU_HEADROOM_LOW'
+    | 'WARN_VRM_CPU_MISMATCH'
+    | 'WARN_COOLER_TDP_MISMATCH';
   message: string;
 }
 

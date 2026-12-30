@@ -88,6 +88,10 @@ export interface WorkloadItem {
   id: string;
   name: string;
   description: string;
+  alphaCpu?: number;
+  betaPerf?: number;
+  betaFit?: number;
+  betaValue?: number;
   minRamGb: number;
   minVramGb: number;
   minSsdGb: number;
@@ -103,6 +107,22 @@ export interface WorkloadMetrics {
   bottleneckSide: 'CPU' | 'GPU' | 'BALANCED';
 }
 
+export interface BudgetAllocationBreakdown {
+  cpuPct: number;
+  gpuPct: number;
+  platformPct: number;
+  peripheralsPct: number;
+}
+
+export interface GroundedBuildReview {
+  source: 'GEMINI' | 'RULE_ENGINE';
+  cached: boolean;
+  summary: string;
+  strengths: string[];
+  limitations: string[];
+  compatibilityNotes: string[];
+}
+
 export interface ScoreBreakdown {
   sPerf: number;
   sValue: number;
@@ -110,12 +130,17 @@ export interface ScoreBreakdown {
   sOverall: number;
   sQuiet: number;
   sUpgrade: number;
+  sBalance?: number;
   psuLoadPercent: number | null;
   hasEstimatedBenchmark: boolean;
   benchmarkStatus?: 'FULL' | 'PARTIAL_LIVE';
   pcTotalPriceVnd?: number;
   peripheralsTotalPriceVnd?: number;
   metrics?: WorkloadMetrics;
+  rationale?: string;
+  pros?: string[];
+  tradeoffs?: string[];
+  budgetAllocation?: BudgetAllocationBreakdown;
 }
 
 export interface BuildSlotSnapshot {
@@ -222,6 +247,13 @@ export interface OrderStatusHistoryItem {
   createdAt: string;
 }
 
+export interface SepayBankInfo {
+  bankCode: string;
+  accountNumber: string | null;
+  accountName: string | null;
+  configured: boolean;
+}
+
 export interface OrderView {
   id: string;
   orderCode: string;
@@ -242,6 +274,7 @@ export interface OrderView {
     | 'CANCELLED';
   totalAmountVnd: number;
   vietQrUrl: string | null;
+  sepayBankInfo?: SepayBankInfo;
   createdAt: string;
   items: Array<{
     id: string;
@@ -275,10 +308,73 @@ export interface RequirementStateView {
   objectivePolicy: ObjectivePolicy;
   needsMonitor?: boolean;
   useIgpu?: boolean;
+  includeAddons?: ExpansionComponentCategory[];
   includePeripherals: PeripheralComponentCategory[];
   askedQuestions: Array<'workload' | 'budget' | 'monitor'>;
   interviewSkipped: boolean;
   interviewCompleted: boolean;
+}
+
+export interface SuggestedActionView {
+  id: string;
+  label: string;
+  userMessage: string;
+  requirementOverride: RequirementOverrideView;
+}
+
+export interface RequirementOverrideView {
+  budgetVnd?: number;
+  workloadId?: string;
+  objectivePolicy?: ObjectivePolicy;
+  needsMonitor?: boolean;
+  useIgpu?: boolean;
+  includeAddons?: ExpansionComponentCategory[];
+  includePeripherals?: PeripheralComponentCategory[];
+  pinnedSlots?: Partial<Record<ComponentCategory, string>>;
+  clearPinnedSlots?: boolean;
+}
+
+export interface AuditFindingView {
+  componentId: string;
+  componentName: string;
+  category: ComponentCategory;
+  severity: 'ERROR' | 'WARN' | 'INFO';
+  code: string;
+  reason: string;
+  recommendation: string;
+}
+
+export interface SalesAdvisoryOptionView {
+  id: 'KEEP_MENTIONS' | 'TECH_RECOMMENDED';
+  title: string;
+  subtitle: string;
+  estimatedTotalVnd?: number;
+  budgetGapVnd?: number;
+  requirementOverride: RequirementOverrideView;
+}
+
+export interface SalesAdvisoryView {
+  hasFindings: boolean;
+  summaryText: string;
+  source: 'GEMINI' | 'FACT_RENDERER';
+  findings: AuditFindingView[];
+  options: SalesAdvisoryOptionView[];
+}
+
+export interface SurplusAdviceView {
+  surplusVnd: number;
+  surplusRatioPct: number;
+  message: string;
+  recommendedUpgrades: Array<{
+    id: string;
+    label: string;
+    estimatedDeltaVnd: number;
+    action: {
+      includePeripherals?: PeripheralComponentCategory[];
+      includeAddons?: ExpansionComponentCategory[];
+      upgradeHint?: string;
+    };
+  }>;
 }
 
 export interface InterviewQuestionView {
@@ -309,6 +405,7 @@ export interface BudgetTradeoffOptionView {
   deltaFromBudgetVnd: number;
   recommendedAction: {
     useIgpu?: boolean;
+    includeAddons?: ExpansionComponentCategory[];
     includePeripherals?: PeripheralComponentCategory[];
     updatedBudgetVnd?: number;
   };
@@ -331,6 +428,10 @@ export interface ActionableChatResponse {
   requirementState?: RequirementStateView;
   interviewQuestion?: InterviewQuestionView | null;
   build?: BuildSnapshot;
+  suggestedActions?: SuggestedActionView[];
   tradeoffOptions?: BudgetTradeoffOptionView[];
   budgetDeficitVnd?: number;
+  advisoryNotes?: string[];
+  salesAdvisory?: SalesAdvisoryView | null;
+  surplusAdvice?: SurplusAdviceView | null;
 }

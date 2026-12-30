@@ -1,11 +1,46 @@
 import type {
   ComponentCategory,
   ComponentRecord,
+  ExpansionComponentCategory,
   PeripheralComponentCategory,
   WorkloadRecord,
 } from '../../catalog/contracts/index.js';
 import type { BuildAddonInput, CompatibilityCheckOutput } from '../../compatibility/index.js';
 import type { ObjectivePolicy, ScoreBreakdown, SoftPreferences } from '../../scoring/index.js';
+
+export interface AddonRequestSpec {
+  category: ExpansionComponentCategory;
+  minCapacityGb?: number;
+  quantity?: number;
+  keyword?: string;
+}
+
+export interface ExperienceFilterSpecs {
+  minMonitorResolution?: 'FHD' | '2K' | '4K';
+  minMonitorRefreshHz?: number;
+  minMonitorSrgb?: number;
+  preferIps?: boolean;
+  preferErgonomicMouse?: boolean;
+  preferQuiet?: boolean;
+}
+
+export interface SurplusUpgradeSuggestion {
+  id: string;
+  label: string;
+  estimatedDeltaVnd: number;
+  action: {
+    includePeripherals?: PeripheralComponentCategory[];
+    includeAddons?: ExpansionComponentCategory[];
+    upgradeHint?: string;
+  };
+}
+
+export interface SurplusAdvice {
+  surplusVnd: number;
+  surplusRatioPct: number;
+  message: string;
+  recommendedUpgrades: SurplusUpgradeSuggestion[];
+}
 
 export interface BudgetSplitSummary {
   totalBudgetVnd: number;
@@ -23,6 +58,7 @@ export interface BudgetTradeoffOption {
   recommendedAction: {
     useIgpu?: boolean;
     includePeripherals?: PeripheralComponentCategory[];
+    includeAddons?: ExpansionComponentCategory[];
     updatedBudgetVnd?: number;
   };
 }
@@ -47,6 +83,8 @@ export interface CandidateBuild {
   budgetSplit?: BudgetSplitSummary;
   compatibility: CompatibilityCheckOutput;
   scores: ScoreBreakdown;
+  advisoryNotes?: string[];
+  surplusAdvice?: SurplusAdvice | null;
 }
 
 export interface SolveRequest {
@@ -59,7 +97,10 @@ export interface SolveRequest {
   pinnedAddons?: Array<{ componentId: string; quantity: number }>;
   pinnedPeripheralIds?: string[];
   useIgpu?: boolean;
+  includeAddons?: ExpansionComponentCategory[];
+  addonSpecs?: AddonRequestSpec[];
   includePeripherals?: PeripheralComponentCategory[];
+  experienceFilters?: ExperienceFilterSpecs;
   inStockOnly?: boolean;
   topK?: number;
 }

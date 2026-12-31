@@ -2,8 +2,8 @@
 
 > **Phạm vi:** Sub-module **`catalog`** (Kho linh kiện 3 tầng, AI bóc tách thông số, điểm hiệu năng tự động, ACID tồn kho, Gian hàng & Quản trị kho) và Sub-module **`compatibility`** (10 luật tương thích `R1–R10`, nhánh `iGPU`, cảnh báo mềm).  
 > **Nhánh Git:** `Huy` (tracking `origin/Huy`)  
-> **Commit gần nhất:** `b177953` — `"Hoàn thành sub-module catalog"` (`22 files changed, +3465 / -439`)  
-> **Cập nhật lần cuối:** `2026-12-20`
+> **Commit gần nhất (trước đợt chốt 2026-12-31):** `177278c` — `"feat: upgrade consultative advisor, skyline pareto solver, level-3 hardening and studio UI"` *(sau chuỗi `b177953`, `5ee3604`, `c7b9b47`)*  
+> **Cập nhật lần cuối:** `2026-12-31`
 
 ---
 
@@ -11,8 +11,9 @@
 
 | Sub-module | Trạng thái | Ghi chú |
 | :--- | :--- | :--- |
-| **`catalog`** (DB/Seed + Backend + Frontend + Test) | ✅ **Hoàn thành** | Đã commit & push lên nhánh `Huy` (`b177953`). |
-| **`compatibility`** (Backend engine + API `/check` + `suite1` + tích hợp Workbench) | ✅ **Hoàn thành** | Đã hoàn thiện `R1–R10`, `useIgpu`, 5 cảnh báo mềm, `suite1` (23 tests, Coverage **99.48% Stmts / 96.95% Branch / 100% Funcs / 99.48% Lines**), và tích hợp `WorkbenchPage.tsx`. *(Chưa commit)* |
+| **`catalog`** (DB/Seed + Backend + Frontend + Test) | ✅ **Hoàn thành** | Đã commit `b177953` + ảnh thật `c7b9b47` + nâng cấp `177278c` (3-Tier `BenchmarkResolver`, Admin Workloads CRUD, `audit_logs`, RAM bus/CL/ECC). Đã đồng bộ `SpecExtractorService`, Frontend types/Admin RAM edit UI & `suite-catalog.test.ts` (`9/9 PASS`). |
+| **`compatibility`** (Backend engine + API `/check` + `suite1` + tích hợp Workbench) | ✅ **Hoàn thành** | Đã commit `5ee3604` + nâng cấp `177278c` (thêm `WARN_VRM_CPU_MISMATCH`, `WARN_COOLER_TDP_MISMATCH`, `WARN_PSU_HEADROOM_LOW`). Đã bổ sung unit test cho 3 cảnh báo mới (`26/26 PASS`, Coverage **99.56% Stmts / 97.23% Branch / 100% Funcs / 99.56% Lines**). |
+| **Docs-as-Code, Docker & Browser Audit** | ✅ **Hoàn thành** | Đã đồng bộ `index.md`, `module2-engineering-spec.md`, `member2_tracking.md`; Docker `pg` / `api` / `web` healthy; Browser Audit PASS `4/4` nhóm (`0` lỗi console, `0` failed requests, `54/54` ảnh `.webp`). |
 
 ---
 
@@ -188,7 +189,7 @@
   - Nếu chỉ đổi Frontend: `docker compose up --build -d frontend` rồi hard-refresh (`Ctrl + Shift + R`).
   - Nếu đổi cả Backend/Seed: `docker compose up --build -d backend frontend`.
 - **Kiểm tra UI thực tế trên trình duyệt:** Chưa tự động kiểm thử trực quan bằng trình duyệt đối với hành vi cuộn `Select` mới và đảo chiều `Hiện sản phẩm hết hàng` — nên xác nhận nhanh sau khi rebuild container `frontend`.
-- **Trạng thái Git của file này:** `docs/member2/member2_tracking.md` được tạo **sau** commit `b177953`, hiện đang là file mới chưa commit/push. Hãy commit và push lên nhánh `Huy` nếu muốn lưu kèm trên GitHub.
+- **Trạng thái Git của tài liệu này:** Đã cập nhật đồng bộ toàn bộ `docs/member2/*` ngày `2026-12-31` để commit cùng đợt chốt hoàn thiện Module 2 trên nhánh `Huy` (chờ xác nhận trước khi `git push origin Huy`).
 
 ---
 
@@ -214,3 +215,41 @@
 ### 5.2. Kết quả kiểm thử (Đợt 3)
 - **Backend:** `npm run typecheck` **PASS** (0 lỗi) · `npm test` **PASS** — **7/7 files, 75/75 tests**.
 - **Frontend:** `npm run typecheck` **PASS** (0 lỗi) · `npm test` **PASS** — **1/1 file, 13/13 tests** · `npm run build` **PASS** (`4.92s`).
+
+---
+
+## 6. Đợt 4 — Nâng cấp `177278c` & Chốt Nghiệm thu Cuối Module 2 (`2026-12-31`)
+
+### 6.1. Các nâng cấp liên quan Module 2 từ `177278c`
+- **Database & Audit:** Thêm cột `ramSpeedMhz`, `casLatency`, `isEcc`, `benchmarkProfileJson` trên `components` và bảng bất biến `audit_logs` (6 trường qua `AuditService`).
+- **3-Tier `BenchmarkResolverService`:** Nâng cấp `MEASURED` / `k-NN ESTIMATED` đa chiều / Admin `overrideProfile`.
+- **Admin Workloads CRUD:** Bổ sung `POST / PATCH / DELETE /api/catalog/workloads` và giao diện `AdminWorkloadsSection.tsx`.
+- **Compatibility Engine:** Bổ sung 3 cảnh báo mềm (`WARN_VRM_CPU_MISMATCH`, `WARN_COOLER_TDP_MISMATCH`, `WARN_PSU_HEADROOM_LOW`), dùng chung helper `shared/utils/thermal-tier.ts`.
+
+### 6.2. Đồng bộ & Chốt hoàn thiện ngày `2026-12-31`
+- **`spec-extractor.service.ts`:** Mở rộng `ExtractedSpecSchema`, `emptyExtractedSpec()`, prompt LLM và regex fallback bóc tách `ramSpeedMhz`, `casLatency`, `isEcc` (chặn `Non-ECC` → `false`, giữ `specVerified: false`).
+- **Frontend (`types.ts`, `format.ts`, `AdminPage.tsx`):** Bổ sung `HardwareBenchmarkProfile`, `ramSpeedMhz`, `casLatency`, `isEcc`; hiển thị thông số RAM tiếng Việt trong `partFullSpecs()`; thêm nhóm 3 ô sửa `Bus RAM (MHz)`, `Độ trễ (CL)`, `Hỗ trợ ECC` **chỉ khi sửa `RAM`** (giữ thẻ `Điểm hiệu năng` read-only).
+- **Kiểm thử tự động bổ sung:**
+  - `backend/tests/suite1-compatibility.test.ts` (`26/26 tests`): thêm test `WARN_VRM_CPU_MISMATCH`, `WARN_COOLER_TDP_MISMATCH`, `WARN_PSU_HEADROOM_LOW` (card rời + `useIgpu`).
+  - `backend/tests/suite-catalog.test.ts` (`9/9 tests`): thêm test `SpecExtractor` RAM (`bus/CL/ECC`), Layer 2 `k-NN` & Layer 3 Admin `benchmarkProfile` override, import/PATCH RAM + `audit_logs`.
+  - `frontend/src/testing/app-ui.test.tsx` (`14/14 tests`): thêm test hiển thị & submit 3 trường RAM chỉ trên linh kiện `RAM`.
+- **Đồng bộ Docs-as-Code (`docs/member2/`):**
+  - `index.md`: gỡ link chết `docs/PC_UPGRADE_CONTRACT.md` và bỏ nhắc `FR-010` / `BR-011`.
+  - `module2-engineering-spec.md`: cập nhật 4 cột mới, `audit_logs`, 8 cảnh báo mềm, 3-Tier `BenchmarkResolverService`, Admin Workloads CRUD, `AdminWorkloadsSection.tsx`, `workbench-compat.ts` và số liệu nghiệm thu mới.
+
+### 6.3. Bằng chứng Nghiệm thu Cuối (`2026-12-31`)
+- **Backend:**
+  - `npm run typecheck`: **PASS** (0 lỗi)
+  - `npm run check:arch`: **PASS** (`47 files scanned, 0 violations`)
+  - `npm test`: **PASS** — **9/9 files, 99/99 tests** *(chạy riêng `suite2-scoring-solver.test.ts`: `19/19 PASS` sau khi lần chạy song song chạm timeout 5000ms ở 1 test)*
+  - Coverage `compatibility-engine.ts`: **99.56% Stmts · 97.23% Branch · 100% Funcs · 99.56% Lines** *(vượt ngưỡng ≥ 90%)*
+- **Frontend:**
+  - `npm run typecheck`: **PASS** (0 lỗi)
+  - `npm test`: **PASS** — **4/4 files, 29/29 tests**
+  - `npm run build`: **PASS** (`3.80s`)
+- **Docker Compose:** `docker compose config --quiet` **PASS**; `docker compose up --build -d` **PASS** (`smart-pc-builder-db-init` exited 0; `smart-pc-builder-pg`, `smart-pc-builder-api` `:3001`, `smart-pc-builder-web` `:5173` đều **healthy**). *Lưu ý:* máy local chưa cài `trivy` nên chưa quét CVE image tự động.
+- **Browser Audit (`http://localhost:5173`, `0` lỗi console, `0` failed requests):**
+  - **Gian hàng (`Catalog`):** `Hiện hết hàng` mặc định TẮT, lọc 3 tầng chuẩn (`54 = 45 + 3 + 6`), **`54/54` ảnh `.webp` tải sạch (`0` lỗi)**, nút `Lắp thử` chuyển sang Tự lắp đúng khe.
+  - **Tự lắp (`Workbench`):** Hiện cảnh báo mềm VRM & Tản nhiệt tiếng Việt tự nhiên (`0` mã nội bộ `R1–R10`/`WARN_*`/`VERIFIED`/`PARTIAL`); lỗi xung đột socket khóa cả `Lưu cấu hình` và `Thêm vào giỏ`.
+  - **Quản trị (`Admin`):** Radix `Select` cuộn mượt (`0px` layout shift/page overflow); `Tự điền thông số` cho RAM trả đủ `ramType: DDR5`, `ramSticks: 2`, `ramCapacityGb: 32`, `ramSpeedMhz: 6000`, `casLatency: 30`, `isEcc: false` (không dính `vramGb`); hộp thoại Sửa RAM hiện đủ 3 trường RAM + preview ảnh, CPU/GPU ẩn 3 trường RAM và hiện `Điểm hiệu năng` read-only; nút `Ẩn` mở `AlertDialog`; tab `Nhu cầu (Workloads)` tải đủ `7` workloads từ API.
+  - *Ghi chú nhỏ UI:* Ở `1440×900`, bảng `Kho linh kiện 3 tầng` cuộn ngang nội bộ nên cột `Thao tác`/`Ẩn` bên phải cần cuộn nhẹ sang phải (không gây tràn trang ngang).

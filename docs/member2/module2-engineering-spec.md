@@ -21,17 +21,17 @@ flowchart LR
   M1_Commerce["Module 1: commerce (Cart/Order)"] -- "InventoryPort + CatalogQueryPort" --> M2_Catalog["Module 2: catalog"]
   M1_AI["Module 1: aiAssistant / requirement"] -- "CatalogQueryPort" --> M2_Catalog
   M1_AI -- "CompatibilityEngine.evaluate()" --> M2_Compat["Module 2: compatibility"]
-  M3_Opt["Module 3: scoring / optimization / buildHistory / upgrade"] -- "CatalogQueryPort" --> M2_Catalog
+  M3_Opt["Module 3: scoring / optimization / buildHistory"] -- "CatalogQueryPort" --> M2_Catalog
   M3_Opt -- "CompatibilityEngine.evaluate()" --> M2_Compat
   M2_Compat -- "ComponentRecord (contracts/)" --> M2_Catalog
   M2_Compat -. "evaluatePartial() tại API /check" .-> M3_Scoring["Module 3: scoring (ScoringEngine)"]
-  M2_Catalog --> DB[("PostgreSQL: components, workloads, stock_reservations")]
+  M2_Catalog --> DB[("PostgreSQL: components, workloads, stock_reservations, audit_logs")]
 ```
 
 **Quy tắc ranh giới bắt buộc (Veto Rules):**
-1. **Chỉ giao tiếp qua `contracts/`:** Module 1 và Module 3 chỉ được import các interface/type từ [catalog/contracts/index.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/catalog/contracts/index.ts) và [compatibility/contracts/index.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/compatibility/contracts/index.ts) (hoặc barrel `index.ts` của module), **cấm chọc trực tiếp vào `infrastructure/` hay truy vấn thẳng bảng `components`, `workloads`, `stock_reservations`**.
-2. **Single Table Ownership:** Module 2 sở hữu độc quyền 3 bảng: `components`, `workloads`, `stock_reservations`. Không viết SQL `JOIN` chéo sang bảng của Module 1 (`orders`, `carts`, `users`) hay Module 3 (`builds`, `saved_builds`).
-3. **Domain Pure Class:** `CompatibilityEngine` nằm ở tầng `domain/` phải là **Pure TypeScript Class**, không phụ thuộc Express, Prisma hay LLM SDK để chạy test tốc độ mili-giây và tái sử dụng trực tiếp trong vòng lặp của `OptimizationSolver` và `UpgradeService`.
+1. **Chỉ giao tiếp qua `contracts/`:** Module 1 và Module 3 chỉ được import các interface/type từ [catalog/contracts/index.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/catalog/contracts/index.ts) và [compatibility/contracts/index.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/modules/compatibility/contracts/index.ts) (hoặc barrel `index.ts` của module), **cấm chọc trực tiếp vào `infrastructure/` hay truy vấn thẳng bảng `components`, `workloads`, `stock_reservations`, `audit_logs`**.
+2. **Single Table Ownership:** Module 2 sở hữu độc quyền các bảng: `components`, `workloads`, `stock_reservations` *(cùng hạ tầng ghi `audit_logs` bất biến 6 trường qua `AuditService` dùng chung)*. Không viết SQL `JOIN` chéo sang bảng của Module 1 (`orders`, `carts`, `users`) hay Module 3 (`builds`, `saved_builds`).
+3. **Domain Pure Class:** `CompatibilityEngine` và `BenchmarkResolverService` nằm ở tầng `domain/` phải là **Pure TypeScript Class**, không phụ thuộc Express, Prisma hay LLM SDK để chạy test tốc độ mili-giây và tái sử dụng trực tiếp trong vòng lặp của `OptimizationSolver`.
 
 ## 1.3. Các Yêu cầu Chức năng & Luật Nghiệp vụ Liên quan
 | Mã | Nội dung trách nhiệm của Module 2 |
@@ -50,24 +50,26 @@ backend/src/modules/
 ├── catalog/
 │   ├── contracts/
 │   │   └── index.ts                      # Types, Enums 3 tầng, CatalogQueryPort, InventoryPort
+│   ├── domain/
+│   │   └── benchmark-resolver.service.ts # 3-Tier DB/k-NN/Admin Override Benchmark Resolver (Pure Class)
 │   ├── application/
-│   │   ├── catalog-source.adapter.ts     # Zod Validation & Bulk Import / Upsert (giữ specVerified)
-│   │   └── spec-extractor.service.ts     # AI Gemini Spec Extractor + Regex Fallback tất định
+│   │   ├── catalog-source.adapter.ts     # Zod Validation & Bulk Import JSON/CSV Upsert (giữ specVerified)
+│   │   └── spec-extractor.service.ts     # AI Gemini Spec Extractor + Regex Fallback (đủ 3 tầng + RAM bus/CL/ECC)
 │   ├── infrastructure/
 │   │   └── prisma-catalog.repository.ts  # Triển khai CatalogQueryPort & InventoryPort bằng Prisma
 │   ├── presentation/
-│   │   └── catalog.routes.ts             # Express REST Endpoints (/api/catalog/*)
+│   │   └── catalog.routes.ts             # Express REST Endpoints (/api/catalog/* + Admin Workloads CRUD)
 │   └── index.ts                          # Public barrel exports
 └── compatibility/
     ├── contracts/
     │   └── index.ts                      # RuleId (R1–R10), BuildSlotsInput, CompatibilityCheckOutput
     ├── domain/
-    │   └── compatibility-engine.ts       # Pure Class thực thi 10 luật R1–R10 + iGPU + Warnings
+    │   └── compatibility-engine.ts       # Pure Class thực thi 10 luật R1–R10 + iGPU + 8 cảnh báo mềm
     ├── presentation/
     │   └── compatibility.routes.ts       # Express REST Endpoint (POST /api/compatibility/check)
     └── index.ts                          # Public barrel exports
 ```
-*(Tiện ích dùng chung liên quan ở `backend/src/shared/utils/`: [addon-power.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/shared/utils/addon-power.ts) và [core-quantity.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/shared/utils/core-quantity.ts)).*
+*(Tiện ích dùng chung liên quan ở `backend/src/shared/utils/`: [addon-power.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/shared/utils/addon-power.ts), [core-quantity.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/shared/utils/core-quantity.ts) và [thermal-tier.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/shared/utils/thermal-tier.ts) — single source of truth cho luật VRM/tản nhiệt giữa `CompatibilityEngine`, `AdvisoryAuditService` và `OptimizationSolver`).*
 
 ---
 
@@ -105,14 +107,15 @@ Chia làm **5 nhóm cột** rõ ràng; mọi cột thông số phần cứng đ�
 | Nhóm cột | Các trường dữ liệu chính | Mục đích & Ràng buộc |
 | :--- | :--- | :--- |
 | **1. Định danh & Thương mại** | `id (UUID)`, `externalSku (String? @unique)`, `name`, `brand`, `category`, `slotGroup`, `priceVnd (Int)`, `stockQuantity (Int @default(10))`, `imageUrl`, `colorTheme (@default("BLACK"))`, `isActive (@default(true))`, `specVerified (@default(true))`, `specSource?`, `priceSyncedAt?` | Phục vụ hiển thị Gian hàng, quản trị tồn kho, upsert theo `externalSku`, soft-delete qua `isActive`. Index: `@@index([category, isActive])`. |
-| **2. Thông số Lõi (`R1–R7`)** | `socket`, `tdpWatts`, `ramType`, `ramSlots`, `ramSticks`, `ramCapacityGb`, `formFactor`, `supportedFormFactors (String[])`, `psuWattage`, `psuEfficiency`, `pcie8PinCount`, `has12vhpwr`, `eps8PinCount`, `gpuLengthMm`, `maxGpuLengthMm`, `vramGb`, `coolerType` (`AIR`/`AIO`), `coolerHeightMm`, `maxCoolerHeightMm`, `radiatorSizeMm`, `supportedRadiatorSizesMm (Int[])`, `supportedSockets (String[])`, `ssdCapacityGb`, `ssdInterface` | Đầu vào tất định cho `CompatibilityEngine` (`R1–R7`) và `OptimizationSolver`. |
+| **2. Thông số Lõi (`R1–R7`)** | `socket`, `tdpWatts`, `ramType`, `ramSlots`, `ramSticks`, `ramCapacityGb`, `ramSpeedMhz`, `casLatency`, `isEcc`, `formFactor`, `supportedFormFactors (String[])`, `psuWattage`, `psuEfficiency`, `pcie8PinCount`, `has12vhpwr`, `eps8PinCount`, `gpuLengthMm`, `maxGpuLengthMm`, `vramGb`, `coolerType` (`SINGLE_TOWER`/`DUAL_TOWER`/`AIO`), `coolerHeightMm`, `maxCoolerHeightMm`, `radiatorSizeMm`, `supportedRadiatorSizesMm (Int[])`, `supportedSockets (String[])`, `ssdCapacityGb`, `ssdInterface` | Đầu vào tất định cho `CompatibilityEngine` (`R1–R7`), `AdvisoryAuditService`, `ScoringEngine` và `OptimizationSolver`. |
 | **3. Thông số `iGPU` & Tầng 2 (`R8–R10`)** | `hasIntegratedGpu (Boolean?)`, `igpuBenchmarkScore (Int?)`, `driveBays35 (Int?)`, `maxFans120mm (Int?)`, `availablePcieSlots (Int?)`, `hasIntegratedWifi (Boolean?)`, `hddCapacityGb (Int?)`, `fanSizeMm (Int?)`, `expansionType (String?)` | Hỗ trợ nhánh không GPU rời (`useIgpu`), kiểm tra khay HDD (`R8`), slot quạt (`R9`), khe PCIe (`R10`) và cảnh báo Wi-Fi thừa. |
 | **4. Thông số Ngoại vi (Tầng 3)** | `screenSizeInch (Float?)`, `resolution (String?)`, `refreshRateHz (Int?)`, `panelType (String?)`, `srgbCoverage (Int?)` | Phục vụ cảnh báo mềm màn hình vs GPU và pha 1 của Two-Phase Budget Split. |
-| **5. Chính sách Benchmark (`BR-004`)** | `benchmarkScore (Int?)`, `benchmarkSource?`, `benchmarkVersion?`, `isEstimated (Boolean @default(false))`, `estimationMethod?`, `referenceComponentId?` | Lưu nguồn điểm chuẩn; nếu ước lượng phải gắn `isEstimated = true` + phương pháp & mã linh kiện tham chiếu. |
+| **5. Chính sách Benchmark (`BR-004`)** | `benchmarkScore (Int?)`, `benchmarkSource?`, `benchmarkVersion?`, `benchmarkProfileJson (Json?)`, `isEstimated (Boolean @default(false))`, `estimationMethod?`, `referenceComponentId?` | Lưu nguồn điểm & hồ sơ benchmark đa chiều (`singleCoreIndex`/`multiCoreIndex`, `gaming1080pIndex`/`gaming1440pIndex`/`creatorComputeIndex`, `hasCuda`, `hasHardwareAv1`, `confidence`, `sourceSummary`). Nếu ước lượng phải gắn `isEstimated = true` + phương pháp & mã linh kiện tham chiếu. |
 
-### C. Bảng `workloads` & `stock_reservations`
-* **`workloads`**: `id` (`gaming_1080p`, `gaming_2k_aaa`, `video_editing_4k`, `web_dev_docker`, `office_igpu`), `name`, `description`, trọng số `alphaCpu`, `betaPerf`, `betaFit`, `betaValue`, ngưỡng tối thiểu `minRamGb`, `minVramGb`, `minSsdGb`.
+### C. Bảng `workloads`, `stock_reservations` & `audit_logs`
+* **`workloads`**: `id` (`gaming_1080p`, `gaming_2k_aaa`, `video_editing_4k`, `web_dev_docker`, `office_igpu`, ... — CRUD động qua API Admin), `name`, `description`, trọng số `alphaCpu`, `betaPerf`, `betaFit`, `betaValue`, ngưỡng tối thiểu `minRamGb`, `minVramGb`, `minSsdGb`.
 * **`stock_reservations`**: `id (UUID)`, `orderId (indexed)`, `componentId`, `quantity (Int)`, `status` (`"RESERVED"` | `"RELEASED"`), `createdAt`. Dùng để truy vết chính xác số lượng đã giữ cho từng đơn hàng nhằm hoàn kho Atomic khi hủy đơn.
+* **`audit_logs`**: Lưu vết bất biến 6 trường (`actorId`, `actorRole`, `action`, `resource`, `result`, `contextJson` đã lọc bí mật qua `AuditService.sanitizeAuditContext`) + `createdAt` cho mọi thao tác ghi Admin trên `catalog` & `workloads`.
 
 ---
 
@@ -150,7 +153,10 @@ export interface CompatibilityCheckOutput {
       | 'WARN_ESTIMATED_BENCHMARK'
       | 'WARN_INCOMPLETE_SLOTS'
       | 'WARN_MONITOR_RES_GPU_MISMATCH'
-      | 'WARN_REDUNDANT_WIFI';
+      | 'WARN_REDUNDANT_WIFI'
+      | 'WARN_PSU_HEADROOM_LOW'
+      | 'WARN_VRM_CPU_MISMATCH'
+      | 'WARN_COOLER_TDP_MISMATCH';
     message: string;
   }[];
 }
@@ -192,8 +198,14 @@ Bắt buộc thực thi trong `Prisma.TransactionClient` (`tx`) do `commerce` tr
 ### 4. Bóc tách Thông số bằng AI + Fallback Tất định (`SpecExtractorService`)
 * **Input:** `{ rawSpecText: string (5..4000 chars), category }`.
 * **Luồng chạy:**
-  1. Nếu có `GEMINI_API_KEY`: Gọi `@google/genai` (`responseMimeType: 'application/json'`) với prompt yêu cầu **trả `null` cho mọi trường không xuất hiện rõ trong text, cấm suy đoán**. Parse kết quả qua `ExtractedSpecSchema` (Zod) và **luôn ép `specVerified: false`** để bắt buộc Admin duyệt trước khi lưu.
-  2. Nếu không có API key, gọi LLM lỗi, hoặc output không qua Zod: Tự động rơi về **`deterministicExtractSpec(rawText)`** dùng Regex bóc tách `socket`, `tdpWatts`, `ramType`, `formFactor`, `vramGb`, `gpuLengthMm`, `coolerHeightMm` và trả `{ extracted, usedLlm: false }`.
+  1. Nếu có `GEMINI_API_KEY`: Gọi `@google/genai` (`responseMimeType: 'application/json'`) với prompt yêu cầu **trả `null` cho mọi trường không xuất hiện rõ trong text, cấm suy đoán**. Parse kết quả qua `ExtractedSpecSchema` (Zod — đủ 3 tầng + `iGPU` + `ramSpeedMhz`/`casLatency`/`isEcc`) và **luôn ép `specVerified: false`** để bắt buộc Admin duyệt trước khi lưu.
+  2. Nếu không có API key, gọi LLM lỗi/timeout (`8000ms`), hoặc output không qua Zod: Tự động rơi về **`deterministicExtractSpec(rawText, category)`** dùng Regex category-aware bóc tách đầy đủ thông số lõi, `ramSpeedMhz`/`casLatency`/`isEcc`, Tầng 2 (`driveBays35`, `maxFans120mm`, `expansionType`), Tầng 3 (`screenSizeInch`, `resolution`, `refreshRateHz`, `panelType`, `srgbCoverage`) và trả `{ extracted, usedLlm: false }`.
+
+### 5. Tự động tính Hồ sơ Benchmark 3 Lớp (`BenchmarkResolverService`)
+* Pure Domain Class (`0%` Prisma/Express imports), chỉ áp dụng cho `CPU` và `GPU`:
+  * **Lớp 1 (`MEASURED`):** Tra bảng model chuẩn theo baseline hệ thống (`i5-12400F = 12000`, `RTX 3060 = 8800`) → xuất `benchmarkScore` + `benchmarkProfile` đa chiều (`singleCoreIndex`/`multiCoreIndex`/`igpuIndex` hoặc `gaming1080pIndex`/`gaming1440pIndex`/`creatorComputeIndex`/`hasCuda`/`hasHardwareAv1`).
+  * **Lớp 2 (`ESTIMATED`):** Nhân hệ số hậu tố biến thể GPU (`Ti`, `SUPER`, `XT`, `XTX`...) hoặc nội suy đa chiều **`k-NN`** từ tối đa 3 linh kiện đồng kiến trúc gần nhất (giá log, VRAM, TDP).
+  * **Lớp 3 (`Admin Override`):** Admin truyền tường minh `benchmarkProfile` qua `POST /import` hoặc `PATCH /components/:id` → hệ thống tự tính lại `benchmarkScore` theo trọng số đa chiều và gắn `isEstimated` theo `overrideProfile.confidence`.
 
 ---
 
@@ -227,12 +239,15 @@ $$\text{baseWatts} = 70 + 8 \cdot N_{\text{HDD}} + 3 \cdot N_{\text{CASE\_FAN}} 
 | **R9** | Chỉ kích hoạt khi tổng số lượng `CASE_FAN > 0`; cần `casePart.maxFans120mm != null` | `fanQty <= casePart.maxFans120mm` | Tương tự R8. |
 | **R10** | Chỉ kích hoạt khi tổng số lượng `EXPANSION_CARD > 0`; cần `mainboard.availablePcieSlots != null` | `expansionQty <= mainboard.availablePcieSlots` | Nếu có card Wi-Fi (`expansionType` hoặc `name` chứa `"WIFI"`) và `mainboard.hasIntegratedWifi === true` → thêm cảnh báo mềm `WARN_REDUNDANT_WIFI`. |
 
-### 3. Danh sách 5 Cảnh báo Mềm (Không làm `isCompatible = false`)
+### 3. Danh sách 8 Cảnh báo Mềm (Không làm `isCompatible = false`)
 1. `WARN_INCOMPLETE_SLOTS`: Khi chưa chọn đủ 8 khe lõi (hoặc 7 khe + `useIgpuMode`).
 2. `WARN_UNKNOWN_TDP`: Khi thiếu `tdpWatts` của CPU hoặc GPU nên không kiểm chứng được `R4`.
 3. `WARN_REDUNDANT_WIFI`: Khi gắn thêm Card Wi-Fi trên Mainboard đã tích hợp Wi-Fi.
-4. `WARN_MONITOR_RES_GPU_MISMATCH`: Khi có `MONITOR` độ phân giải `2K/1440/4K/2160` hoặc `refreshRateHz >= 144` nhưng đang dùng `useIgpuMode` hoặc `effectiveGpuScore > 0 && effectiveGpuScore < 7500`.
+4. `WARN_MONITOR_RES_GPU_MISMATCH`: Khi có `MONITOR` độ phân giải `2K/1440/QHD/4K/2160/UHD` hoặc `refreshRateHz >= 144` nhưng đang dùng `useIgpuMode` hoặc `effectiveGpuScore > 0 && effectiveGpuScore < 7500`.
 5. `WARN_ESTIMATED_BENCHMARK`: Khi bất kỳ linh kiện nào trong 3 tầng có `isEstimated === true`.
+6. `WARN_PSU_HEADROOM_LOW`: Khi `requiredWattage <= psuWattage < Math.ceil(requiredWattage * 1.25)` (áp dụng cho cả chế độ card rời và `useIgpuMode`).
+7. `WARN_VRM_CPU_MISMATCH`: Khi CPU TDP $\ge 105\text{W}$ ghép Mainboard chipset phổ thông (`isEntryChipsetMainboard` từ [thermal-tier.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/shared/utils/thermal-tier.ts)).
+8. `WARN_COOLER_TDP_MISMATCH`: Khi CPU TDP $\ge 105\text{W}$ ghép tản nhiệt khí đơn (`!isAdequateCoolerForHighTdp` từ [thermal-tier.ts](file:///c:/Users/tiger/Documents/smart-builder/backend/src/shared/utils/thermal-tier.ts)).
 
 ### 4. Giới hạn Mô hình hóa Phần cứng (Explicit MVP Limitations)
 Dev không cần mô hình hóa trong pha này: phiên bản BIOS chi tiết theo từng rev Mainboard, độ dày vật lý card 3.5-slot che khe PCIe phụ, độ ổn định ép xung RAM XMP/EXPO, và chia nhánh header ARGB 5V/12V.
@@ -244,12 +259,16 @@ Dev không cần mô hình hóa trong pha này: phiên bản BIOS chi tiết the
 ### A. Catalog API (`/api/catalog`)
 | Method & Route | Auth / RBAC | Input (Query / Body Zod) | Output (`200` / `201`) | Lỗi chính |
 | :--- | :---: | :--- | :--- | :--- |
-| `GET /api/catalog/components` | Public | Query: `category?`, `brand?`, `minPrice?`, `maxPrice?`, `inStockOnly?`, `isEstimated?`, `q?` *(nên thêm `slotGroup?`)* | `{ items: ComponentRecord[], total }` | `400 VALIDATION_ERROR` |
-| `GET /api/catalog/components/:id` | Public | Param: `id` | `ComponentRecord` | `404 COMPONENT_NOT_FOUND` |
+| `GET /api/catalog/components` | Public / Admin (`includeInactive`) | Query: `category?`, `slotGroup?`, `tier?`, `brand?`, `minPrice?`, `maxPrice?`, `inStockOnly?`, `includeInactive?`, `specVerified?`, `isEstimated?`, `q?` | `{ items: ComponentRecord[], total }` | `400 VALIDATION_ERROR` |
+| `GET /api/catalog/components/:id` | Public / Admin (ẩn) | Param: `id` | `ComponentRecord` | `404 COMPONENT_NOT_FOUND` |
 | `GET /api/catalog/workloads` | Public | — | `{ items: WorkloadRecord[] }` | — |
-| `POST /api/catalog/components` | JWT + `ADMIN` | Body: `ImportComponentItemSchema.strict()` | `201`: `{ sourceName, totalProcessed: 1, created, updated }` | `400`, `401`, `403` |
-| `PATCH /api/catalog/components/:id` | JWT + `ADMIN` | Body: `ImportComponentItemSchema.partial().strict()` | `200`: Updated `Component` | `400`, `401`, `403`, `404` |
-| `POST /api/catalog/import` | JWT + `ADMIN` | Body: `{ sourceName?, items: ImportComponentItemSchema[1..200] }` | `200`: `{ sourceName, totalProcessed, created, updated }` | `400 INVALID_IMPORT_PAYLOAD`, `401`, `403` |
+| `POST /api/catalog/workloads` | JWT + `ADMIN` | Body: `CreateWorkloadSchema.strict()` (`betaPerf+betaFit+betaValue ∈ [0.95, 1.05]`) | `201`: `WorkloadRecord` | `400`, `401`, `403`, `409 WORKLOAD_ALREADY_EXISTS` |
+| `PATCH /api/catalog/workloads/:id` | JWT + `ADMIN` | Body: `UpdateWorkloadSchema.strict()` | `200`: `WorkloadRecord` | `400 INVALID_WEIGHT_SUM`, `401`, `403`, `404` |
+| `DELETE /api/catalog/workloads/:id` | JWT + `ADMIN` | Param: `id` *(giữ tối thiểu 1 workload)* | `200`: `{ deleted: true, id }` | `401`, `403`, `404`, `409 LAST_WORKLOAD_REQUIRED` |
+| `POST /api/catalog/components` | JWT + `ADMIN` | Body: `ImportComponentItemSchema.strict()` (gồm RAM bus/CL/ECC & `benchmarkProfile`) | `201`: `{ sourceName, totalProcessed: 1, created, updated }` | `400`, `401`, `403` |
+| `PATCH /api/catalog/components/:id` | JWT + `ADMIN` | Body: `ImportComponentItemSchema.partial().extend({ isActive? }).strict()` | `200`: Updated `ComponentRecord` | `400`, `401`, `403`, `404` |
+| `DELETE /api/catalog/components/:id` | JWT + `ADMIN` | Param: `id` (soft-delete `isActive: false`) | `200`: `{ id, isActive: false }` | `401`, `403`, `404` |
+| `POST /api/catalog/import` | JWT + `ADMIN` | Body: `{ sourceName?, items[1..200] \| csvText }` | `200`: `{ sourceName, totalProcessed, created, updated }` | `400 INVALID_IMPORT_PAYLOAD`, `401`, `403` |
 | `POST /api/catalog/extract-spec` | JWT + `ADMIN` | Body: `{ rawSpecText (5..4000), category }` | `200`: `{ extracted: ExtractedSpec, usedLlm: boolean }` | `400`, `401`, `403` |
 
 ### B. Compatibility API (`/api/compatibility`)
@@ -325,28 +344,29 @@ Tuân thủ [frontend-architecture.md](../rules/domains/frontend-architecture.md
   * Mua lẻ: gọi `POST /api/cart/items` (`commerce` của Member 1) và invalidate `['cart']`.
   * **"Lắp thử" (`handleTryInWorkbench`):** Đưa linh kiện vào đúng khe trên `app-store` (`putWorkbenchPart`) và điều hướng sang `/workbench`.
 
-### 2. Khu Quản trị Catalog (`/admin`) — [AdminPage.tsx](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/features/admin/AdminPage.tsx)
-* **Phạm vi của Member 2 trong Admin:** Quản lý toàn bộ 15 loại linh kiện thuộc 3 tầng (`CORE` / `EXPANSION` / `PERIPHERAL`), tách biệt với tab duyệt 6 trạng thái đơn hàng của Member 1:
-  * Danh sách linh kiện + tìm kiếm, lọc, hiển thị trạng thái `specVerified` và `isEstimated`.
-  * Form Thêm mới (`POST /api/catalog/components`) & Chỉnh sửa giá/tồn kho/thông số (`PATCH /api/catalog/components/:id`).
-  * Hộp thoại Nhập hàng loạt JSON (`POST /api/catalog/import`).
+### 2. Khu Quản trị Catalog & Workloads (`/admin`) — [AdminPage.tsx](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/features/admin/AdminPage.tsx) & [AdminWorkloadsSection.tsx](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/features/admin/AdminWorkloadsSection.tsx)
+* **Phạm vi của Member 2 trong Admin:** Quản lý toàn bộ 15 loại linh kiện thuộc 3 tầng (`CORE` / `EXPANSION` / `PERIPHERAL`) và CRUD Nhu cầu sử dụng (`workloads`), tách biệt với tab duyệt 6 trạng thái đơn hàng của Member 1:
+  * Danh sách linh kiện + lọc tầng/loại/ẩn, tìm kiếm, hiển thị trạng thái `specVerified` và `isEstimated`.
+  * Form Thêm mới (`POST /api/catalog/components`) & Chỉnh sửa giá/tồn kho/ảnh/`specVerified` + nhóm ô `Bus RAM (MHz)`, `Độ trễ (CL)`, `Hỗ trợ ECC` khi sửa `RAM` (`PATCH /api/catalog/components/:id`); giữ thẻ `Điểm hiệu năng` read-only.
+  * Hộp thoại Nhập hàng loạt JSON/CSV (`POST /api/catalog/import`).
   * Công cụ **AI Bóc tách thông số** (`POST /api/catalog/extract-spec`): dán mô tả thô → nhận JSON gợi ý (`specVerified: false`) → Admin kiểm tra lại rồi mới lưu.
-  * *(Khi bổ sung soft-delete)*: Nút Xóa/Ẩn linh kiện bắt buộc đi qua `AlertDialog` xác nhận (`BR-010`).
+  * Soft-delete `Ẩn` linh kiện bắt buộc đi qua `AlertDialog` xác nhận (`BR-010`) kèm nút `Khôi phục`.
+  * Tab **Quản lý nhu cầu (Workloads)** (`AdminWorkloadsSection.tsx`): xem/tạo/sửa/xóa động qua `/api/catalog/workloads`.
 
-### 3. Phối hợp Tích hợp Kiểm tra Tương thích trên Tự lắp (`/workbench`) — [WorkbenchPage.tsx](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/features/workbench/WorkbenchPage.tsx)
+### 3. Phối hợp Tích hợp Kiểm tra Tương thích trên Tự lắp (`/workbench`) — [WorkbenchPage.tsx](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/features/workbench/WorkbenchPage.tsx) & [workbench-compat.ts](file:///c:/Users/tiger/Documents/smart-builder/frontend/src/features/workbench/workbench-compat.ts)
 * **Tổ chức khe 3 tầng:** `CORE_SLOTS` (8 khe), `EXPANSION_SLOTS` (`HDD`, `CASE_FAN`, `EXPANSION_CARD`), `PERIPHERAL_SLOTS` (`MONITOR`, `KEYBOARD`, `MOUSE`, `AUDIO`).
-* **Gọi API:** Mỗi khi người dùng thay đổi linh kiện, số lượng RAM/SSD (`quantities`), bật/tắt `useIgpu`, hoặc thêm mở rộng/ngoại vi → gọi `POST /api/compatibility/check`.
+* **Gọi API + fallback đồng bộ:** Mỗi khi người dùng thay đổi linh kiện, số lượng RAM/SSD (`quantities`), bật/tắt `useIgpu`, hoặc thêm mở rộng/ngoại vi → gọi `POST /api/compatibility/check` *(kèm kiểm tra cục bộ `workbench-compat.ts` cho badge 2 tầng Đỏ/Vàng/Xanh ngay trên cột ứng viên trước khi lắp và giữ guard khi API lỗi)*.
 * **Hiển thị kết quả cho người dùng:**
   * Dùng `RULE_SLOT_MAP` (`R1`–`R10` → các khe liên quan) để gắn cảnh báo trực quan (`⚠ + 👁`) ngay tại các khe xung đột, diễn đạt bằng tiếng Việt tự nhiên.
   * Lọc gợi ý nhanh ứng viên (`quickCandidateCompat`) trên danh sách chọn bên phải.
   * Tách riêng hiển thị giá **Thùng PC** (`pcTotalPriceVnd`) và **Ngoại vi** (`peripheralsTotalPriceVnd`).
-  * **Chặn nút Lưu cấu hình & Thêm vào giỏ** nếu `isCompatible === false` hoặc chưa đủ lõi (`filledSlotsCount < 8`).
+  * **Chặn nút Lưu cấu hình & Thêm vào giỏ** nếu `isCompatible === false`, API lỗi hoặc chưa đủ lõi (`filledSlotsCount < 8`).
 
 ---
 
 ## 2.10. Checklist Nghiệm thu (Definition of Done — 100% Member 2)
 
-- [x] **Đầu việc 1 — Backend `catalog` + `compatibility`:** Hoàn chỉnh đủ API Gian hàng 3 tầng (gồm lọc `slotGroup`/`tier` và soft-delete Admin), `CatalogSourceAdapter` (map đủ cột Tầng 2/3 & `iGPU`), `SpecExtractorService`, `InventoryPort` (ACID Atomic `reserveStockAtomic` / `releaseStock`), và `CompatibilityEngine` (`R1–R10`, `useIgpu`, 5 cảnh báo mềm, báo lỗi sớm & đồng thời).
-- [x] **Đầu việc 2 — Seed dữ liệu mẫu:** `npx prisma db push` & `npm run db:seed` chạy idempotent, nạp đủ 42+ linh kiện 3 tầng và danh sách `workloads`.
-- [x] **Đầu việc 3 — Kiểm thử đạt chuẩn:** `npm run typecheck` và `npm test` pass 100% (**7/7 files, 74/74 tests**); `Suite 1` phủ đủ `R1–R10`, `useIgpu`, cảnh báo mềm, 4 trạng thái `verificationStatus` (Coverage **99.48% Stmts / 96.95% Branch / 100% Funcs / 99.48% Lines ≥ 90%**); có test Concurrency cho `reserveStockAtomic` và Idempotency cho `releaseStock`.
-- [x] **Đầu việc 4 — Frontend Catalog/Admin & Workbench:** `StorefrontPage.tsx`, phần Catalog của `AdminPage.tsx`, và tích hợp `/api/compatibility/check` trên `WorkbenchPage.tsx` hoạt động ổn định, không lộ mã kỹ thuật nội bộ lên giao diện người mua (`npm run build` & `npm test` ở `frontend/` pass **11/11 tests**).
+- [x] **Đầu việc 1 — Backend `catalog` + `compatibility`:** Hoàn chỉnh đủ API Gian hàng 3 tầng (gồm lọc `slotGroup`/`tier`, soft-delete Admin, Admin Workloads CRUD), `CatalogSourceAdapter` (JSON + CSV, đủ 3 tầng + RAM bus/CL/ECC + `benchmarkProfile`), `BenchmarkResolverService` (3 lớp `MEASURED` / `k-NN` / Admin override), `SpecExtractorService` (đủ 3 tầng + RAM bus/CL/ECC), `InventoryPort` (ACID Atomic `reserveStockAtomic` / `releaseStock`), `audit_logs` bất biến, và `CompatibilityEngine` (`R1–R10`, `useIgpu`, 8 cảnh báo mềm gồm VRM/Cooler/PSU 1.25×).
+- [x] **Đầu việc 2 — Seed dữ liệu mẫu:** `npx prisma db push` & `npm run db:seed` chạy idempotent, nạp đủ 54 SKU chính thức 3 tầng (54 ảnh `.webp` thật) và danh sách `workloads`.
+- [x] **Đầu việc 3 — Kiểm thử đạt chuẩn:** `npm run typecheck`, `npm run check:arch` (`47` files, `0` vi phạm) và `npm test` pass 100% (**9/9 files, 99/99 tests**); `Suite 1` (`26/26 tests`) phủ đủ `R1–R10`, `useIgpu`, 8 cảnh báo mềm, 4 trạng thái `verificationStatus` (Coverage **99.56% Stmts / 97.23% Branch / 100% Funcs / 99.56% Lines ≥ 90%**); `suite-catalog.test.ts` (`9/9 tests`) phủ Concurrency, Idempotency, JSON/CSV, SpecExtractor RAM, 3-Tier Benchmark & `audit_logs`.
+- [x] **Đầu việc 4 — Frontend Catalog/Admin & Workbench:** `StorefrontPage.tsx`, `AdminPage.tsx` (gồm nhóm sửa RAM `Bus/CL/ECC` + thẻ điểm hiệu năng read-only + xem trước ảnh), `AdminWorkloadsSection.tsx`, và tích hợp `/api/compatibility/check` + `workbench-compat.ts` trên `WorkbenchPage.tsx` hoạt động ổn định, không lộ mã kỹ thuật nội bộ lên giao diện người mua.

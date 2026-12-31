@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { App } from '../app/App';
 import { StorefrontPage } from '../features/storefront/StorefrontPage';
 import { WorkbenchPage } from '../features/workbench/WorkbenchPage';
@@ -842,5 +842,126 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
 
     const fallbackImg = container.querySelector(`img[src="${STUDIO_PART_IMAGES.CPU}"]`);
     expect(fallbackImg).not.toBeNull();
+  });
+
+  it('shows RAM speed/CL/ECC fields only when editing RAM in AdminPage and submits them in PATCH', async () => {
+    if (typeof globalThis.ResizeObserver === 'undefined') {
+      globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver;
+    }
+    let patchedBody: Record<string, unknown> | null = null;
+    useAppStore.setState({
+      activePage: 'admin',
+      adminSection: 'inventory',
+      user: {
+        id: 'admin-1',
+        email: 'admin@smartpc.example',
+        fullName: 'Admin',
+        role: 'ADMIN',
+      },
+      token: 'fake-token',
+    });
+
+    const ramItem = {
+      id: 'ram-1',
+      externalSku: 'RAM-GSK-32G-D5',
+      name: 'G.Skill Trident Z5 32GB DDR5',
+      brand: 'G.Skill',
+      category: 'RAM' as const,
+      slotGroup: 'CORE' as const,
+      priceVnd: 3290000,
+      stockQuantity: 12,
+      imageUrl: '/assets/parts/ram.svg',
+      colorTheme: 'BLACK',
+      isActive: true,
+      specVerified: true,
+      specSource: 'G.Skill',
+      socket: null,
+      tdpWatts: null,
+      ramType: 'DDR5',
+      ramCapacityGb: 32,
+      ramSpeedMhz: 6000,
+      casLatency: 30,
+      isEcc: false,
+      formFactor: null,
+      psuWattage: null,
+      gpuLengthMm: null,
+      vramGb: null,
+      coolerHeightMm: null,
+      ssdCapacityGb: null,
+      isEstimated: false,
+    };
+    const ssdItem = {
+      ...ramItem,
+      id: 'ssd-1',
+      externalSku: 'SSD-WD-1T',
+      name: 'WD Black SN770 1TB',
+      brand: 'WD',
+      category: 'SSD' as const,
+      ramType: null,
+      ramCapacityGb: null,
+      ramSpeedMhz: null,
+      casLatency: null,
+      isEcc: null,
+      ssdCapacityGb: 1000,
+      imageUrl: '/assets/parts/ssd.svg',
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.includes('/api/catalog/components/ram-1') && method === 'PATCH') {
+          patchedBody = JSON.parse(String(init?.body ?? '{}'));
+          return new Response(
+            JSON.stringify({ success: true, data: { ...ramItem, ...patchedBody } }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/catalog/components')) {
+          return new Response(
+            JSON.stringify({ success: true, data: { total: 2, items: [ramItem, ssdItem] } }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+      }),
+    );
+
+    render(<App />);
+    expect(await screen.findByText('G.Skill Trident Z5 32GB DDR5')).toBeInTheDocument();
+
+    // Non-RAM item does not show RAM fields
+    const editButtons = screen.getAllByRole('button', { name: 'Sửa' });
+    fireEvent.click(editButtons[1]!);
+    expect(await screen.findByText('Cập nhật thông tin linh kiện')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Bus RAM (MHz)')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hủy' }));
+
+    // RAM item shows fields and submits updated values
+    fireEvent.click(screen.getAllByRole('button', { name: 'Sửa' })[0]!);
+    const speedInput = await screen.findByLabelText('Bus RAM (MHz)');
+    const clInput = screen.getByLabelText('Độ trễ (CL)');
+    const eccSwitch = screen.getByRole('switch', { name: /Hỗ trợ ECC/i });
+
+    expect(speedInput).toHaveValue(6000);
+    expect(clInput).toHaveValue(30);
+
+    fireEvent.change(speedInput, { target: { value: '6400' } });
+    fireEvent.change(clInput, { target: { value: '32' } });
+    fireEvent.click(eccSwitch);
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
+
+    await waitFor(() => {
+      expect(patchedBody).toMatchObject({
+        ramSpeedMhz: 6400,
+        casLatency: 32,
+        isEcc: true,
+      });
+    });
   });
 });

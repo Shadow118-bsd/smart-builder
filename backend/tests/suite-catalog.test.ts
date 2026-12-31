@@ -48,6 +48,9 @@ function makeFakeComponentRow(overrides: Record<string, unknown> = {}) {
     ramSlots: null,
     ramSticks: null,
     ramCapacityGb: null,
+    ramSpeedMhz: null,
+    casLatency: null,
+    isEcc: null,
     formFactor: null,
     supportedFormFactors: [],
     psuWattage: null,
@@ -83,6 +86,7 @@ function makeFakeComponentRow(overrides: Record<string, unknown> = {}) {
     benchmarkScore: null,
     benchmarkSource: null,
     benchmarkVersion: null,
+    benchmarkProfileJson: null,
     isEstimated: false,
     estimationMethod: null,
     referenceComponentId: null,
@@ -98,6 +102,7 @@ function createInMemoryCatalogPrisma(initialRows: ReturnType<typeof makeFakeComp
     string,
     { id: string; orderId: string; componentId: string; quantity: number; status: string; createdAt: Date }
   >();
+  const auditLogs: Array<Record<string, unknown>> = [];
   let seq = 1;
 
   const client = {
@@ -240,6 +245,12 @@ function createInMemoryCatalogPrisma(initialRows: ReturnType<typeof makeFakeComp
         return { count: 1 };
       },
     },
+    auditLog: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        auditLogs.push(data);
+        return data;
+      },
+    },
     workload: {
       findUnique: async () => null,
       findMany: async () => [],
@@ -247,7 +258,7 @@ function createInMemoryCatalogPrisma(initialRows: ReturnType<typeof makeFakeComp
     $transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(client),
   };
 
-  return { prisma: client as unknown as PrismaClient, rows, reservations };
+  return { prisma: client as unknown as PrismaClient, rows, reservations, auditLogs };
 }
 
 describe('Sub-module catalog (Member 2): Seed, Query, Import JSON/CSV, Extractor, RBAC & ACID Stock', () => {
@@ -558,11 +569,22 @@ describe('Sub-module catalog (Member 2): Seed, Query, Import JSON/CSV, Extractor
   });
 
   it('extracts specs category-aware without RAM->VRAM bug, forces specVerified=false, and falls back on LLM timeout/error', async () => {
-    const ram = deterministicExtractSpec('Corsair Vengeance 32GB (2x16GB) DDR5 5600MHz', 'RAM');
+    const ram = deterministicExtractSpec('Corsair Vengeance 32GB (2x16GB) DDR5 5600MHz CL36 Non-ECC', 'RAM');
     expect(ram.ramType).toBe('DDR5');
     expect(ram.ramSticks).toBe(2);
     expect(ram.ramCapacityGb).toBe(32);
+    expect(ram.ramSpeedMhz).toBe(5600);
+    expect(ram.casLatency).toBe(36);
+    expect(ram.isEcc).toBe(false);
     expect(ram.vramGb).toBeNull();
+
+    const ramEcc = deterministicExtractSpec('Kingston Server Premier 32GB DDR5-6000 CL30 ECC', 'RAM');
+    expect(ramEcc.ramType).toBe('DDR5');
+    expect(ramEcc.ramCapacityGb).toBe(32);
+    expect(ramEcc.ramSpeedMhz).toBe(6000);
+    expect(ramEcc.casLatency).toBe(30);
+    expect(ramEcc.isEcc).toBe(true);
+    expect(ramEcc.vramGb).toBeNull();
 
     const gpu = deterministicExtractSpec('RTX 4060 Ti 16GB GDDR6, length 281mm, 12VHPWR', 'GPU');
     expect(gpu.vramGb).toBe(16);
@@ -775,5 +797,181 @@ describe('Sub-module catalog (Member 2): Seed, Query, Import JSON/CSV, Extractor
     expect(savedUnknown.isEstimated).toBe(true);
     expect(savedUnknown.benchmarkScore).toBeGreaterThan(8800);
     expect(savedUnknown.referenceComponentId).toBe('GPU-NV-3060-12G');
+  });
+
+  it('persists RAM fields (ramSpeedMhz/casLatency/isEcc), handles Layer 2 k-NN & Layer 3 Admin benchmarkProfile override, and records audit logs', async () => {
+    const resolver = new BenchmarkResolverService();
+
+    // Layer 3 override for CPU (MEASURED) and GPU (ESTIMATED)
+    const cpuOverride = resolver.resolve({
+      name: 'Custom CPU X1',
+      category: 'CPU',
+      priceVnd: 5_000_000,
+      overrideProfile: {
+        singleCoreIndex: 60,
+        multiCoreIndex: 80,
+        confidence: 'MEASURED',
+        sourceSummary: 'Lab Verified',
+      },
+    });
+    expect(cpuOverride.isEstimated).toBe(false);
+    expect(cpuOverride.benchmarkScore).toBeGreaterThan(15000);
+    expect(cpuOverride.benchmarkProfile?.singleCoreIndex).toBe(60);
+    expect(cpuOverride.benchmarkProfile?.multiCoreIndex).toBe(80);
+
+    const gpuOverride = resolver.resolve({
+      name: 'Custom GPU Z1',
+      category: 'GPU',
+      priceVnd: 9_000_000,
+      overrideProfile: {
+        gaming1080pIndex: 70,
+        gaming1440pIndex: 68,
+        creatorComputeIndex: 65,
+        hasCuda: true,
+        hasHardwareAv1: true,
+        confidence: 'ESTIMATED',
+        sourceSummary: 'Admin Est',
+      },
+    });
+    expect(gpuOverride.isEstimated).toBe(true);
+    expect(gpuOverride.benchmarkProfile?.hasCuda).toBe(true);
+    expect(gpuOverride.benchmarkProfile?.hasHardwareAv1).toBe(true);
+
+    // Layer 2 k-NN returns multi-dimensional benchmarkProfile for unknown CPU/GPU
+    const knnGpu = resolver.resolve(
+      { name: 'Mystery NVIDIA RTX 9900', brand: 'NVIDIA', category: 'GPU', priceVnd: 12_000_000, vramGb: 12 },
+      [
+        {
+          externalSku: 'GPU-NV-3060-12G',
+          name: 'RTX 3060',
+          brand: 'NVIDIA',
+          category: 'GPU',
+          priceVnd: 6_690_000,
+          vramGb: 12,
+          benchmarkScore: 8800,
+          isEstimated: false,
+          benchmarkProfile: {
+            gaming1080pIndex: 50,
+            gaming1440pIndex: 50,
+            creatorComputeIndex: 50,
+            hasCuda: true,
+            hasHardwareAv1: false,
+            confidence: 'MEASURED',
+            sourceSummary: 'Ref',
+          },
+        },
+        {
+          externalSku: 'GPU-NV-4070S-12G',
+          name: 'RTX 4070 SUPER',
+          brand: 'NVIDIA',
+          category: 'GPU',
+          priceVnd: 16_490_000,
+          vramGb: 12,
+          benchmarkScore: 17900,
+          isEstimated: false,
+          benchmarkProfile: {
+            gaming1080pIndex: 100,
+            gaming1440pIndex: 104,
+            creatorComputeIndex: 98,
+            hasCuda: true,
+            hasHardwareAv1: true,
+            confidence: 'MEASURED',
+            sourceSummary: 'Ref',
+          },
+        },
+      ],
+    );
+    expect(knnGpu.isEstimated).toBe(true);
+    expect(knnGpu.benchmarkProfile?.gaming1080pIndex).toBeGreaterThan(50);
+    expect(knnGpu.benchmarkProfile?.gaming1440pIndex).toBeGreaterThan(50);
+    expect(knnGpu.benchmarkProfile?.creatorComputeIndex).toBeGreaterThan(50);
+    expect(knnGpu.benchmarkProfile?.hasCuda).toBe(true);
+
+    // HTTP import + PATCH for RAM fields & benchmarkProfile override + audit log persistence
+    const { prisma, rows, auditLogs } = createInMemoryCatalogPrisma([]);
+    const app = createApp({ prisma });
+    const adminToken = await makeJwt('admin-1', 'ADMIN');
+
+    const importRes = await request(app)
+      .post('/api/catalog/import')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        sourceName: 'RAM+GPU Test',
+        items: [
+          {
+            externalSku: 'RAM-D5-6000-CL30',
+            name: 'G.Skill Trident Z5 32GB (2x16GB) DDR5-6000 CL30',
+            brand: 'G.Skill',
+            category: 'RAM',
+            priceVnd: 3_290_000,
+            stockQuantity: 10,
+            ramType: 'DDR5',
+            ramSticks: 2,
+            ramCapacityGb: 32,
+            ramSpeedMhz: 6000,
+            casLatency: 30,
+            isEcc: false,
+            specVerified: true,
+          },
+          {
+            externalSku: 'GPU-OV-1',
+            name: 'Prototype GPU',
+            brand: 'NVIDIA',
+            category: 'GPU',
+            priceVnd: 11_000_000,
+            stockQuantity: 5,
+            benchmarkProfile: {
+              gaming1080pIndex: 80,
+              gaming1440pIndex: 76,
+              creatorComputeIndex: 70,
+              hasCuda: true,
+              hasHardwareAv1: true,
+              confidence: 'MEASURED',
+              sourceSummary: 'Lab Run 1',
+            },
+          },
+        ],
+      });
+    expect(importRes.status).toBe(200);
+    const importedRam = [...rows.values()].find((r) => r.externalSku === 'RAM-D5-6000-CL30')!;
+    expect(importedRam.ramSpeedMhz).toBe(6000);
+    expect(importedRam.casLatency).toBe(30);
+    expect(importedRam.isEcc).toBe(false);
+
+    const importedGpu = [...rows.values()].find((r) => r.externalSku === 'GPU-OV-1')!;
+    expect(importedGpu.isEstimated).toBe(false);
+    expect(importedGpu.benchmarkScore).toBeGreaterThan(12000);
+
+    const patchRamRes = await request(app)
+      .patch(`/api/catalog/components/${importedRam.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ ramSpeedMhz: 6400, casLatency: 32, isEcc: true });
+    expect(patchRamRes.status).toBe(200);
+    expect(patchRamRes.body.data.ramSpeedMhz).toBe(6400);
+    expect(patchRamRes.body.data.casLatency).toBe(32);
+    expect(patchRamRes.body.data.isEcc).toBe(true);
+
+    const patchGpuRes = await request(app)
+      .patch(`/api/catalog/components/${importedGpu.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        benchmarkProfile: {
+          gaming1080pIndex: 90,
+          gaming1440pIndex: 88,
+          creatorComputeIndex: 85,
+          hasCuda: true,
+          hasHardwareAv1: true,
+          confidence: 'ESTIMATED',
+          sourceSummary: 'Lab Est 2',
+        },
+      });
+    expect(patchGpuRes.status).toBe(200);
+    expect(patchGpuRes.body.data.isEstimated).toBe(true);
+    expect(patchGpuRes.body.data.benchmarkScore).toBeGreaterThan(importedGpu.benchmarkScore!);
+
+    // Wait briefly for fire-and-forget audit.record promises
+    await new Promise((r) => setTimeout(r, 10));
+    expect(auditLogs.some((l) => l.action === 'CATALOG_BULK_IMPORT')).toBe(true);
+    expect(auditLogs.filter((l) => l.action === 'CATALOG_UPDATE').length).toBeGreaterThanOrEqual(2);
   });
 });

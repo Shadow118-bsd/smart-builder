@@ -11,6 +11,9 @@ export const ExtractedSpecSchema = z.object({
   ramSlots: z.number().int().positive().nullable().default(null),
   ramSticks: z.number().int().positive().nullable().default(null),
   ramCapacityGb: z.number().int().positive().nullable().default(null),
+  ramSpeedMhz: z.number().int().positive().nullable().default(null),
+  casLatency: z.number().int().positive().nullable().default(null),
+  isEcc: z.boolean().nullable().default(null),
   formFactor: z.string().nullable().default(null),
   psuWattage: z.number().int().positive().nullable().default(null),
   psuEfficiency: z.string().nullable().default(null),
@@ -62,6 +65,9 @@ function emptyExtractedSpec(): ExtractedSpec {
     ramSlots: null,
     ramSticks: null,
     ramCapacityGb: null,
+    ramSpeedMhz: null,
+    casLatency: null,
+    isEcc: null,
     formFactor: null,
     psuWattage: null,
     psuEfficiency: null,
@@ -162,7 +168,7 @@ export function deterministicExtractSpec(
     }
   }
 
-  // RAM capacity & sticks
+  // RAM capacity, sticks, speed, CAS latency & ECC
   if (category === 'RAM' || !category) {
     const kitMatch = rawText.match(/(\d)\s*[x×]\s*(\d{1,2})\s?GB/i);
     if (kitMatch?.[1] && kitMatch[2]) {
@@ -171,6 +177,33 @@ export function deterministicExtractSpec(
     } else if (category === 'RAM') {
       const capMatch = rawText.match(/\b(\d{1,3})\s?GB\b/i);
       if (capMatch?.[1]) spec.ramCapacityGb = Number(capMatch[1]);
+    }
+
+    const speedMatch = rawText.match(
+      /(?:\bDDR[45][-\s]?|\bbus\s*)(\d{4,5})\b|\b(\d{4,5})\s*(?:MHz|MT\/s)\b/i,
+    );
+    const rawSpeed = speedMatch?.[1] ?? speedMatch?.[2];
+    if (rawSpeed) {
+      const speedVal = Number(rawSpeed);
+      if (speedVal >= 1600 && speedVal <= 12000) {
+        spec.ramSpeedMhz = speedVal;
+      }
+    }
+
+    const clMatch =
+      rawText.match(/\bCL\s*(\d{2})\b/i) ??
+      (category === 'RAM' ? rawText.match(/\bC(\d{2})\b/i) : null);
+    if (clMatch?.[1]) {
+      const clVal = Number(clMatch[1]);
+      if (clVal >= 10 && clVal <= 60) {
+        spec.casLatency = clVal;
+      }
+    }
+
+    if (/\bnon[\s-]?ecc\b/i.test(rawText)) {
+      spec.isEcc = false;
+    } else if (/\becc\b/i.test(rawText)) {
+      spec.isEcc = true;
     }
   }
 
@@ -296,7 +329,7 @@ export class SpecExtractorService {
       const prompt = [
         `Extract hardware specifications for category ${category} from the text below into strict JSON.`,
         'Rules: Return null for ANY field not explicitly stated in the text. NEVER guess or invent values.',
-        'Fields: socket, tdpWatts, ramType, ramSlots, ramSticks, ramCapacityGb, formFactor, psuWattage, psuEfficiency, pcie8PinCount, has12vhpwr, eps8PinCount, gpuLengthMm, maxGpuLengthMm, vramGb, coolerType, coolerHeightMm, maxCoolerHeightMm, radiatorSizeMm, ssdCapacityGb, ssdInterface, hasIntegratedGpu, igpuBenchmarkScore, driveBays35, maxFans120mm, availablePcieSlots, hasIntegratedWifi, hddCapacityGb, fanSizeMm, expansionType, screenSizeInch, resolution, refreshRateHz, panelType, srgbCoverage.',
+        'Fields: socket, tdpWatts, ramType, ramSlots, ramSticks, ramCapacityGb, ramSpeedMhz, casLatency, isEcc, formFactor, psuWattage, psuEfficiency, pcie8PinCount, has12vhpwr, eps8PinCount, gpuLengthMm, maxGpuLengthMm, vramGb, coolerType, coolerHeightMm, maxCoolerHeightMm, radiatorSizeMm, ssdCapacityGb, ssdInterface, hasIntegratedGpu, igpuBenchmarkScore, driveBays35, maxFans120mm, availablePcieSlots, hasIntegratedWifi, hddCapacityGb, fanSizeMm, expansionType, screenSizeInch, resolution, refreshRateHz, panelType, srgbCoverage.',
         `Text:\n"""${rawSpecText.slice(0, 3000)}"""`,
       ].join('\n');
 

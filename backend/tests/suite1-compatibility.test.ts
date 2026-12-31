@@ -630,6 +630,77 @@ describe('Suite 1: CompatibilityEngine (R1–R10, iGPU, Soft Warnings & Verifica
       expect(incomplete.checkedRules).toEqual(['R1']);
       expect(incomplete.warnings.some((w) => w.code === 'WARN_INCOMPLETE_SLOTS')).toBe(true);
     });
+
+    it('emits WARN_VRM_CPU_MISMATCH for high-TDP CPU on entry chipset mainboard only (non-blocking)', () => {
+      const highTdpOnEntry = engine.evaluate({
+        ...validIntelBuild(),
+        cpu: makePart('CPU-INT-14600K', { tdpWatts: 125 }),
+        mainboard: makePart('MB-ASROCK-H610M-D4'),
+      });
+      expect(highTdpOnEntry.isCompatible).toBe(true);
+      expect(highTdpOnEntry.warnings.some((w) => w.code === 'WARN_VRM_CPU_MISMATCH')).toBe(true);
+
+      const highTdpOnMid = engine.evaluate({
+        ...validIntelBuild(),
+        cpu: makePart('CPU-INT-14600K', { tdpWatts: 125 }),
+        mainboard: makePart('MB-MSI-B760M-D4'),
+      });
+      expect(highTdpOnMid.warnings.some((w) => w.code === 'WARN_VRM_CPU_MISMATCH')).toBe(false);
+    });
+
+    it('emits WARN_COOLER_TDP_MISMATCH for high-TDP CPU on single-tower air cooler only (non-blocking)', () => {
+      const weakCooler = engine.evaluate({
+        ...validIntelBuild(),
+        cpu: makePart('CPU-INT-14600K', { tdpWatts: 125 }),
+        cooler: makePart('CLR-ID-SE214', { coolerType: 'SINGLE_TOWER' }),
+      });
+      expect(weakCooler.isCompatible).toBe(true);
+      expect(weakCooler.warnings.some((w) => w.code === 'WARN_COOLER_TDP_MISMATCH')).toBe(true);
+
+      const dualTower = engine.evaluate({
+        ...validIntelBuild(),
+        cpu: makePart('CPU-INT-14600K', { tdpWatts: 125 }),
+        cooler: makePart('CLR-TR-PA120', { coolerType: 'DUAL_TOWER' }),
+      });
+      expect(dualTower.warnings.some((w) => w.code === 'WARN_COOLER_TDP_MISMATCH')).toBe(false);
+
+      const aioCooler = engine.evaluate({
+        ...validIntelBuild(),
+        cpu: makePart('CPU-INT-14600K', { tdpWatts: 125 }),
+        cooler: makePart('CLR-DC-LS520', { coolerType: 'AIO' }),
+      });
+      expect(aioCooler.warnings.some((w) => w.code === 'WARN_COOLER_TDP_MISMATCH')).toBe(false);
+    });
+
+    it('emits WARN_PSU_HEADROOM_LOW between 1.0x and 1.25x required wattage for both discrete GPU and useIgpu', () => {
+      // Discrete: CPU 65 + GPU 170 + base 70 = 305W; 1.25x = 382W
+      const discreteTight = engine.evaluate({
+        ...validIntelBuild(),
+        psu: makePart('PSU-CM-650-V2', { psuWattage: 350 }),
+      });
+      expect(discreteTight.isCompatible).toBe(true);
+      expect(discreteTight.warnings.some((w) => w.code === 'WARN_PSU_HEADROOM_LOW')).toBe(true);
+
+      const discreteSafe = engine.evaluate({
+        ...validIntelBuild(),
+        psu: makePart('PSU-CM-650-V2', { psuWattage: 400 }),
+      });
+      expect(discreteSafe.warnings.some((w) => w.code === 'WARN_PSU_HEADROOM_LOW')).toBe(false);
+
+      // useIgpu: CPU 65 + base 70 = 135W; 1.25x = 169W
+      const igpuTight = engine.evaluate({
+        ...validIgpuBuild(),
+        psu: makePart('PSU-MSI-550BN', { psuWattage: 150, pcie8PinCount: 0, has12vhpwr: false }),
+      });
+      expect(igpuTight.isCompatible).toBe(true);
+      expect(igpuTight.warnings.some((w) => w.code === 'WARN_PSU_HEADROOM_LOW')).toBe(true);
+
+      const igpuSafe = engine.evaluate({
+        ...validIgpuBuild(),
+        psu: makePart('PSU-MSI-550BN', { psuWattage: 200, pcie8PinCount: 0, has12vhpwr: false }),
+      });
+      expect(igpuSafe.warnings.some((w) => w.code === 'WARN_PSU_HEADROOM_LOW')).toBe(false);
+    });
   });
 
   describe('Group 5: All 4 Truth-Table States (isCompatible × verificationStatus)', () => {

@@ -143,6 +143,10 @@ export function partFullSpecs(part: ComponentItem): Array<{ label: string; value
   if (part.tdpWatts) rows.push({ label: 'Công suất tỏa nhiệt', value: `${part.tdpWatts}W` });
   if (part.ramType) rows.push({ label: 'Chuẩn RAM', value: part.ramType });
   if (part.ramCapacityGb) rows.push({ label: 'Dung lượng RAM', value: `${part.ramCapacityGb}GB` });
+  if (part.ramSpeedMhz) rows.push({ label: 'Tốc độ bus', value: `${part.ramSpeedMhz} MHz` });
+  if (part.casLatency) rows.push({ label: 'Độ trễ', value: `CL${part.casLatency}` });
+  if (part.isEcc === true) rows.push({ label: 'Bộ nhớ ECC', value: 'Có' });
+  else if (part.isEcc === false) rows.push({ label: 'Bộ nhớ ECC', value: 'Không' });
   if (part.ramSticks) rows.push({ label: 'Số thanh RAM', value: `${part.ramSticks} thanh` });
   if (part.ramSlots) rows.push({ label: 'Số khe RAM', value: `${part.ramSlots} khe` });
   if (part.formFactor) rows.push({ label: 'Kích thước mạch', value: part.formFactor });

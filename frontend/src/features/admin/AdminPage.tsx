@@ -418,6 +418,9 @@ export function AdminPage() {
   const [editStock, setEditStock] = useState('');
   const [editImageUrl, setEditImageUrl] = useState('');
   const [editSpecVerified, setEditSpecVerified] = useState(false);
+  const [editRamSpeedMhz, setEditRamSpeedMhz] = useState('');
+  const [editCasLatency, setEditCasLatency] = useState('');
+  const [editIsEcc, setEditIsEcc] = useState(false);
   const [softDeleteTarget, setSoftDeleteTarget] = useState<ComponentItem | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [shipCarrier, setShipCarrier] = useState<string>(SHIPPING_CARRIERS[0]);
@@ -837,6 +840,23 @@ export function AdminPage() {
       specVerified: editSpecVerified,
     };
     if (editImageUrl.trim()) payload.imageUrl = editImageUrl.trim();
+    if (editingPart.category === 'RAM') {
+      const speedText = editRamSpeedMhz.trim();
+      const clText = editCasLatency.trim();
+      const parsedSpeed = speedText ? Number(speedText) : null;
+      const parsedCl = clText ? Number(clText) : null;
+      if (parsedSpeed !== null && (!Number.isInteger(parsedSpeed) || parsedSpeed <= 0)) {
+        showToast('Bus RAM (MHz) phải là số nguyên dương');
+        return;
+      }
+      if (parsedCl !== null && (!Number.isInteger(parsedCl) || parsedCl <= 0)) {
+        showToast('Độ trễ (CL) phải là số nguyên dương');
+        return;
+      }
+      payload.ramSpeedMhz = parsedSpeed;
+      payload.casLatency = parsedCl;
+      payload.isEcc = editIsEcc;
+    }
     updatePartMutation.mutate({ id: editingPart.id, payload });
   }
 
@@ -1352,6 +1372,9 @@ export function AdminPage() {
                               setEditStock(formatNumericInput(String(p.stockQuantity)));
                               setEditImageUrl(p.imageUrl);
                               setEditSpecVerified(Boolean(p.specVerified));
+                              setEditRamSpeedMhz(p.ramSpeedMhz != null ? String(p.ramSpeedMhz) : '');
+                              setEditCasLatency(p.casLatency != null ? String(p.casLatency) : '');
+                              setEditIsEcc(Boolean(p.isEcc));
                             }}
                           >
                             <Pencil size={12} aria-hidden="true" />
@@ -1894,6 +1917,48 @@ export function AdminPage() {
                 </div>
               </div>
             </div>
+            {editingPart?.category === 'RAM' && (
+              <div className="grid grid-cols-3 gap-2.5 rounded-lg border border-border bg-secondary/30 p-3">
+                <div>
+                  <label className="field-label" htmlFor="edit-ram-speed">
+                    Bus RAM (MHz)
+                  </label>
+                  <Input
+                    id="edit-ram-speed"
+                    type="number"
+                    min={1600}
+                    max={12000}
+                    placeholder="vd: 6000"
+                    className="mono bg-background"
+                    value={editRamSpeedMhz}
+                    onChange={(e) => setEditRamSpeedMhz(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="edit-ram-cl">
+                    Độ trễ (CL)
+                  </label>
+                  <Input
+                    id="edit-ram-cl"
+                    type="number"
+                    min={10}
+                    max={60}
+                    placeholder="vd: 30"
+                    className="mono bg-background"
+                    value={editCasLatency}
+                    onChange={(e) => setEditCasLatency(e.target.value)}
+                  />
+                </div>
+                <label className="mt-5 inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-2.5 text-xs font-medium text-foreground">
+                  <Switch
+                    id="edit-ram-ecc"
+                    checked={editIsEcc}
+                    onCheckedChange={setEditIsEcc}
+                  />
+                  <span>Hỗ trợ ECC</span>
+                </label>
+              </div>
+            )}
             <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-medium text-foreground">
               <Switch checked={editSpecVerified} onCheckedChange={setEditSpecVerified} />
               <span>Đã kiểm duyệt thông số</span>

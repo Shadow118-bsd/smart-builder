@@ -26,6 +26,19 @@ export type ObjectivePolicy =
   | 'MIN_NOISE'
   | 'MAX_UPGRADEABILITY';
 
+export interface HardwareBenchmarkProfile {
+  singleCoreIndex?: number;
+  multiCoreIndex?: number;
+  igpuIndex?: number;
+  gaming1080pIndex?: number;
+  gaming1440pIndex?: number;
+  creatorComputeIndex?: number;
+  hasCuda?: boolean;
+  hasHardwareAv1?: boolean;
+  confidence: 'MEASURED' | 'ESTIMATED';
+  sourceSummary: string;
+}
+
 export interface ComponentItem {
   id: string;
   externalSku: string | null;
@@ -46,6 +59,9 @@ export interface ComponentItem {
   ramSlots?: number | null;
   ramSticks?: number | null;
   ramCapacityGb: number | null;
+  ramSpeedMhz?: number | null;
+  casLatency?: number | null;
+  isEcc?: boolean | null;
   formFactor: string | null;
   supportedFormFactors?: string[];
   psuWattage: number | null;
@@ -80,6 +96,7 @@ export interface ComponentItem {
   srgbCoverage?: number | null;
   benchmarkScore?: number | null;
   benchmarkSource?: string | null;
+  benchmarkProfile?: HardwareBenchmarkProfile | null;
   estimationMethod?: string | null;
   isEstimated: boolean;
 }

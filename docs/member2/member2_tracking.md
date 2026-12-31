@@ -247,9 +247,13 @@
   - `npm run typecheck`: **PASS** (0 lỗi)
   - `npm test`: **PASS** — **4/4 files, 29/29 tests**
   - `npm run build`: **PASS** (`3.80s`)
-- **Docker Compose:** `docker compose config --quiet` **PASS**; `docker compose up --build -d` **PASS** (`smart-pc-builder-db-init` exited 0; `smart-pc-builder-pg`, `smart-pc-builder-api` `:3001`, `smart-pc-builder-web` `:5173` đều **healthy**). *Lưu ý:* máy local chưa cài `trivy` nên chưa quét CVE image tự động.
+- **Docker Compose & Trivy CVE Scan (`aquasec/trivy:0.58.1 --severity HIGH,CRITICAL`):**
+  - `docker compose config --quiet` **PASS**; `docker compose up --build -d` **PASS** (`smart-pc-builder-db-init` exited 0; `smart-pc-builder-pg`, `smart-pc-builder-api` `:3001`, `smart-pc-builder-web` `:5173` đều **healthy**).
+  - Gia cố `backend/Dockerfile` (`apk upgrade --no-cache` + gỡ `npm`/`npx`/`corepack`/`yarn` khỏi runtime stage) và `frontend/Dockerfile` (`apk upgrade --no-cache` rồi trả lại `USER 101` non-root).
+  - **`smart-builder-backend:latest`:** Alpine OS `27` (`2` CRITICAL, `25` HIGH) → **`0`** (`0` HIGH, `0` CRITICAL); Node.js `93` (`4` CRITICAL, `89` HIGH) → **`6`** (`0` CRITICAL, `6` HIGH — chỉ còn advisories upstream bắc cầu `deepmerge-ts`/`effect` từ `@prisma/config` và `ws`).
+  - **`smart-builder-frontend:latest`:** Alpine OS `78` (`3` CRITICAL, `75` HIGH) → **`0`** (`0` HIGH, `0` CRITICAL).
 - **Browser Audit (`http://localhost:5173`, `0` lỗi console, `0` failed requests):**
   - **Gian hàng (`Catalog`):** `Hiện hết hàng` mặc định TẮT, lọc 3 tầng chuẩn (`54 = 45 + 3 + 6`), **`54/54` ảnh `.webp` tải sạch (`0` lỗi)**, nút `Lắp thử` chuyển sang Tự lắp đúng khe.
   - **Tự lắp (`Workbench`):** Hiện cảnh báo mềm VRM & Tản nhiệt tiếng Việt tự nhiên (`0` mã nội bộ `R1–R10`/`WARN_*`/`VERIFIED`/`PARTIAL`); lỗi xung đột socket khóa cả `Lưu cấu hình` và `Thêm vào giỏ`.
   - **Quản trị (`Admin`):** Radix `Select` cuộn mượt (`0px` layout shift/page overflow); `Tự điền thông số` cho RAM trả đủ `ramType: DDR5`, `ramSticks: 2`, `ramCapacityGb: 32`, `ramSpeedMhz: 6000`, `casLatency: 30`, `isEcc: false` (không dính `vramGb`); hộp thoại Sửa RAM hiện đủ 3 trường RAM + preview ảnh, CPU/GPU ẩn 3 trường RAM và hiện `Điểm hiệu năng` read-only; nút `Ẩn` mở `AlertDialog`; tab `Nhu cầu (Workloads)` tải đủ `7` workloads từ API.
-  - *Ghi chú nhỏ UI:* Ở `1440×900`, bảng `Kho linh kiện 3 tầng` cuộn ngang nội bộ nên cột `Thao tác`/`Ẩn` bên phải cần cuộn nhẹ sang phải (không gây tràn trang ngang).
+  - **Bảng `Kho linh kiện 3 tầng` (`1440×900`):** Đã thu gọn nhãn tầng (`Lõi PC` / `Mở rộng` / `Ngoại vi`), padding `px-2`, `max-w-[235px]` và nút `px-2.5` → `table.width === container.width` (`1320.11px`), **`0px` cuộn ngang**; cả 2 nút `Sửa` và `Ẩn` hiển thị trọn vẹn trong viewport.

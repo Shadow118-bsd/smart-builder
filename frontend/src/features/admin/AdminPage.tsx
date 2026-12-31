@@ -390,6 +390,12 @@ function RevenueAreaChart({
   );
 }
 
+const INVENTORY_TIER_SHORT: Record<SlotGroup, string> = {
+  CORE: 'Lõi PC',
+  EXPANSION: 'Mở rộng',
+  PERIPHERAL: 'Ngoại vi',
+};
+
 export function AdminPage() {
   const queryClient = useQueryClient();
   const { user, adminSection, setAdminSection, setAuthModalOpen, showToast } = useAppStore();
@@ -1309,12 +1315,12 @@ export function AdminPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Mã SKU &amp; Linh kiện</TableHead>
-                  <TableHead>Loại / Phân tầng</TableHead>
-                  <TableHead>Tồn kho</TableHead>
-                  <TableHead>Dữ liệu</TableHead>
-                  <TableHead className="text-right">Giá bán</TableHead>
-                  <TableHead className="text-right">Thao tác</TableHead>
+                  <TableHead className="px-2">Mã SKU &amp; Linh kiện</TableHead>
+                  <TableHead className="px-2">Loại / Phân tầng</TableHead>
+                  <TableHead className="px-2">Tồn kho</TableHead>
+                  <TableHead className="px-2">Dữ liệu</TableHead>
+                  <TableHead className="px-2 text-right">Giá bán</TableHead>
+                  <TableHead className="px-2 text-right">Thao tác</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1322,8 +1328,8 @@ export function AdminPage() {
                   const tier = getSlotGroup(p.category);
                   return (
                     <TableRow key={p.id}>
-                      <TableCell>
-                        <div className="flex max-w-[290px] items-center gap-2.5">
+                      <TableCell className="px-2">
+                        <div className="flex max-w-[235px] items-center gap-2">
                           <PartThumbSm category={p.category} imageUrl={p.imageUrl} alt={p.name} />
                           <div className="min-w-0">
                             <div className="truncate font-medium text-foreground">{p.name}</div>
@@ -1333,19 +1339,21 @@ export function AdminPage() {
                           </div>
                         </div>
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell className="px-2 whitespace-nowrap">
                         <div className="text-xs font-semibold text-foreground">
                           {CATEGORY_SHORT[p.category]}
                         </div>
-                        <div className="text-[11px] text-muted-foreground">{TIER_LABELS[tier]}</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {INVENTORY_TIER_SHORT[tier]}
+                        </div>
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell className="px-2 whitespace-nowrap">
                         <StatusPill
                           tone={p.stockQuantity <= 0 ? 'err' : p.stockQuantity <= 5 ? 'warn' : 'ok'}
                           label={`${p.stockQuantity} chiếc`}
                         />
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell className="px-2 whitespace-nowrap">
                         <div className="flex flex-wrap gap-1">
                           {p.isActive === false && <StatusPill tone="err" label="Đã ẩn" />}
                           <StatusPill
@@ -1355,16 +1363,16 @@ export function AdminPage() {
                           {!p.specVerified && <StatusPill tone="warn" label="Chờ duyệt" />}
                         </div>
                       </TableCell>
-                      <TableCell className="mono whitespace-nowrap text-right font-semibold text-[var(--accent-text)]">
+                      <TableCell className="mono px-2 whitespace-nowrap text-right font-semibold text-[var(--accent-text)]">
                         {formatVnd(p.priceVnd)}
                       </TableCell>
-                      <TableCell className="whitespace-nowrap text-right">
-                        <div className="flex justify-end gap-1.5">
+                      <TableCell className="px-2 whitespace-nowrap text-right">
+                        <div className="flex justify-end gap-1">
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="h-7 rounded-full px-3 text-xs"
+                            className="h-7 rounded-full px-2.5 text-xs"
                             onClick={() => {
                               setEditingPart(p);
                               setEditName(p.name);
@@ -1385,7 +1393,7 @@ export function AdminPage() {
                               type="button"
                               variant="outline"
                               size="sm"
-                              className="h-7 rounded-full px-3 text-xs"
+                              className="h-7 rounded-full px-2.5 text-xs"
                               disabled={updatePartMutation.isPending}
                               onClick={() =>
                                 updatePartMutation.mutate({ id: p.id, payload: { isActive: true } })
@@ -1399,7 +1407,7 @@ export function AdminPage() {
                               type="button"
                               variant="outline"
                               size="sm"
-                              className="h-7 rounded-full px-3 text-xs text-[var(--err)] hover:border-[var(--err)]"
+                              className="h-7 rounded-full px-2.5 text-xs text-[var(--err)] hover:border-[var(--err)]"
                               aria-label={`Ẩn linh kiện ${p.name}`}
                               onClick={() => setSoftDeleteTarget(p)}
                             >

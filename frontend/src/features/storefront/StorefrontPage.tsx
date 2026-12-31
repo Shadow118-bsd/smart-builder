@@ -280,12 +280,13 @@ export function StorefrontPage() {
                 <button
                   type="button"
                   onClick={() => setDetailPart(part)}
-                  className="mb-4 flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl border-0 bg-[var(--img-backdrop)] p-6 transition-transform duration-300 group-hover:scale-[1.01]"
+                  className="mb-4 flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl border border-border/60 bg-[var(--img-backdrop)] p-4 transition-colors duration-200"
                 >
                   <img
                     src={part.imageUrl}
                     alt={part.name}
-                    className="max-h-full max-w-full object-contain"
+                    loading="lazy"
+                    className="part-cutout-img max-h-full max-w-full object-contain transition-transform duration-300 group-hover:scale-[1.04]"
                   />
                 </button>
 

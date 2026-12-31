@@ -74,12 +74,16 @@ export function ProductDetailDialog({
           <div className="grid grid-cols-1 gap-6 md:grid-cols-[1fr_1.08fr]">
             {/* Left Column: Full Rounded Studio Photo (+ optional Gallery Thumbs) */}
             <div className="flex flex-col gap-2.5">
-              <div className="aspect-[4/3] w-full overflow-hidden rounded-[12px] border border-border bg-[#0d0e11]">
+              <div className="flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-[12px] border border-border bg-[var(--img-backdrop)]">
                 <img
                   src={imgFailed ? fallbackStudio : (gallery[activeGalleryIdx] ?? fallbackStudio)}
                   alt={part.name}
                   onError={() => setImgFailed(true)}
-                  className="block h-full w-full object-cover"
+                  className={
+                    imgFailed || !part.imageUrl || part.imageUrl.endsWith('.svg')
+                      ? 'block h-full w-full object-cover'
+                      : 'part-cutout-img block h-full w-full object-contain p-5'
+                  }
                 />
               </div>
               {gallery.length > 1 && (

@@ -52,6 +52,8 @@ html.light {
 
   --surface-3: #efefec;
   --img-backdrop: #f4f4f2;
+  --img-cutout-shadow: drop-shadow(0 10px 18px rgba(17, 17, 17, 0.11));
+  --img-cutout-shadow-sm: drop-shadow(0 3px 6px rgba(17, 17, 17, 0.12));
   --hero-band: #ffffff;
   --accent-text: #111111;
   --accent-soft: #f6f6f4;
@@ -94,7 +96,9 @@ html.dark {
   --ring: #fafafa;
 
   --surface-3: #27272a;
-  --img-backdrop: #111113;
+  --img-backdrop: #16161a;
+  --img-cutout-shadow: drop-shadow(0 12px 22px rgba(0, 0, 0, 0.58));
+  --img-cutout-shadow-sm: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.55));
   --hero-band: #09090b;
   --accent-text: #fafafa;
   --accent-soft: #18181b;
@@ -270,6 +274,14 @@ input[type='checkbox'] {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+.part-cutout-img {
+  filter: var(--img-cutout-shadow);
+}
+
+.part-cutout-img-sm {
+  filter: var(--img-cutout-shadow-sm);
 }
 
 .kpi-grid {

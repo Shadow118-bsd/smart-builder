@@ -44,18 +44,14 @@ export function ProductThumb({
   const hasCustomPhoto = Boolean(imageUrl && !isDefaultSvg(imageUrl) && !imgFailed);
 
   return (
-    <div
-      className={`relative aspect-[4/3] w-full overflow-hidden ${
-        hasCustomPhoto ? 'bg-[#0d0e11]' : 'bg-[var(--img-backdrop)]'
-      }`}
-    >
+    <div className="relative aspect-[4/3] w-full overflow-hidden bg-[var(--img-backdrop)]">
       {hasCustomPhoto ? (
         <img
           src={imageUrl}
           alt={alt}
           loading="lazy"
           onError={() => setImgFailed(true)}
-          className="block h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+          className="part-cutout-img block h-full w-full object-contain p-3 transition-transform duration-200 group-hover:scale-[1.04]"
         />
       ) : studioSrc ? (
         <>
@@ -105,14 +101,14 @@ export function PartThumbSm({
   const hasCustomPhoto = Boolean(imageUrl && !isDefaultSvg(imageUrl) && !imgFailed);
 
   return (
-    <div className={hasCustomPhoto ? 'part-thumb-sm bg-[#0e1013]' : 'part-thumb-sm'}>
+    <div className="part-thumb-sm">
       {hasCustomPhoto ? (
         <img
           src={imageUrl}
           alt={alt}
           loading="lazy"
           onError={() => setImgFailed(true)}
-          className="h-full w-full object-contain"
+          className="part-cutout-img-sm h-full w-full object-contain p-1"
         />
       ) : studioSrc ? (
         <>

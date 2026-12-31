@@ -79,6 +79,9 @@ export const EXPANSION_TYPE_LABELS: Record<string, string> = {
   WIFI_PCIE: 'Card thu sóng Wi-Fi',
   CAPTURE_CARD: 'Card ghi hình',
   LAN_PCIE: 'Card mạng LAN',
+  SOUND_CARD: 'Card âm thanh PCIe',
+  USB_PCIE: 'Card mở rộng cổng USB',
+  NVME_ADAPTER: 'Card mở rộng khe M.2 NVMe',
 };
 
 export const OBJECTIVE_LABELS: Record<ObjectivePolicy, string> = {

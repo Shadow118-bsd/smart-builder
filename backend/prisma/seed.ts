@@ -48,6 +48,9 @@ async function main() {
   for (const c of ALL_SEED_COMPONENTS) {
     const slotGroup = c.slotGroup ?? getCategorySlotGroup(c.category);
     const ramMeta = extractRamMeta(c.name, c.category);
+    const ramSpeedMhz = c.ramSpeedMhz !== undefined ? c.ramSpeedMhz : ramMeta.ramSpeedMhz;
+    const casLatency = c.casLatency !== undefined ? c.casLatency : ramMeta.casLatency;
+    const isEcc = c.isEcc !== undefined ? c.isEcc : ramMeta.isEcc;
     const resolvedBench =
       c.category === 'CPU' || c.category === 'GPU'
         ? benchmarkResolver.resolve({
@@ -83,9 +86,9 @@ async function main() {
         ramSlots: c.ramSlots ?? null,
         ramSticks: c.ramSticks ?? null,
         ramCapacityGb: c.ramCapacityGb ?? null,
-        ramSpeedMhz: ramMeta.ramSpeedMhz,
-        casLatency: ramMeta.casLatency,
-        isEcc: ramMeta.isEcc,
+        ramSpeedMhz,
+        casLatency,
+        isEcc,
         formFactor: c.formFactor ?? null,
         supportedFormFactors: c.supportedFormFactors ?? [],
         psuWattage: c.psuWattage ?? null,
@@ -129,9 +132,9 @@ async function main() {
       create: {
         ...c,
         slotGroup,
-        ramSpeedMhz: ramMeta.ramSpeedMhz,
-        casLatency: ramMeta.casLatency,
-        isEcc: ramMeta.isEcc,
+        ramSpeedMhz,
+        casLatency,
+        isEcc,
         benchmarkProfileJson,
         supportedFormFactors: c.supportedFormFactors ?? [],
         supportedRadiatorSizesMm: c.supportedRadiatorSizesMm ?? [],

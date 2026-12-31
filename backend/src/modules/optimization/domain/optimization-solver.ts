@@ -60,6 +60,15 @@ const ENGINEERING_WARN_CODES = new Set([
 const MAX_CPU_GPU_PAIRS = 28;
 const MAX_PLATFORM_VARIANTS = 5;
 
+// Prevents V8 RangeError: Maximum call stack size exceeded on large candidate pools (225+ SKUs)
+function minBuildPrice(pool: CandidateBuild[]): number {
+  let min = Infinity;
+  for (const b of pool) {
+    if (b.totalPriceVnd < min) min = b.totalPriceVnd;
+  }
+  return min;
+}
+
 function computeTopsisCloseness(build: CandidateBuild, workload: WorkloadRecord): number {
   const sPerf = build.scores.sPerf;
   const sBal = build.scores.sBalance ?? build.scores.sFit;
@@ -820,7 +829,12 @@ export class OptimizationSolver {
       return a.minEstTotal - b.minEstTotal;
     });
 
-    const selectedPairs = activePairSource.slice(0, MAX_CPU_GPU_PAIRS);
+    const pruneByBudget = Boolean(budgetVnd && withinBudgetPairs.length > 0);
+    const budgetCap = pruneByBudget ? (budgetVnd ?? Infinity) : Infinity;
+    const isOverBudgetSearch = Boolean(budgetVnd && !pruneByBudget);
+    const selectedPairs = isOverBudgetSearch
+      ? activePairSource.slice(0, 4)
+      : activePairSource.slice(0, MAX_CPU_GPU_PAIRS);
     // Ensure global cheapest pair is always included for accurate minFeasiblePrice reporting
     const cheapestGlobal = [...allPairs].sort((a, b) => a.minEstTotal - b.minEstTotal)[0];
     if (cheapestGlobal && !selectedPairs.includes(cheapestGlobal)) {
@@ -833,7 +847,7 @@ export class OptimizationSolver {
       ssds,
       pinnedSlots?.SSD,
       softPreferences,
-      5,
+      4,
       (s) => `${s.ssdCapacityGb ?? 0}|${s.ssdInterface ?? ''}`,
     ).sort((a, b) => a.priceVnd - b.priceVnd);
     const psuChoices = selectCompactPool(
@@ -851,22 +865,34 @@ export class OptimizationSolver {
       (c) => `${[...c.supportedFormFactors].sort().join(',')}|${c.driveBays35 ?? 0}`,
     ).sort((a, b) => a.priceVnd - b.priceVnd);
     const minSsdChoicePrice = ssdChoices[0]?.priceVnd ?? 0;
-    const pruneByBudget = Boolean(budgetVnd && withinBudgetPairs.length > 0);
-    const budgetCap = pruneByBudget ? (budgetVnd ?? Infinity) : Infinity;
+    let effectiveCap = budgetCap;
 
     const feasibleAll: CandidateBuild[] = [];
 
     // Stage 3B: Complete verified platform builds with Branch-and-Bound & early physical pruning
     for (const pair of selectedPairs) {
       const { cpu, gpu } = pair;
+      if (effectiveCap < Infinity && pair.minEstTotal > effectiveCap) {
+        continue;
+      }
       const basePairPrice =
         cpu.priceVnd + (gpu ? gpu.priceVnd : 0) + peripheralsTotalPriceVnd;
 
+      const rawSockBoards = boardsBySocket.get(cpu.socket!) ?? [];
+      const orderedBoards =
+        (cpu.tdpWatts ?? 0) >= 105
+          ? [...rawSockBoards].sort((a, b) => {
+              const va = getBoardVrmTier(a) === 'ENTRY' ? 1 : 0;
+              const vb = getBoardVrmTier(b) === 'ENTRY' ? 1 : 0;
+              if (va !== vb) return va - vb;
+              return a.priceVnd - b.priceVnd;
+            })
+          : rawSockBoards;
       const sockBoards = selectCompactPool(
-        boardsBySocket.get(cpu.socket!) ?? [],
+        orderedBoards,
         pinnedSlots?.MAINBOARD,
         softPreferences,
-        MAX_PLATFORM_VARIANTS + 3,
+        5,
         (m) => `${m.ramType ?? ''}|${getBoardVrmTier(m)}|${m.hasIntegratedWifi ? 1 : 0}`,
       ).sort((a, b) => a.priceVnd - b.priceVnd);
       const sockCoolers = selectCompactPool(
@@ -926,7 +952,7 @@ export class OptimizationSolver {
         const reqWatts =
           (cpu.tdpWatts ?? 0) + (useIgpuMode ? 0 : (gpu?.tdpWatts ?? 0)) + 70 + resolvedAddonsWatts;
 
-        const compatPsus = psuChoices.filter((p) => {
+        const compatPsusAll = psuChoices.filter((p) => {
           if (p.psuWattage !== null && p.psuWattage < reqWatts) return false;
           if (p.eps8PinCount !== null && p.eps8PinCount < 1) return false;
           if (!useIgpuMode && gpu) {
@@ -943,8 +969,27 @@ export class OptimizationSolver {
           }
           return true;
         });
-        if (compatPsus.length === 0) continue;
-        const minCompatPsuPrice = compatPsus[0]!.priceVnd;
+        if (compatPsusAll.length === 0) continue;
+        // Post-compatibility smart cap (<= 3): preserve pinned/preferred, cheapest, 1.25x safe headroom & Gold/ATX3.0
+        const compatPsus: ComponentRecord[] = [];
+        const addPsu = (p: ComponentRecord | undefined) => {
+          if (p && !compatPsus.some((x) => x.id === p.id)) compatPsus.push(p);
+        };
+        for (const p of compatPsusAll) {
+          if (p.id === pinnedSlots?.PSU || isSoftPreferred(p, softPreferences)) addPsu(p);
+        }
+        addPsu(compatPsusAll[0]);
+        const safeHeadroomW = Math.ceil(reqWatts * 1.25);
+        addPsu(compatPsusAll.find((p) => (p.psuWattage ?? 0) >= safeHeadroomW));
+        addPsu(
+          compatPsusAll.find(
+            (p) =>
+              (p.psuEfficiency === 'GOLD' || p.psuEfficiency === 'PLATINUM') &&
+              (p.psuWattage ?? 0) >= safeHeadroomW,
+          ),
+        );
+        const psuList = compatPsus.slice(0, Math.max(3, compatPsus.length > 3 && pinnedSlots?.PSU ? 4 : 3)).sort((a, b) => a.priceVnd - b.priceVnd);
+        const minCompatPsuPrice = psuList[0]!.priceVnd;
 
         const pairAndAddonsPrice = basePairPrice + resolvedAddonsPriceVnd;
 
@@ -957,12 +1002,12 @@ export class OptimizationSolver {
           ),
           pinnedSlots?.RAM,
           softPreferences,
-          6,
+          4,
           (r) => `${r.ramCapacityGb ?? 0}|${r.ramSticks ?? 1}|${r.isEcc ? 1 : 0}`,
         ).sort((a, b) => a.priceVnd - b.priceVnd);
         if (compatRams.length === 0) continue;
 
-        const compatCases = caseChoices.filter((c) => {
+        const compatCasesAll = caseChoices.filter((c) => {
           if (
             mainboard.formFactor === null ||
             !c.supportedFormFactors.includes(mainboard.formFactor)
@@ -986,7 +1031,29 @@ export class OptimizationSolver {
           }
           return true;
         });
-        if (compatCases.length === 0) continue;
+        if (compatCasesAll.length === 0) continue;
+        // Post-compatibility smart cap (<= 3): preserve pinned/preferred, cheapest, best upgradeability
+        const compatCases: ComponentRecord[] = [];
+        const addCase = (c: ComponentRecord | undefined) => {
+          if (c && !compatCases.some((x) => x.id === c.id)) compatCases.push(c);
+        };
+        for (const c of compatCasesAll) {
+          if (c.id === pinnedSlots?.CASE || isSoftPreferred(c, softPreferences)) addCase(c);
+        }
+        addCase(compatCasesAll[0]);
+        addCase(
+          [...compatCasesAll].sort(
+            (a, b) =>
+              (b.driveBays35 ?? 0) * 100 +
+              (b.maxGpuLengthMm ?? 0) -
+              ((a.driveBays35 ?? 0) * 100 + (a.maxGpuLengthMm ?? 0)),
+          )[0],
+        );
+        for (const c of compatCasesAll) {
+          if (compatCases.length >= 3) break;
+          addCase(c);
+        }
+        compatCases.sort((a, b) => a.priceVnd - b.priceVnd);
         const minCasePriceLocal = compatCases[0]!.priceVnd;
 
         const boardLowerBound =
@@ -997,20 +1064,20 @@ export class OptimizationSolver {
           minSockCoolerPrice +
           minCompatPsuPrice +
           minSsdChoicePrice;
-        if (pruneByBudget && boardLowerBound > budgetCap) continue;
+        if (effectiveCap < Infinity && boardLowerBound > effectiveCap) continue;
 
         for (const ram of compatRams) {
           const ramBase = pairAndAddonsPrice + mainboard.priceVnd + ram.priceVnd;
           if (
-            pruneByBudget &&
+            effectiveCap < Infinity &&
             ramBase + minCasePriceLocal + minSockCoolerPrice + minCompatPsuPrice + minSsdChoicePrice >
-              budgetCap
+              effectiveCap
           ) {
             break;
           }
 
           for (const casePart of compatCases) {
-            const compatCoolers = sockCoolers.filter((cl) => {
+            const compatCoolersAll = sockCoolers.filter((cl) => {
               if (!cl.coolerType) return true;
               if (cl.coolerType === 'AIO') {
                 return (
@@ -1025,31 +1092,55 @@ export class OptimizationSolver {
                 cl.coolerHeightMm <= casePart.maxCoolerHeightMm
               );
             });
-            if (compatCoolers.length === 0) continue;
+            if (compatCoolersAll.length === 0) continue;
+            // Post-compatibility smart cap (<= 3): preserve pinned/preferred, adequate TDP, quietest
+            const compatCoolers: ComponentRecord[] = [];
+            const addCooler = (cl: ComponentRecord | undefined) => {
+              if (cl && !compatCoolers.some((x) => x.id === cl.id)) compatCoolers.push(cl);
+            };
+            for (const cl of compatCoolersAll) {
+              if (cl.id === pinnedSlots?.COOLER || isSoftPreferred(cl, softPreferences)) addCooler(cl);
+            }
+            if ((cpu.tdpWatts ?? 0) >= 105) {
+              addCooler(
+                compatCoolersAll.find((cl) => estimateCoolerTdpWatts(cl) >= (cpu.tdpWatts ?? 105)),
+              );
+            }
+            addCooler(compatCoolersAll[0]);
+            addCooler(
+              compatCoolersAll.find(
+                (cl) => cl.coolerType === 'DUAL_TOWER' || cl.coolerType === 'AIO',
+              ),
+            );
+            for (const cl of compatCoolersAll) {
+              if (compatCoolers.length >= 3) break;
+              addCooler(cl);
+            }
+            compatCoolers.sort((a, b) => a.priceVnd - b.priceVnd);
 
             const caseBase = ramBase + casePart.priceVnd;
             if (
-              pruneByBudget &&
-              caseBase + compatCoolers[0]!.priceVnd + minCompatPsuPrice + minSsdChoicePrice > budgetCap
+              effectiveCap < Infinity &&
+              caseBase + compatCoolers[0]!.priceVnd + minCompatPsuPrice + minSsdChoicePrice > effectiveCap
             ) {
               continue;
             }
 
             for (const cooler of compatCoolers) {
               const coolerBase = caseBase + cooler.priceVnd;
-              if (pruneByBudget && coolerBase + minCompatPsuPrice + minSsdChoicePrice > budgetCap) {
+              if (effectiveCap < Infinity && coolerBase + minCompatPsuPrice + minSsdChoicePrice > effectiveCap) {
                 break;
               }
 
-              for (const psu of compatPsus) {
+              for (const psu of psuList) {
                 const psuBase = coolerBase + psu.priceVnd;
-                if (pruneByBudget && psuBase + minSsdChoicePrice > budgetCap) {
+                if (effectiveCap < Infinity && psuBase + minSsdChoicePrice > effectiveCap) {
                   break;
                 }
 
                 for (const ssd of ssdChoices) {
                   const totalPriceVnd = psuBase + ssd.priceVnd;
-                  if (pruneByBudget && totalPriceVnd > budgetCap) {
+                  if (effectiveCap < Infinity && totalPriceVnd > effectiveCap) {
                     break;
                   }
                   const pcTotalPriceVnd = totalPriceVnd - peripheralsTotalPriceVnd;
@@ -1088,7 +1179,7 @@ export class OptimizationSolver {
                     targetBudgetVnd: budgetVnd,
                   });
 
-                  feasibleAll.push({
+                  const candidate: CandidateBuild = {
                     slots: { cpu, mainboard, ram, gpu, psu, casePart, cooler, ssd },
                     useIgpu: useIgpuMode,
                     addons: resolvedAddons,
@@ -1100,7 +1191,16 @@ export class OptimizationSolver {
                     compatibility,
                     scores,
                     ...(addonNotes.length > 0 ? { advisoryNotes: [...addonNotes] } : {}),
-                  });
+                  };
+                  if (isOverBudgetSearch) {
+                    if (totalPriceVnd < effectiveCap) {
+                      effectiveCap = totalPriceVnd;
+                      feasibleAll.length = 0;
+                      feasibleAll.push(candidate);
+                    }
+                  } else {
+                    feasibleAll.push(candidate);
+                  }
                 }
               }
             }
@@ -1647,8 +1747,8 @@ export class OptimizationSolver {
       }
 
       if (feasibleAll.length > 0 && bestFeasiblePool.length > 0) {
-        const currMin = Math.min(...feasibleAll.map((b) => b.totalPriceVnd));
-        const prevMin = Math.min(...bestFeasiblePool.map((b) => b.totalPriceVnd));
+        const currMin = minBuildPrice(feasibleAll);
+        const prevMin = minBuildPrice(bestFeasiblePool);
         if (currMin < prevMin) {
           bestFeasiblePool = feasibleAll;
           selectedPeripherals = periphSet;
@@ -1666,12 +1766,7 @@ export class OptimizationSolver {
     }
 
     if (bestWithinBudget.length === 0) {
-      let minFeasiblePrice = bestFeasiblePool[0]!.totalPriceVnd;
-      for (const candidate of bestFeasiblePool) {
-        if (candidate.totalPriceVnd < minFeasiblePrice) {
-          minFeasiblePrice = candidate.totalPriceVnd;
-        }
-      }
+      const minFeasiblePrice = minBuildPrice(bestFeasiblePool);
       const deficitVnd = minFeasiblePrice - budgetVnd;
       const tradeoffOptions = this.buildTradeoffOptions({
         activeComponents,

@@ -276,15 +276,21 @@ describe('Sub-module catalog (Member 2): Seed, Query, Import JSON/CSV, Extractor
     expect(SEED_COMPONENTS.some((c) => c.slotGroup === 'PERIPHERAL')).toBe(true);
   });
 
-  it('maps every SEED_COMPONENTS entry to an existing non-empty local Dark Studio .webp product image', () => {
+  it('maps every SEED_COMPONENTS entry to an existing non-empty local Dark Studio .webp product image (225 SKUs = 15 x 15)', () => {
     const publicDir = path.resolve(process.cwd(), '..', 'frontend', 'public');
-    expect(SEED_COMPONENTS.length).toBe(54);
+    expect(SEED_COMPONENTS.length).toBe(225);
+    const counts = new Map<string, number>();
     for (const part of SEED_COMPONENTS) {
+      counts.set(part.category, (counts.get(part.category) ?? 0) + 1);
       const expectedUrl = `/assets/parts/products/${part.externalSku.toLowerCase()}.webp`;
       expect(part.imageUrl).toBe(expectedUrl);
       const diskPath = path.join(publicDir, expectedUrl.replace(/^\//, ''));
       expect(fs.existsSync(diskPath), `Missing image file: ${diskPath}`).toBe(true);
       expect(fs.statSync(diskPath).size).toBeGreaterThan(0);
+    }
+    expect(counts.size).toBe(15);
+    for (const [cat, count] of counts.entries()) {
+      expect(count, `Category ${cat} should have exactly 15 SKUs`).toBe(15);
     }
   });
 

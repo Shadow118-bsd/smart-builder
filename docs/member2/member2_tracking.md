@@ -257,3 +257,32 @@
   - **Tự lắp (`Workbench`):** Hiện cảnh báo mềm VRM & Tản nhiệt tiếng Việt tự nhiên (`0` mã nội bộ `R1–R10`/`WARN_*`/`VERIFIED`/`PARTIAL`); lỗi xung đột socket khóa cả `Lưu cấu hình` và `Thêm vào giỏ`.
   - **Quản trị (`Admin`):** Radix `Select` cuộn mượt (`0px` layout shift/page overflow); `Tự điền thông số` cho RAM trả đủ `ramType: DDR5`, `ramSticks: 2`, `ramCapacityGb: 32`, `ramSpeedMhz: 6000`, `casLatency: 30`, `isEcc: false` (không dính `vramGb`); hộp thoại Sửa RAM hiện đủ 3 trường RAM + preview ảnh, CPU/GPU ẩn 3 trường RAM và hiện `Điểm hiệu năng` read-only; nút `Ẩn` mở `AlertDialog`; tab `Nhu cầu (Workloads)` tải đủ `7` workloads từ API.
   - **Bảng `Kho linh kiện 3 tầng` (`1440×900`):** Đã thu gọn nhãn tầng (`Lõi PC` / `Mở rộng` / `Ngoại vi`), padding `px-2`, `max-w-[235px]` và nút `px-2.5` → `table.width === container.width` (`1320.11px`), **`0px` cuộn ngang**; cả 2 nút `Sửa` và `Ẩn` hiển thị trọn vẹn trong viewport.
+
+---
+
+## 7. Đợt 5 — Mở rộng Catalog lên `225` SKU (`15 × 15`), `171` Ảnh Thật Dark Studio `.webp` & Hotfix Solver (`2026-12-31`)
+
+### 7.1. Dữ liệu & Ảnh Sản Phẩm Chính Hãng (`54 → 225 SKU`)
+- **Mở rộng cân bằng đều 15 danh mục (`backend/prisma/catalog-data.ts`):** Thêm `+171` SKU thật (**`15` sản phẩm × `15` danh mục** = `120` Lõi PC + `45` Mở rộng nội bộ + `60` Ngoại vi):
+  - `CPU` (`8 + 7`), `MAINBOARD` (`6 + 9`), `RAM` (`5 + 10`, gồm `ramSpeedMhz`/`casLatency`/`isEcc` tường minh cho cả 5 RAM cũ + 1 bộ ECC), `GPU` (`6 + 9`), `PSU` (`5 + 10`), `CASE` (`6 + 9`), `COOLER` (`4 + 11`), `SSD` (`5 + 10`).
+  - `HDD` (`1 + 14`), `CASE_FAN` (`1 + 14`), `EXPANSION_CARD` (`1 + 14`).
+  - `MONITOR` (`3 + 12`), `KEYBOARD` (`1 + 14`), `MOUSE` (`1 + 14`), `AUDIO` (`1 + 14`).
+- **Tất cả 15 CPU & 15 GPU** khớp chính xác bảng **`MEASURED`** trong `BenchmarkResolverService`.
+- **Cập nhật `seed.ts` & `format.ts`:** `seed.ts` ưu tiên `ramSpeedMhz`/`casLatency`/`isEcc` tường minh từ `catalog-data.ts`; `format.ts` bổ sung nhãn Việt hóa cho `SOUND_CARD`, `USB_PCIE`, `NVME_ADAPTER`.
+- **Bộ `225/225` ảnh thật Dark Studio `.webp` (`frontend/public/assets/parts/products/`):**
+  - Dựng lại toàn bộ `171` ảnh mới (`800×600`, `quality=85`, tổng toàn bộ `225` ảnh chỉ **`4.63 MB`**, trung bình **`21.1 KB/ảnh`**), duyệt mắt 100% qua Contact Sheet (`batch_a_1..3`, `batch_b_1..2`, `batch_c_1..2`, `fixed_1..2`, `final_fix_1`).
+  - **Ghi chú nguồn ảnh minh bạch:** `CPU-INT-13600K` & `CPU-AMD-7800X3D` dùng ảnh hộp bán lẻ chính hãng; `PSU-CRS-RM1000X` dùng ảnh mặt giắc modular; `CASE-DC-CH370-W` góc mặt sau; `HDD-TOS-P300-2TB` ảnh khung Toshiba P300 (nhãn ghi `3TB`); các mã `PSU-ASUS-TUF1000G`, `KB-RZR-HUNTSMAN`, `RAM-GIGA-16G-D4` (`WHITE`) và `MS-HX-HASTE2`, `MS-LAMZU-ATL` (`BLACK`) đã đồng bộ `colorTheme` trong `catalog-data.ts` khớp 100% ảnh thật.
+
+### 7.2. Hotfix `OptimizationSolver` (Bàn giao chi tiết cho Member 3)
+- Xem tài liệu giải thích & hướng dẫn xử lý merge conflict đầy đủ tại **[member3_solver_hotfix_note.md](./member3_solver_hotfix_note.md)**.
+- Sửa tối giản duy nhất 1 tệp `backend/src/modules/optimization/domain/optimization-solver.ts` (khử `Math.min(...arr)` gây `RangeError` bằng `minBuildPrice()`, thêm Branch-and-Bound `effectiveCap` cho nhánh vượt ngân sách, nén ứng viên sau khi lọc tương thích) — **0 breaking changes**, không chạm `scoring-engine.ts` hay file test của Member 3.
+
+### 7.3. Kết quả Kiểm thử Sau Mở Rộng (`225` SKU)
+- **Backend:**
+  - `npm run typecheck`: **PASS** (0 lỗi)
+  - `npm run check:arch`: **PASS** (`47 files scanned, 0 violations`)
+  - `npm test`: **PASS** — **9/9 files, 99/99 tests** trong **`5.13s`** (`suite2-scoring-solver.test.ts`: **19/19 PASS** trong `3.10s`, test 30 tổ hợp giảm từ `26.1s` timeout xuống **`1.51s`**; `suite-catalog.test.ts`: **9/9 PASS**, xác nhận `225` SKU = `15×15` & `225/225` file `.webp`; `suite8-consultative-pareto.test.ts`: **7/7 PASS**).
+  - Coverage `compatibility-engine.ts`: **99.56% Stmts · 97.23% Branch · 100% Funcs · 99.56% Lines**.
+- **Frontend:**
+  - `npm run typecheck`: **PASS** (0 lỗi) · `npm test`: **4/4 files, 29/29 tests PASS** · `npm run build`: **PASS** (`4.13s`).
+- **Docker / Browser Audit (225 SKU):** *Chưa chạy lại được trong lượt này vì Docker Desktop daemon hiện đang tắt (`dockerDesktopLinuxEngine` offline).* Khi mở lại Docker Desktop, chạy `docker compose up --build -d` để `db-init` nạp đủ `225` SKU rồi kiểm tra nhanh `/catalog` (`Tất cả (225)`).

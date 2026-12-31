@@ -285,4 +285,11 @@
   - Coverage `compatibility-engine.ts`: **99.56% Stmts · 97.23% Branch · 100% Funcs · 99.56% Lines**.
 - **Frontend:**
   - `npm run typecheck`: **PASS** (0 lỗi) · `npm test`: **4/4 files, 29/29 tests PASS** · `npm run build`: **PASS** (`4.13s`).
-- **Docker / Browser Audit (225 SKU):** *Chưa chạy lại được trong lượt này vì Docker Desktop daemon hiện đang tắt (`dockerDesktopLinuxEngine` offline).* Khi mở lại Docker Desktop, chạy `docker compose up --build -d` để `db-init` nạp đủ `225` SKU rồi kiểm tra nhanh `/catalog` (`Tất cả (225)`).
+- **Docker Compose, Live API & Trivy (`225` SKU):**
+  - `docker compose up --build -d`: **PASS** (`smart-pc-builder-db-init` exited `0`, nạp đủ `225` SKU; `smart-pc-builder-pg`, `smart-pc-builder-api` `:3001`, `smart-pc-builder-web` `:5173` đều **healthy**).
+  - Live API: `GET /api/catalog/components` trả `total = 225` (đúng `15` sản phẩm cho cả `15` danh mục), `Workloads = 7`; `POST /api/recommendations/generate` (25M Gaming 2K) trả **HTTP 200 trong `186ms`** (`23.580.000 ₫`); (15M Gaming 2K + Màn hình) trả **HTTP 422 (`BUDGET_EXCEEDED`)** sạch lỗi 500.
+  - Trivy (`aquasec/trivy:0.58.1 --severity CRITICAL`): **`0` CRITICAL** trên cả `smart-builder-backend:latest` lẫn `smart-builder-frontend:latest`.
+- **Browser Audit (`http://localhost:5173`, `1440×900`, `0` console errors, `0` failed requests):**
+  - **Gian hàng (`Catalog`):** Hiển thị **`Tất cả (225)`** (`Lõi PC: 120`, `Mở rộng nội bộ: 45`, `Màn hình & Ngoại vi: 60`), kiểm tra đủ 15 danh mục (`15` SKU/mục), ảnh `.webp` tải sạch (`0` ảnh vỡ, `0` lỗi 404).
+  - **Tư vấn AI (`Configurator`):** Prompt 25 triệu Gaming 2K trả cấu hình `Ryzen 5 7600 + RX 7700 XT` (`23.580.000 ₫`, `Tương thích 100%`); prompt 15 triệu kèm Màn hình trả đủ **3 phương án Trade-off tiếng Việt** (`11.580.000 ₫`, `13.540.000 ₫`, `15.930.000 ₫`), `0` lỗi 500.
+  - **Tự lắp (`Workbench`) & Quản trị (`Admin`):** Tải mượt 3 tab (`15/15` món/mục) và đủ `225` dòng trong `Kho linh kiện 3 tầng` với nút `Sửa`/`Ẩn` hiển thị trọn vẹn ở `1440×900` không cắt ngang.

@@ -172,6 +172,7 @@ export function WorkbenchPage() {
   const dynamicWorkloads = workloadsQuery.data?.items ?? [];
 
   // Modals & Confirm AlertDialogs
+  const [compareMode, setCompareMode] = useState(false);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [conflictModal, setConflictModal] = useState<{
@@ -199,9 +200,16 @@ export function WorkbenchPage() {
       if (workbenchActiveTier === 'CORE') setSelectedCategory('CPU');
       else if (workbenchActiveTier === 'EXPANSION') setSelectedCategory('HDD');
       else setSelectedCategory('MONITOR');
+      setCompareMode(false);
       setCompareIds([]);
     }
   }, [workbenchActiveTier, selectedCategory]);
+
+  // Reset Compare Mode whenever the active component category changes
+  useEffect(() => {
+    setCompareMode(false);
+    setCompareIds([]);
+  }, [selectedCategory]);
 
   const catalogQuery = useQuery({
     queryKey: ['catalog', 'workbench-all'],
@@ -721,6 +729,11 @@ export function WorkbenchPage() {
     return issues.filter((iss) => (RULE_SLOT_MAP[iss.ruleId] ?? []).includes(cat));
   }
 
+  function exitCompareMode() {
+    setCompareMode(false);
+    setCompareIds([]);
+  }
+
   function toggleComparePart(partId: string) {
     setCompareIds((prev) => {
       if (prev.includes(partId)) return prev.filter((id) => id !== partId);
@@ -1125,27 +1138,71 @@ export function WorkbenchPage() {
               </select>
             </div>
 
-            {/* Hairline Subbar (.wb-picker-subbar) with So sánh 2 món */}
+            {/* Hairline Subbar (.wb-picker-subbar) with Compare Mode Toggle */}
             <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2 text-[11.5px] text-muted-foreground">
-              <span className="mono truncate">
-                Hiển thị {pickerParts.length}/{evaluatedPicker.length}
-                {onlyCompatible && hiddenIncompatibleCount > 0
-                  ? ` · Ẩn ${hiddenIncompatibleCount} lệch chuẩn`
-                  : ''}
-              </span>
-              <button
-                type="button"
-                disabled={compareIds.length < 2}
-                onClick={() => setCompareOpen(true)}
-                className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[6px] border border-border bg-secondary px-2.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary disabled:opacity-45"
-              >
-                <GitCompare size={11} />
-                <span>So sánh 2 món ({compareIds.length}/2)</span>
-              </button>
+              {compareMode ? (
+                <>
+                  <span className="truncate font-medium text-foreground">
+                    {compareIds.length === 0
+                      ? 'Chọn 2 món để so sánh (0/2)'
+                      : compareIds.length === 1
+                        ? 'Chọn thêm 1 món nữa (1/2)'
+                        : 'Đã chọn đủ 2/2 món'}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={compareIds.length < 2}
+                      onClick={() => setCompareOpen(true)}
+                      className={`inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[6px] border px-2.5 text-[11px] font-medium transition-colors disabled:opacity-45 ${
+                        compareIds.length === 2
+                          ? 'border-primary bg-primary text-primary-foreground hover:opacity-90'
+                          : 'border-border bg-secondary text-foreground'
+                      }`}
+                    >
+                      <GitCompare size={11} />
+                      <span>So sánh ngay ({compareIds.length}/2)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={exitCompareMode}
+                      className="inline-flex h-[26px] shrink-0 items-center rounded-[6px] border border-border bg-transparent px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-input hover:text-foreground"
+                    >
+                      Hủy
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="mono truncate">
+                    Hiển thị {pickerParts.length}/{evaluatedPicker.length}
+                    {onlyCompatible && hiddenIncompatibleCount > 0
+                      ? ` · Ẩn ${hiddenIncompatibleCount} lệch chuẩn`
+                      : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={pickerParts.length < 2}
+                    title={
+                      pickerParts.length < 2
+                        ? 'Cần ít nhất 2 sản phẩm để so sánh'
+                        : 'Bật chế độ chọn 2 món để so sánh'
+                    }
+                    onClick={() => {
+                      setCompareMode(true);
+                      setCompareIds([]);
+                    }}
+                    className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[6px] border border-border bg-secondary px-2.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary disabled:opacity-45"
+                  >
+                    <GitCompare size={11} />
+                    <span>So sánh 2 món</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
-          {/* Hairline Candidate List (.cand-list — Click Row Directly to Mount, No Cluttered Yellow Pill) */}
+          {/* Hairline Candidate List (.cand-list — Click Row Directly to Mount, or Select when Compare Mode is ON) */}
           <div className="min-h-0 flex-1 overflow-y-auto pr-1">
             {pickerParts.length === 0 ? (
               <div className="py-10 text-center text-[12.5px] text-muted-foreground">
@@ -1160,26 +1217,30 @@ export function WorkbenchPage() {
                 return (
                   <div
                     key={part.id}
-                    onClick={() => handleMountPart(part)}
+                    onClick={() => (compareMode ? toggleComparePart(part.id) : handleMountPart(part))}
                     className={`flex cursor-pointer items-center justify-between gap-2.5 border-b border-border/60 px-1.5 py-2.5 transition-colors last:border-b-0 ${
-                      isError
-                        ? 'bg-[var(--err-soft)]'
-                        : installed
-                          ? 'bg-secondary shadow-[inset_2px_0_0_var(--primary)]'
-                          : isWarn
-                            ? 'bg-[var(--warn-soft)]/50 hover:bg-[var(--warn-soft)]'
-                            : 'hover:bg-secondary/70'
+                      compareMode && checkedCompare
+                        ? 'bg-primary/5 ring-1 ring-inset ring-primary/30'
+                        : isError
+                          ? 'bg-[var(--err-soft)]'
+                          : installed
+                            ? 'bg-secondary shadow-[inset_2px_0_0_var(--primary)]'
+                            : isWarn
+                              ? 'bg-[var(--warn-soft)]/50 hover:bg-[var(--warn-soft)]'
+                              : 'hover:bg-secondary/70'
                     }`}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={checkedCompare}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={() => toggleComparePart(part.id)}
-                        aria-label={`Chọn so sánh ${part.name}`}
-                        className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-primary"
-                      />
+                      {compareMode && (
+                        <input
+                          type="checkbox"
+                          checked={checkedCompare}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => toggleComparePart(part.id)}
+                          aria-label={`Chọn so sánh ${part.name}`}
+                          className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-primary"
+                        />
+                      )}
                       <PartThumbSm category={part.category} imageUrl={part.imageUrl} alt={part.name} />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
@@ -1904,6 +1965,7 @@ export function WorkbenchPage() {
                             onClick={() => {
                               putWorkbenchPart(p);
                               setCompareOpen(false);
+                              exitCompareMode();
                               showToast(`Đã đổi sang ${p.name}`);
                             }}
                           >

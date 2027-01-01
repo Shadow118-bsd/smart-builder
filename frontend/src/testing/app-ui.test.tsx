@@ -5,6 +5,7 @@ import { App } from '../app/App';
 import { StorefrontPage } from '../features/storefront/StorefrontPage';
 import { WorkbenchPage } from '../features/workbench/WorkbenchPage';
 import { ProductThumb, STUDIO_PART_IMAGES } from '../components/ProductThumb';
+import { resolvePartImageUrl } from '../lib/format';
 import { useAppStore } from '../stores/app-store';
 
 describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance', () => {
@@ -836,7 +837,7 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
     );
 
     const img = screen.getByRole('img', { name: 'Intel Core i5-12400F' });
-    expect(img).toHaveAttribute('src', customUrl);
+    expect(img).toHaveAttribute('src', resolvePartImageUrl(customUrl));
 
     fireEvent.error(img);
 
@@ -963,5 +964,439 @@ describe('Frontend Storefront, Configurator, Workbench, Cart & Theme Compliance'
         isEcc: true,
       });
     });
+  });
+
+  it('implements hierarchical 3-tier Storefront filtering with conditional sub-pills and synced brand options', async () => {
+    const basePart = {
+      isActive: true,
+      specVerified: true,
+      specSource: 'Spec Sheet',
+      colorTheme: 'BLACK',
+      socket: null,
+      tdpWatts: null,
+      ramType: null,
+      ramCapacityGb: null,
+      formFactor: null,
+      psuWattage: null,
+      gpuLengthMm: null,
+      vramGb: null,
+      coolerHeightMm: null,
+      ssdCapacityGb: null,
+      isEstimated: false,
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/catalog/components')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                total: 4,
+                items: [
+                  {
+                    ...basePart,
+                    id: 'cpu-1',
+                    externalSku: 'CPU-INT-12400F',
+                    name: 'Intel Core i5-12400F',
+                    brand: 'Intel',
+                    category: 'CPU',
+                    slotGroup: 'CORE',
+                    priceVnd: 2990000,
+                    stockQuantity: 10,
+                    imageUrl: '/assets/parts/cpu.svg',
+                    socket: 'LGA1700',
+                    tdpWatts: 65,
+                  },
+                  {
+                    ...basePart,
+                    id: 'gpu-1',
+                    externalSku: 'GPU-NV-4070',
+                    name: 'NVIDIA RTX 4070',
+                    brand: 'NVIDIA',
+                    category: 'GPU',
+                    slotGroup: 'CORE',
+                    priceVnd: 15990000,
+                    stockQuantity: 5,
+                    imageUrl: '/assets/parts/gpu.svg',
+                    vramGb: 12,
+                    gpuLengthMm: 244,
+                  },
+                  {
+                    ...basePart,
+                    id: 'hdd-1',
+                    externalSku: 'HDD-WD-BLUE-2TB',
+                    name: 'WD Blue 2TB 3.5"',
+                    brand: 'Western Digital',
+                    category: 'HDD',
+                    slotGroup: 'EXPANSION',
+                    priceVnd: 1590000,
+                    stockQuantity: 12,
+                    imageUrl: '/assets/parts/ssd.svg',
+                    hddCapacityGb: 2000,
+                  },
+                  {
+                    ...basePart,
+                    id: 'mon-1',
+                    externalSku: 'MON-ASUS-27QHD',
+                    name: 'ASUS TUF VG27AQ3A',
+                    brand: 'ASUS',
+                    category: 'MONITOR',
+                    slotGroup: 'PERIPHERAL',
+                    priceVnd: 5690000,
+                    stockQuantity: 8,
+                    imageUrl: '/assets/parts/case.svg',
+                    screenSizeInch: 27,
+                  },
+                ],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+      }),
+    );
+
+    const freshClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={freshClient}>
+        <StorefrontPage />
+      </QueryClientProvider>,
+    );
+
+    // Default "Tất cả (4)" hides sub-category pills and shows all 4 items
+    expect(await screen.findByText('Intel Core i5-12400F')).toBeInTheDocument();
+    expect(screen.getByText('NVIDIA RTX 4070')).toBeInTheDocument();
+    expect(screen.getByText('WD Blue 2TB 3.5"')).toBeInTheDocument();
+    expect(screen.getByText('ASUS TUF VG27AQ3A')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Tất cả (4)' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('group', { name: 'Lọc theo loại linh kiện' })).not.toBeInTheDocument();
+
+    // Selecting "Lõi PC (2)" shows only the 8 CORE pills (no duplicate "Tất cả", no other tiers)
+    fireEvent.click(screen.getByRole('tab', { name: 'Lõi PC (2)' }));
+    const subStrip = screen.getByRole('group', { name: 'Lọc theo loại linh kiện' });
+    const coreButtons = within(subStrip).getAllByRole('button');
+    expect(coreButtons.map((b) => b.textContent)).toEqual([
+      'CPU',
+      'Mainboard',
+      'RAM',
+      'GPU',
+      'SSD',
+      'Nguồn',
+      'Vỏ máy',
+      'Tản nhiệt',
+    ]);
+    expect(within(subStrip).queryByRole('button', { name: 'Tất cả' })).not.toBeInTheDocument();
+    expect(within(subStrip).queryByRole('button', { name: 'Màn hình' })).not.toBeInTheDocument();
+    expect(within(subStrip).queryByRole('button', { name: 'HDD' })).not.toBeInTheDocument();
+    expect(screen.getByText('Intel Core i5-12400F')).toBeInTheDocument();
+    expect(screen.getByText('NVIDIA RTX 4070')).toBeInTheDocument();
+    expect(screen.queryByText('WD Blue 2TB 3.5"')).not.toBeInTheDocument();
+    expect(screen.queryByText('ASUS TUF VG27AQ3A')).not.toBeInTheDocument();
+
+    // Toggle "CPU" pill on and off
+    const cpuPill = within(subStrip).getByRole('button', { name: 'CPU' });
+    expect(cpuPill).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(cpuPill);
+    expect(cpuPill).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Intel Core i5-12400F')).toBeInTheDocument();
+    expect(screen.queryByText('NVIDIA RTX 4070')).not.toBeInTheDocument();
+
+    fireEvent.click(cpuPill);
+    expect(cpuPill).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('Intel Core i5-12400F')).toBeInTheDocument();
+    expect(screen.getByText('NVIDIA RTX 4070')).toBeInTheDocument();
+
+    // Brand sync edge case: select CPU -> Intel, then switch to "Màn hình & Ngoại vi (1)"
+    fireEvent.click(cpuPill);
+    const brandSelect = screen.getByLabelText('Lọc theo hãng') as HTMLSelectElement;
+    fireEvent.change(brandSelect, { target: { value: 'Intel' } });
+    expect(brandSelect.value).toBe('Intel');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Màn hình & Ngoại vi (1)' }));
+    expect(brandSelect.value).toBe('ALL');
+    const peripheralBrandOptions = within(brandSelect)
+      .getAllByRole('option')
+      .map((opt) => (opt as HTMLOptionElement).value);
+    expect(peripheralBrandOptions).not.toContain('Intel');
+    expect(peripheralBrandOptions).toContain('ASUS');
+    expect(screen.getByText('ASUS TUF VG27AQ3A')).toBeInTheDocument();
+
+    // Selecting "Mở rộng nội bộ (1)" shows exactly the 3 EXPANSION pills and WD HDD
+    fireEvent.click(screen.getByRole('tab', { name: 'Mở rộng nội bộ (1)' }));
+    const expansionStrip = screen.getByRole('group', { name: 'Lọc theo loại linh kiện' });
+    expect(within(expansionStrip).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'HDD',
+      'Quạt case',
+      'Card mở rộng',
+    ]);
+    expect(screen.getByText('WD Blue 2TB 3.5"')).toBeInTheDocument();
+    expect(screen.queryByText('ASUS TUF VG27AQ3A')).not.toBeInTheDocument();
+  });
+
+  it('standardizes out-of-stock Storefront UX with badge, default bottom sorting, and detail dialog escape hatch', async () => {
+    const baseGpu = {
+      isActive: true,
+      specVerified: true,
+      specSource: 'Spec Sheet',
+      colorTheme: 'BLACK',
+      category: 'GPU' as const,
+      slotGroup: 'CORE' as const,
+      socket: null,
+      tdpWatts: null,
+      ramType: null,
+      ramCapacityGb: null,
+      formFactor: null,
+      psuWattage: null,
+      gpuLengthMm: 244,
+      vramGb: 12,
+      coolerHeightMm: null,
+      ssdCapacityGb: null,
+      isEstimated: false,
+      imageUrl: '/assets/parts/gpu.svg',
+    };
+
+    const rtx3060Oos = {
+      ...baseGpu,
+      id: 'gpu-3060-oos',
+      externalSku: 'GPU-NV-3060',
+      name: 'RTX 3060 12GB',
+      brand: 'MSI',
+      priceVnd: 6_990_000,
+      stockQuantity: 0,
+    };
+
+    const rtx4070InStock = {
+      ...baseGpu,
+      id: 'gpu-4070-ok',
+      externalSku: 'GPU-NV-4070',
+      name: 'NVIDIA RTX 4070',
+      brand: 'NVIDIA',
+      priceVnd: 15_990_000,
+      stockQuantity: 5,
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/catalog/components')) {
+          const inStockOnly = url.includes('inStockOnly=true');
+          const items = inStockOnly ? [rtx4070InStock] : [rtx3060Oos, rtx4070InStock];
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: { total: items.length, items },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+      }),
+    );
+
+    const freshClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={freshClient}>
+        <StorefrontPage />
+      </QueryClientProvider>,
+    );
+
+    // Checkbox label is clear and starts unchecked (only in-stock item shown)
+    const oosCheckbox = screen.getByLabelText('Hiện cả sản phẩm hết hàng') as HTMLInputElement;
+    expect(oosCheckbox).not.toBeChecked();
+    expect(await screen.findByText('NVIDIA RTX 4070')).toBeInTheDocument();
+    expect(screen.queryByText('RTX 3060 12GB')).not.toBeInTheDocument();
+
+    // Check to show out-of-stock: default sort pushes OOS to bottom
+    fireEvent.click(oosCheckbox);
+    expect(await screen.findByText('RTX 3060 12GB')).toBeInTheDocument();
+    const articlesDefault = screen.getAllByRole('article');
+    expect(articlesDefault[0]).toHaveTextContent('NVIDIA RTX 4070');
+    expect(articlesDefault[1]).toHaveTextContent('RTX 3060 12GB');
+
+    // Out-of-stock card has "Tạm hết hàng" badge and disabled cart button
+    expect(within(articlesDefault[1]!).getAllByText('Tạm hết hàng').length).toBeGreaterThanOrEqual(2);
+    const oosCartBtn = within(articlesDefault[1]!).getByRole('button', {
+      name: 'Thêm RTX 3060 12GB vào giỏ hàng',
+    });
+    expect(oosCartBtn).toBeDisabled();
+    expect(oosCartBtn).toHaveTextContent('Tạm hết hàng');
+
+    // Switching sort to price-asc respects pure price order (cheaper OOS card first)
+    fireEvent.change(screen.getByLabelText('Sắp xếp'), { target: { value: 'price-asc' } });
+    const articlesPriceAsc = screen.getAllByRole('article');
+    expect(articlesPriceAsc[0]).toHaveTextContent('RTX 3060 12GB');
+    expect(articlesPriceAsc[1]).toHaveTextContent('NVIDIA RTX 4070');
+
+    // Open detail dialog for OOS item: no qty stepper, shows "Xem GPU còn hàng" escape hatch
+    fireEvent.click(screen.getByRole('button', { name: 'RTX 3060 12GB' }));
+    const browseInStockBtn = await screen.findByRole('button', { name: 'Xem GPU còn hàng' });
+    expect(screen.queryByRole('button', { name: 'Giảm số lượng' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Tăng số lượng' })).not.toBeInTheDocument();
+
+    // Clicking "Xem GPU còn hàng" closes dialog, unchecks OOS, switches to CORE + GPU
+    fireEvent.click(browseInStockBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Xem GPU còn hàng' })).not.toBeInTheDocument();
+    });
+    expect(oosCheckbox).not.toBeChecked();
+    expect(screen.getByRole('tab', { name: /Lõi PC/i })).toHaveAttribute('aria-selected', 'true');
+    const subStrip = screen.getByRole('group', { name: 'Lọc theo loại linh kiện' });
+    expect(within(subStrip).getByRole('button', { name: 'GPU' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
+  it('keeps Workbench compare checkboxes hidden until Compare Mode is toggled and resets cleanly', async () => {
+    const cpu1 = {
+      id: 'wb-cpu-1',
+      externalSku: 'CPU-INT-12400F',
+      name: 'Intel Core i5-12400F',
+      brand: 'Intel',
+      category: 'CPU' as const,
+      priceVnd: 2990000,
+      stockQuantity: 10,
+      imageUrl: '/assets/parts/products/cpu-int-12400f.webp',
+      isActive: true,
+      specVerified: true,
+      socket: 'LGA1700',
+      tdpWatts: 65,
+      scoreGaming: 78,
+      scoreRender: 62,
+      scoreOffice: 85,
+      scoreEfficiency: 88,
+      scoreNoise: 80,
+    };
+    const cpu2 = {
+      ...cpu1,
+      id: 'wb-cpu-2',
+      externalSku: 'CPU-AMD-5600',
+      name: 'AMD Ryzen 5 5600',
+      brand: 'AMD',
+      priceVnd: 2790000,
+      imageUrl: '/assets/parts/products/cpu-amd-5600.webp',
+      socket: 'AM4',
+    };
+    const gpu1 = {
+      id: 'wb-gpu-1',
+      externalSku: 'GPU-NV-4070',
+      name: 'NVIDIA RTX 4070',
+      brand: 'NVIDIA',
+      category: 'GPU' as const,
+      priceVnd: 15990000,
+      stockQuantity: 5,
+      imageUrl: '/assets/parts/products/gpu-nv-4070.webp',
+      isActive: true,
+      specVerified: true,
+      lengthMm: 244,
+      tdpWatts: 200,
+      scoreGaming: 92,
+      scoreRender: 88,
+      scoreOffice: 90,
+      scoreEfficiency: 84,
+      scoreNoise: 80,
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/catalog/components')) {
+          return new Response(
+            JSON.stringify({ success: true, data: { items: [cpu1, cpu2, gpu1], total: 3 } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/workloads')) {
+          return new Response(JSON.stringify({ success: true, data: { items: [] } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              isCompatible: true,
+              verificationStatus: 'PARTIAL',
+              checkedRules: [],
+              issues: [],
+              warnings: [],
+              totalPriceVnd: 0,
+              pcTotalPriceVnd: 0,
+              peripheralsTotalPriceVnd: 0,
+              filledSlotsCount: 0,
+              scores: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WorkbenchPage />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('AMD Ryzen 5 5600')).toBeInTheDocument();
+    expect(screen.getByText('Intel Core i5-12400F')).toBeInTheDocument();
+
+    // 1. Default state: no compare checkboxes rendered, toggle button is enabled
+    expect(screen.queryByRole('checkbox', { name: /Chọn so sánh/i })).not.toBeInTheDocument();
+    const compareToggleBtn = screen.getByRole('button', { name: 'So sánh 2 món' });
+    expect(compareToggleBtn).toBeEnabled();
+
+    // 2. Enter Compare Mode: checkboxes appear, prompt shows (0/2), action button disabled
+    fireEvent.click(compareToggleBtn);
+    expect(screen.getByText('Chọn 2 món để so sánh (0/2)')).toBeInTheDocument();
+    const openCompareBtn = screen.getByRole('button', { name: 'So sánh ngay (0/2)' });
+    expect(openCompareBtn).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Chọn so sánh AMD Ryzen 5 5600' })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Chọn so sánh Intel Core i5-12400F' })).not.toBeChecked();
+
+    // 3. Click both CPU rows to select for comparison (must NOT mount onto workbench)
+    fireEvent.click(screen.getByText('AMD Ryzen 5 5600'));
+    fireEvent.click(screen.getByText('Intel Core i5-12400F'));
+    expect(screen.getByRole('checkbox', { name: 'Chọn so sánh AMD Ryzen 5 5600' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Chọn so sánh Intel Core i5-12400F' })).toBeChecked();
+    expect(useAppStore.getState().workbenchSlots.CPU).toBeUndefined();
+    expect(screen.getByText('Đã chọn đủ 2/2 món')).toBeInTheDocument();
+
+    // 4. Open Compare dialog and mount first CPU -> closes dialog & exits Compare Mode
+    const readyCompareBtn = screen.getByRole('button', { name: 'So sánh ngay (2/2)' });
+    expect(readyCompareBtn).toBeEnabled();
+    fireEvent.click(readyCompareBtn);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('So sánh 2 sản phẩm (Vi xử lý (CPU))')).toBeInTheDocument();
+    expect(within(dialog).getByText('AMD Ryzen 5 5600')).toBeInTheDocument();
+    expect(within(dialog).getByText('Intel Core i5-12400F')).toBeInTheDocument();
+
+    const mountBtns = within(dialog).getAllByRole('button', { name: 'Đổi sang món này' });
+    fireEvent.click(mountBtns[0]!);
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(useAppStore.getState().workbenchSlots.CPU?.id).toBe('wb-cpu-2');
+    expect(screen.queryByRole('checkbox', { name: /Chọn so sánh/i })).not.toBeInTheDocument();
+
+    // 5. Re-enter Compare Mode and click "Hủy" -> hides checkboxes again
+    fireEvent.click(screen.getByRole('button', { name: 'So sánh 2 món' }));
+    expect(screen.getByRole('checkbox', { name: 'Chọn so sánh AMD Ryzen 5 5600' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hủy' }));
+    expect(screen.queryByRole('checkbox', { name: /Chọn so sánh/i })).not.toBeInTheDocument();
   });
 });

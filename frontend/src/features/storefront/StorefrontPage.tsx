@@ -2,30 +2,35 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, SlidersHorizontal } from 'lucide-react';
 import { apiRequest, ApiClientError } from '../../lib/api-client';
-import { formatVnd, getSlotGroup, partSpecLine } from '../../lib/format';
+import { formatVnd, getSlotGroup, partSpecLine, resolvePartImageUrl } from '../../lib/format';
 import type { ComponentCategory, ComponentItem, SlotGroup } from '../../lib/types';
 import { useAppStore } from '../../stores/app-store';
 import { ProductDetailDialog } from '../../components/ProductDetailDialog';
 import { Button } from '@/components/ui/button';
 
-const STOREFRONT_CATS: Array<{ id: 'ALL' | ComponentCategory; label: string }> = [
-  { id: 'ALL', label: 'Tất cả' },
-  { id: 'CPU', label: 'CPU' },
-  { id: 'MAINBOARD', label: 'Mainboard' },
-  { id: 'RAM', label: 'RAM' },
-  { id: 'GPU', label: 'GPU' },
-  { id: 'SSD', label: 'SSD' },
-  { id: 'PSU', label: 'Nguồn' },
-  { id: 'CASE', label: 'Vỏ máy' },
-  { id: 'COOLER', label: 'Tản nhiệt' },
-  { id: 'HDD', label: 'HDD' },
-  { id: 'CASE_FAN', label: 'Quạt case' },
-  { id: 'EXPANSION_CARD', label: 'Card mở rộng' },
-  { id: 'MONITOR', label: 'Màn hình' },
-  { id: 'KEYBOARD', label: 'Bàn phím' },
-  { id: 'MOUSE', label: 'Chuột' },
-  { id: 'AUDIO', label: 'Âm thanh' },
-];
+const STOREFRONT_CATS_BY_TIER: Record<SlotGroup, Array<{ id: ComponentCategory; label: string }>> = {
+  CORE: [
+    { id: 'CPU', label: 'CPU' },
+    { id: 'MAINBOARD', label: 'Mainboard' },
+    { id: 'RAM', label: 'RAM' },
+    { id: 'GPU', label: 'GPU' },
+    { id: 'SSD', label: 'SSD' },
+    { id: 'PSU', label: 'Nguồn' },
+    { id: 'CASE', label: 'Vỏ máy' },
+    { id: 'COOLER', label: 'Tản nhiệt' },
+  ],
+  EXPANSION: [
+    { id: 'HDD', label: 'HDD' },
+    { id: 'CASE_FAN', label: 'Quạt case' },
+    { id: 'EXPANSION_CARD', label: 'Card mở rộng' },
+  ],
+  PERIPHERAL: [
+    { id: 'MONITOR', label: 'Màn hình' },
+    { id: 'KEYBOARD', label: 'Bàn phím' },
+    { id: 'MOUSE', label: 'Chuột' },
+    { id: 'AUDIO', label: 'Âm thanh' },
+  ],
+};
 
 export function StorefrontPage() {
   const queryClient = useQueryClient();
@@ -76,10 +81,61 @@ export function StorefrontPage() {
 
   const allItems = data?.items ?? [];
 
-  const availableBrands = useMemo(() => {
-    const set = new Set(allItems.map((i) => i.brand).filter(Boolean));
-    return [...set].sort();
+  const tierCounts = useMemo(() => {
+    const counts: Record<SlotGroup, number> = { CORE: 0, EXPANSION: 0, PERIPHERAL: 0 };
+    for (const item of allItems) {
+      const group = item.slotGroup ?? getSlotGroup(item.category);
+      counts[group] += 1;
+    }
+    return counts;
   }, [allItems]);
+
+  const scopedItemsForBrands = useMemo(() => {
+    return allItems.filter((i) => {
+      if (tierFilter !== 'ALL' && (i.slotGroup ?? getSlotGroup(i.category)) !== tierFilter) {
+        return false;
+      }
+      if (catFilter !== 'ALL' && i.category !== catFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [allItems, tierFilter, catFilter]);
+
+  const availableBrands = useMemo(() => {
+    const set = new Set(scopedItemsForBrands.map((i) => i.brand).filter(Boolean));
+    return [...set].sort();
+  }, [scopedItemsForBrands]);
+
+  const effectiveBrandFilter =
+    brandFilter !== 'ALL' && availableBrands.includes(brandFilter) ? brandFilter : 'ALL';
+
+  function handleSelectTier(nextTier: 'ALL' | SlotGroup) {
+    setTierFilter(nextTier);
+    setCatFilter('ALL');
+    if (brandFilter !== 'ALL') {
+      const hasBrandInTier = allItems.some(
+        (i) =>
+          (nextTier === 'ALL' || (i.slotGroup ?? getSlotGroup(i.category)) === nextTier) &&
+          i.brand === brandFilter,
+      );
+      if (!hasBrandInTier) setBrandFilter('ALL');
+    }
+  }
+
+  function handleToggleCategory(cat: ComponentCategory) {
+    const nextCat = catFilter === cat ? 'ALL' : cat;
+    setCatFilter(nextCat);
+    if (brandFilter !== 'ALL') {
+      const hasBrandInScope = allItems.some(
+        (i) =>
+          (tierFilter === 'ALL' || (i.slotGroup ?? getSlotGroup(i.category)) === tierFilter) &&
+          (nextCat === 'ALL' || i.category === nextCat) &&
+          i.brand === brandFilter,
+      );
+      if (!hasBrandInScope) setBrandFilter('ALL');
+    }
+  }
 
   const filteredItems = useMemo(() => {
     let list = [...allItems];
@@ -89,8 +145,8 @@ export function StorefrontPage() {
     if (catFilter !== 'ALL') {
       list = list.filter((i) => i.category === catFilter);
     }
-    if (brandFilter !== 'ALL') {
-      list = list.filter((i) => i.brand === brandFilter);
+    if (effectiveBrandFilter !== 'ALL') {
+      list = list.filter((i) => i.brand === effectiveBrandFilter);
     }
     if (priceRange === '0-3000000') list = list.filter((i) => i.priceVnd < 3_000_000);
     else if (priceRange === '3000000-10000000')
@@ -99,8 +155,17 @@ export function StorefrontPage() {
 
     if (sortBy === 'price-asc') list.sort((a, b) => a.priceVnd - b.priceVnd);
     else if (sortBy === 'price-desc') list.sort((a, b) => b.priceVnd - a.priceVnd);
+    else list.sort((a, b) => Number(a.stockQuantity <= 0) - Number(b.stockQuantity <= 0));
     return list;
-  }, [allItems, tierFilter, catFilter, brandFilter, priceRange, sortBy]);
+  }, [allItems, tierFilter, catFilter, effectiveBrandFilter, priceRange, sortBy]);
+
+  function handleBrowseInStockCategory(category: ComponentCategory) {
+    setShowOutOfStock(false);
+    setTierFilter(getSlotGroup(category));
+    setCatFilter(category);
+    setBrandFilter('ALL');
+    setDetailPart(null);
+  }
 
   function handleTryInWorkbench(part: ComponentItem) {
     putWorkbenchPart(part);
@@ -111,7 +176,11 @@ export function StorefrontPage() {
   return (
     <div className="mx-auto max-w-[1440px] px-6 py-6 lg:px-10">
       {/* Row 1: Minimalist Underline Tier Tabs + Right Filter Pills */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4 ${
+          tierFilter === 'ALL' ? 'mb-7' : ''
+        }`}
+      >
         <div
           role="tablist"
           aria-label="Nhóm tầng linh kiện"
@@ -120,9 +189,9 @@ export function StorefrontPage() {
           {(
             [
               ['ALL', `Tất cả (${allItems.length})`],
-              ['CORE', 'Lõi PC'],
-              ['EXPANSION', 'Mở rộng nội bộ'],
-              ['PERIPHERAL', 'Màn hình & Ngoại vi'],
+              ['CORE', `Lõi PC (${tierCounts.CORE})`],
+              ['EXPANSION', `Mở rộng nội bộ (${tierCounts.EXPANSION})`],
+              ['PERIPHERAL', `Màn hình & Ngoại vi (${tierCounts.PERIPHERAL})`],
             ] as const
           ).map(([id, label]) => {
             const active = tierFilter === id;
@@ -132,10 +201,7 @@ export function StorefrontPage() {
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => {
-                  setTierFilter(id);
-                  setCatFilter('ALL');
-                }}
+                onClick={() => handleSelectTier(id)}
                 className={`border-0 border-b-[1.5px] bg-transparent px-0 pt-0 pb-1 font-medium transition-colors ${
                   active
                     ? 'border-b-foreground text-foreground'
@@ -162,7 +228,7 @@ export function StorefrontPage() {
 
           <select
             aria-label="Lọc theo hãng"
-            value={brandFilter}
+            value={effectiveBrandFilter}
             onChange={(e) => setBrandFilter(e.target.value)}
             className="h-8 rounded-full border border-border bg-secondary px-3 text-[12.5px] text-foreground outline-none"
           >
@@ -197,35 +263,45 @@ export function StorefrontPage() {
             <option value="price-desc">Giá giảm dần</option>
           </select>
 
-          <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border border-border bg-secondary px-3 text-[12px] text-[var(--fg-2)]">
+          <label className="inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap rounded-full border border-border bg-secondary px-3 text-[12px] text-[var(--fg-2)]">
             <input
               type="checkbox"
               className="h-3.5 w-3.5 rounded border border-input bg-background accent-primary"
               checked={showOutOfStock}
               onChange={(e) => setShowOutOfStock(e.target.checked)}
             />
-            <span>Hiện hết hàng</span>
+            <span>Hiện cả sản phẩm hết hàng</span>
           </label>
         </div>
       </div>
 
-      {/* Category Sub-strip (Single scrollable row — no orphan wrap) */}
-      <div className="no-scrollbar mt-3 mb-7 flex items-center gap-1 overflow-x-auto flex-nowrap">
-        {STOREFRONT_CATS.map(({ id, label }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setCatFilter(id)}
-            className={`shrink-0 whitespace-nowrap rounded-full border-0 px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-              catFilter === id
-                ? 'bg-primary text-primary-foreground'
-                : 'bg-transparent text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {/* Category Sub-strip (Shown only when a specific tier is selected) */}
+      {tierFilter !== 'ALL' && (
+        <div
+          role="group"
+          aria-label="Lọc theo loại linh kiện"
+          className="no-scrollbar mt-3 mb-7 flex items-center gap-1 overflow-x-auto flex-nowrap"
+        >
+          {STOREFRONT_CATS_BY_TIER[tierFilter].map(({ id, label }) => {
+            const active = catFilter === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => handleToggleCategory(id)}
+                className={`shrink-0 whitespace-nowrap rounded-full border-0 px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                  active
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-transparent text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Borderless 4-Column Gallery Grid */}
       {isLoading ? (
@@ -280,13 +356,20 @@ export function StorefrontPage() {
                 <button
                   type="button"
                   onClick={() => setDetailPart(part)}
-                  className="mb-4 flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl border border-border/60 bg-[var(--img-backdrop)] p-4 transition-colors duration-200"
+                  className="relative mb-4 flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl border border-border/60 bg-[var(--img-backdrop)] p-4 transition-colors duration-200"
                 >
+                  {outOfStock && (
+                    <span className="pointer-events-none absolute top-2.5 left-2.5 z-10 rounded-md bg-[var(--err-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--err)]">
+                      Tạm hết hàng
+                    </span>
+                  )}
                   <img
-                    src={part.imageUrl}
+                    src={resolvePartImageUrl(part.imageUrl)}
                     alt={part.name}
                     loading="lazy"
-                    className="part-cutout-img max-h-full max-w-full object-contain transition-transform duration-300 group-hover:scale-[1.04]"
+                    className={`part-cutout-img max-h-full max-w-full object-contain transition-transform duration-300 ${
+                      outOfStock ? 'opacity-55 grayscale-[30%]' : 'group-hover:scale-[1.04]'
+                    }`}
                   />
                 </button>
 
@@ -320,11 +403,11 @@ export function StorefrontPage() {
                       disabled={outOfStock || addCartMutation.isPending}
                       onClick={() => addCartMutation.mutate({ componentId: part.id, quantity: 1 })}
                       aria-label={`Thêm ${part.name} vào giỏ hàng`}
-                      className={`border-0 bg-transparent p-0 font-medium underline-offset-4 hover:underline disabled:opacity-40 ${
+                      className={`border-0 bg-transparent p-0 font-medium underline-offset-4 hover:underline disabled:cursor-not-allowed disabled:opacity-40 ${
                         added ? 'text-[var(--ok)]' : 'text-foreground'
                       }`}
                     >
-                      {added ? 'Đã thêm' : outOfStock ? 'Hết hàng' : 'Thêm giỏ'}
+                      {added ? 'Đã thêm' : outOfStock ? 'Tạm hết hàng' : 'Thêm giỏ'}
                     </button>
                   </div>
                 </div>
@@ -343,6 +426,7 @@ export function StorefrontPage() {
           addCartMutation.mutate({ componentId: part.id, quantity })
         }
         onMountInWorkbench={(part) => handleTryInWorkbench(part)}
+        onBrowseInStockCategory={handleBrowseInStockCategory}
       />
     </div>
   );

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { resolvePartImageUrl } from '../lib/format';
 import type { ComponentCategory } from '../lib/types';
 
 export const STUDIO_PART_IMAGES: Partial<Record<ComponentCategory, string>> = {
@@ -42,12 +43,13 @@ export function ProductThumb({
 
   const studioSrc = STUDIO_PART_IMAGES[category];
   const hasCustomPhoto = Boolean(imageUrl && !isDefaultSvg(imageUrl) && !imgFailed);
+  const resolvedUrl = resolvePartImageUrl(imageUrl);
 
   return (
     <div className="relative aspect-[4/3] w-full overflow-hidden bg-[var(--img-backdrop)]">
       {hasCustomPhoto ? (
         <img
-          src={imageUrl}
+          src={resolvedUrl}
           alt={alt}
           loading="lazy"
           onError={() => setImgFailed(true)}
@@ -99,12 +101,13 @@ export function PartThumbSm({
 
   const studioSrc = STUDIO_PART_IMAGES[category];
   const hasCustomPhoto = Boolean(imageUrl && !isDefaultSvg(imageUrl) && !imgFailed);
+  const resolvedUrl = resolvePartImageUrl(imageUrl);
 
   return (
     <div className="part-thumb-sm">
       {hasCustomPhoto ? (
         <img
-          src={imageUrl}
+          src={resolvedUrl}
           alt={alt}
           loading="lazy"
           onError={() => setImgFailed(true)}

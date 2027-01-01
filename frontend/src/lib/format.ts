@@ -56,6 +56,16 @@ export function getSlotGroup(category: ComponentCategory): SlotGroup {
   return 'CORE';
 }
 
+const PRODUCT_IMAGE_ASSET_VERSION = '2';
+
+export function resolvePartImageUrl(url: string): string {
+  if (!url) return url;
+  if (url.startsWith('/assets/parts/products/') && !url.includes('?')) {
+    return `${url}?v=${PRODUCT_IMAGE_ASSET_VERSION}`;
+  }
+  return url;
+}
+
 export function defaultImageUrlForCategory(category: ComponentCategory): string {
   switch (category) {
     case 'HDD':

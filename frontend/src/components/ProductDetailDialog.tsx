@@ -6,8 +6,9 @@ import {
   formatVnd,
   partFullSpecs,
   partSpecLine,
+  resolvePartImageUrl,
 } from '../lib/format';
-import type { ComponentItem } from '../lib/types';
+import type { ComponentCategory, ComponentItem } from '../lib/types';
 import { STUDIO_PART_IMAGES } from './ProductThumb';
 import {
   Dialog,
@@ -24,6 +25,7 @@ interface ProductDetailDialogProps {
   compatStatus?: { ok: boolean; reason: string };
   onAddToCart?: (part: ComponentItem, quantity: number) => void;
   onMountInWorkbench?: (part: ComponentItem) => void;
+  onBrowseInStockCategory?: (category: ComponentCategory) => void;
   addingToCart?: boolean;
 }
 
@@ -34,6 +36,7 @@ export function ProductDetailDialog({
   compatStatus,
   onAddToCart,
   onMountInWorkbench,
+  onBrowseInStockCategory,
   addingToCart = false,
 }: ProductDetailDialogProps) {
   const [qty, setQty] = useState(1);
@@ -62,7 +65,7 @@ export function ProductDetailDialog({
     if (!part) return [];
     const fallback = STUDIO_PART_IMAGES[part.category] ?? '/assets/parts/case-studio.jpg';
     if (part.imageUrl && !part.imageUrl.endsWith('.svg')) {
-      return [part.imageUrl];
+      return [resolvePartImageUrl(part.imageUrl)];
     }
     return [fallback];
   }, [part]);
@@ -79,11 +82,11 @@ export function ProductDetailDialog({
                   src={imgFailed ? fallbackStudio : (gallery[activeGalleryIdx] ?? fallbackStudio)}
                   alt={part.name}
                   onError={() => setImgFailed(true)}
-                  className={
+                  className={`${
                     imgFailed || !part.imageUrl || part.imageUrl.endsWith('.svg')
                       ? 'block h-full w-full object-cover'
                       : 'part-cutout-img block h-full w-full object-contain p-5'
-                  }
+                  }${part.stockQuantity <= 0 ? ' opacity-60 grayscale-[25%]' : ''}`}
                 />
               </div>
               {gallery.length > 1 && (
@@ -261,50 +264,75 @@ export function ProductDetailDialog({
                         onAddToCart(part, 1);
                         onClose();
                       }}
-                      title="Mua lẻ sản phẩm này"
-                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-input bg-secondary px-4 text-[13px] font-medium text-foreground transition-colors hover:border-primary disabled:opacity-45"
+                      title={part.stockQuantity <= 0 ? 'Sản phẩm tạm hết hàng' : 'Mua lẻ sản phẩm này'}
+                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-input bg-secondary px-4 text-[13px] font-medium text-foreground transition-colors hover:border-primary disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <ShoppingCart size={14} aria-hidden="true" />
-                      <span>Mua lẻ</span>
+                      <span>{part.stockQuantity <= 0 ? 'Tạm hết hàng' : 'Mua lẻ'}</span>
                     </button>
                   )}
                 </div>
               ) : (
                 <div className="mt-5 flex items-center gap-2.5">
-                  <div className="inline-flex h-10 items-center rounded-full border border-input bg-secondary px-1">
-                    <button
-                      type="button"
-                      onClick={() => setQty((q) => Math.max(1, q - 1))}
-                      aria-label="Giảm số lượng"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent text-foreground hover:bg-card"
-                    >
-                      <Minus size={13} />
-                    </button>
-                    <span className="mono w-7 text-center text-[13px] font-semibold text-foreground">
-                      {qty}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setQty((q) => Math.min(part.stockQuantity || 1, q + 1))}
-                      aria-label="Tăng số lượng"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent text-foreground hover:bg-card"
-                    >
-                      <Plus size={13} />
-                    </button>
-                  </div>
+                  {part.stockQuantity <= 0 ? (
+                    onBrowseInStockCategory ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onBrowseInStockCategory(part.category);
+                          onClose();
+                        }}
+                        className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-full bg-primary px-5 text-[13.5px] font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+                      >
+                        <span>Xem {CATEGORY_SHORT[part.category]} còn hàng</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-full bg-primary px-5 text-[13.5px] font-semibold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        <span>Tạm hết hàng</span>
+                      </button>
+                    )
+                  ) : (
+                    <>
+                      <div className="inline-flex h-10 items-center rounded-full border border-input bg-secondary px-1">
+                        <button
+                          type="button"
+                          onClick={() => setQty((q) => Math.max(1, q - 1))}
+                          aria-label="Giảm số lượng"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent text-foreground hover:bg-card"
+                        >
+                          <Minus size={13} />
+                        </button>
+                        <span className="mono w-7 text-center text-[13px] font-semibold text-foreground">
+                          {qty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setQty((q) => Math.min(part.stockQuantity || 1, q + 1))}
+                          aria-label="Tăng số lượng"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent text-foreground hover:bg-card"
+                        >
+                          <Plus size={13} />
+                        </button>
+                      </div>
 
-                  <button
-                    type="button"
-                    disabled={part.stockQuantity <= 0 || addingToCart}
-                    onClick={() => {
-                      onAddToCart?.(part, qty);
-                      onClose();
-                    }}
-                    className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-full bg-primary px-5 text-[13.5px] font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-45"
-                  >
-                    <ShoppingCart size={15} aria-hidden="true" />
-                    <span>Thêm vào giỏ hàng</span>
-                  </button>
+                      <button
+                        type="button"
+                        disabled={addingToCart}
+                        onClick={() => {
+                          onAddToCart?.(part, qty);
+                          onClose();
+                        }}
+                        className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-full bg-primary px-5 text-[13.5px] font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-45"
+                      >
+                        <ShoppingCart size={15} aria-hidden="true" />
+                        <span>Thêm vào giỏ hàng</span>
+                      </button>
+                    </>
+                  )}
 
                   {onMountInWorkbench && (
                     <button

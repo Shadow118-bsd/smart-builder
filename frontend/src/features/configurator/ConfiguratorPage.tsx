@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Cpu,
   Monitor,
+  Printer,
   RotateCcw,
   ShoppingBag,
   Sparkles,
@@ -42,6 +43,10 @@ import type {
 import { useAppStore } from '../../stores/app-store';
 import { PartThumbSm } from '../../components/ProductThumb';
 import { ALLOCATION_META, BudgetAllocationStrip } from '../../components/BudgetAllocationStrip';
+import {
+  PrintableDocumentDialog,
+  type PrintableDocumentPayload,
+} from '../../components/PrintableDocumentDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -147,6 +152,7 @@ export function ConfiguratorPage() {
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
   const [compareDialogOpen, setCompareDialogOpen] = useState(false);
   const [compareOnlyDiff, setCompareOnlyDiff] = useState(true);
+  const [printDoc, setPrintDoc] = useState<PrintableDocumentPayload | null>(null);
 
   const [chatInput, setChatInput] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -1672,6 +1678,31 @@ export function ConfiguratorPage() {
 
                     <button
                       type="button"
+                      onClick={() =>
+                        setPrintDoc({
+                          kind: 'quote',
+                          title: `Cấu hình ${getWorkloadName(displayedBuild.workloadId)}`,
+                          subtitle: `Định hướng: ${OBJECTIVE_LABELS[displayedBuild.objectivePolicy]} · ${displayedBuild.slots.length} linh kiện`,
+                          createdAt: displayedBuild.createdAt,
+                          rows: displayedBuild.slots.map((s) => ({
+                            category: s.category,
+                            name: s.name,
+                            quantity: s.quantity ?? 1,
+                            unitPriceVnd: s.priceVnd,
+                          })),
+                          totalVnd: displayedBuild.totalPriceVnd,
+                        })
+                      }
+                      aria-label="In phiếu báo giá"
+                      title="In phiếu báo giá"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-transparent px-3 text-[12.5px] font-medium text-[var(--fg-2)] transition-colors hover:border-foreground hover:text-foreground"
+                    >
+                      <Printer size={13} aria-hidden="true" />
+                      <span>Báo giá</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => cloneBuildToWorkbench(displayedBuild, allPartsQuery.data?.items ?? [])}
                       className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-transparent px-3.5 text-[12.5px] font-medium text-[var(--fg-2)] transition-colors hover:border-foreground hover:text-foreground"
                     >
@@ -2431,6 +2462,8 @@ export function ConfiguratorPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <PrintableDocumentDialog document={printDoc} onClose={() => setPrintDoc(null)} />
     </div>
   );
 }

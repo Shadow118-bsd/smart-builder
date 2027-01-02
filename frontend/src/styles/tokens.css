@@ -362,3 +362,26 @@ input[type='checkbox'] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .spc-printable-sheet,
+  .spc-printable-sheet * {
+    visibility: visible;
+  }
+  .spc-printable-sheet {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 20px !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  .print-hide {
+    display: none !important;
+  }
+}

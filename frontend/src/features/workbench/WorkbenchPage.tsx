@@ -10,6 +10,7 @@ import {
   Info,
   Minus,
   Plus,
+  Printer,
   RotateCcw,
   Search,
   ShoppingCart,
@@ -41,6 +42,10 @@ import { useAppStore } from '../../stores/app-store';
 import { PartThumbSm } from '../../components/ProductThumb';
 import { ALLOCATION_META, BudgetAllocationStrip } from '../../components/BudgetAllocationStrip';
 import { ProductDetailDialog } from '../../components/ProductDetailDialog';
+import {
+  PrintableDocumentDialog,
+  type PrintableDocumentPayload,
+} from '../../components/PrintableDocumentDialog';
 import {
   auditPinnedWorkbenchBuild,
   evaluateCandidateTwoTier,
@@ -183,6 +188,7 @@ export function WorkbenchPage() {
   } | null>(null);
   const conflictBannerTrigger = useRef<HTMLButtonElement | null>(null);
   const [detailPart, setDetailPart] = useState<ComponentItem | null>(null);
+  const [printDoc, setPrintDoc] = useState<PrintableDocumentPayload | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
@@ -1800,6 +1806,52 @@ export function WorkbenchPage() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={totalPrice <= 0}
+                  onClick={() => {
+                    const rows = [
+                      ...Object.entries(workbenchSlots)
+                        .filter(([, p]) => Boolean(p))
+                        .map(([cat, part]) => ({
+                          category: cat,
+                          name: part!.name,
+                          quantity:
+                            cat === 'RAM'
+                              ? coreQuantities.RAM
+                              : cat === 'SSD'
+                                ? coreQuantities.SSD
+                                : 1,
+                          unitPriceVnd: part!.priceVnd,
+                        })),
+                      ...workbenchAddons.map((a) => ({
+                        category: a.part.category,
+                        name: a.part.name,
+                        quantity: a.quantity,
+                        unitPriceVnd: a.part.priceVnd,
+                      })),
+                      ...workbenchPeripherals.map((p) => ({
+                        category: p.category,
+                        name: p.name,
+                        quantity: 1,
+                        unitPriceVnd: p.priceVnd,
+                      })),
+                    ];
+                    setPrintDoc({
+                      kind: 'quote',
+                      title: 'Phiếu báo giá Cấu hình Tự lắp thủ công',
+                      subtitle: `${rows.length} hạng mục linh kiện`,
+                      rows,
+                      totalVnd: totalPrice,
+                    });
+                  }}
+                  aria-label="In phiếu báo giá"
+                  title="In phiếu báo giá"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-transparent px-3 text-[12.5px] font-medium text-[var(--fg-2)] transition-colors hover:border-foreground hover:text-foreground disabled:opacity-40"
+                >
+                  <Printer size={13} aria-hidden="true" />
+                  <span>Báo giá</span>
+                </button>
+                <button
+                  type="button"
                   disabled={!canCommitBuild}
                   onClick={() => {
                     if (!user) {
@@ -2454,6 +2506,8 @@ export function WorkbenchPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <PrintableDocumentDialog document={printDoc} onClose={() => setPrintDoc(null)} />
     </div>
   );
 }

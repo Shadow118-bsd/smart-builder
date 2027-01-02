@@ -57,6 +57,29 @@ enum OrderStatus {
   CANCELLED
 }
 
+enum VoucherDiscountType {
+  PERCENT
+  FIXED_AMOUNT
+}
+
+enum RefundStatus {
+  NONE
+  REFUND_PENDING
+  REFUNDED
+}
+
+enum RmaType {
+  RETURN_REFUND
+  WARRANTY
+}
+
+enum RmaStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
 model User {
   id             String   @id @default(uuid())
   email          String   @unique
@@ -65,14 +88,53 @@ model User {
   phone          String?
   defaultAddress String?
   role           UserRole @default(USER)
+  isLocked       Boolean  @default(false)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  savedBuilds SavedBuild[]
-  carts       Cart[]
-  orders      Order[]
+  savedBuilds         SavedBuild[]
+  carts               Cart[]
+  orders              Order[]
+  addresses           UserAddress[]
+  passwordResetTokens PasswordResetToken[]
+  reviews             ProductReview[]
+  wishlistItems       WishlistItem[]
+  notifications       Notification[]
+  returnRequests      ReturnRequest[]
 
   @@map("users")
+}
+
+model UserAddress {
+  id            String   @id @default(uuid())
+  userId        String
+  label         String   @default("Nhà riêng")
+  recipientName String
+  phone         String
+  address       String
+  isDefault     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_addresses")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([tokenHash])
+  @@map("password_reset_tokens")
 }
 
 model ConversationContext {
@@ -297,7 +359,14 @@ model Order {
   paymentMethod   PaymentMethod
   paymentStatus   PaymentStatus @default(UNPAID)
   orderStatus     OrderStatus   @default(PENDING_CONFIRMATION)
+  subtotalVnd     Int?
+  discountVnd     Int           @default(0)
+  shippingFeeVnd  Int           @default(0)
+  voucherCode     String?
   totalAmountVnd  Int
+  refundStatus    RefundStatus  @default(NONE)
+  refundedAt      DateTime?
+  refundNote      String?
   vietQrUrl       String?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
@@ -306,6 +375,7 @@ model Order {
   items               OrderItem[]
   paymentTransactions PaymentTransaction[]
   statusHistories     OrderStatusHistory[]
+  returnRequests      ReturnRequest[]
 
   @@index([userId])
   @@map("orders")
@@ -380,4 +450,113 @@ model AuditLog {
   @@index([action, createdAt])
   @@index([actorId, createdAt])
   @@map("audit_logs")
+}
+
+model Voucher {
+  id             String              @id @default(uuid())
+  code           String              @unique
+  description    String
+  discountType   VoucherDiscountType
+  discountValue  Int
+  minOrderVnd    Int                 @default(0)
+  maxDiscountVnd Int?
+  usageLimit     Int                 @default(100)
+  usedCount      Int                 @default(0)
+  perUserLimit   Int                 @default(1)
+  startsAt       DateTime            @default(now())
+  expiresAt      DateTime?
+  isActive       Boolean             @default(true)
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  redemptions VoucherRedemption[]
+
+  @@index([isActive, expiresAt])
+  @@map("vouchers")
+}
+
+model VoucherRedemption {
+  id          String   @id @default(uuid())
+  voucherId   String
+  userId      String
+  orderId     String
+  discountVnd Int
+  createdAt   DateTime @default(now())
+
+  voucher Voucher @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+
+  @@unique([voucherId, orderId])
+  @@index([voucherId, userId])
+  @@index([orderId])
+  @@map("voucher_redemptions")
+}
+
+model ProductReview {
+  id          String   @id @default(uuid())
+  componentId String
+  userId      String
+  orderId     String
+  authorName  String
+  rating      Int
+  comment     String
+  isHidden    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, componentId, orderId])
+  @@index([componentId, isHidden, createdAt])
+  @@map("product_reviews")
+}
+
+model WishlistItem {
+  id          String   @id @default(uuid())
+  userId      String
+  componentId String
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, componentId])
+  @@index([userId, createdAt])
+  @@map("wishlist_items")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  type      String
+  title     String
+  message   String
+  linkPage  String?
+  linkId    String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+model ReturnRequest {
+  id          String    @id @default(uuid())
+  orderId     String
+  userId      String
+  type        RmaType
+  reason      String
+  description String
+  status      RmaStatus @default(REQUESTED)
+  adminNote   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@map("return_requests")
 }

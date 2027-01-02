@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ProfileModal } from '../components/ProfileModal';
+import { App } from '../app/App';
 import { CartCheckoutPage } from '../features/commerce/CartCheckoutPage';
 import { ConfiguratorPage } from '../features/configurator/ConfiguratorPage';
 import { AdminPage } from '../features/admin/AdminPage';
@@ -343,10 +344,10 @@ describe('Member 1 Frontend Flows (Profile API, Hybrid AI Chat & 6-Status Order 
           { status: 200 },
         );
       }
-      if (url.endsWith('/api/orders/ord-adm-1')) {
+      if (url.endsWith('/api/admin/orders/ord-adm-1')) {
         return new Response(JSON.stringify({ success: true, data: mockOrder }), { status: 200 });
       }
-      if (url.includes('/api/orders')) {
+      if (url.endsWith('/api/admin/orders')) {
         return new Response(JSON.stringify({ success: true, data: { items: [mockOrder] } }), {
           status: 200,
         });
@@ -452,7 +453,7 @@ describe('Member 1 Frontend Flows (Profile API, Hybrid AI Chat & 6-Status Order 
           { status: 200 },
         );
       }
-      if (url.includes('/api/orders')) {
+      if (url.endsWith('/api/admin/orders')) {
         return new Response(
           JSON.stringify({ success: true, data: { items: [pendingOrder, deliveredOrder] } }),
           { status: 200 },
@@ -595,7 +596,7 @@ describe('Member 1 Frontend Flows (Profile API, Hybrid AI Chat & 6-Status Order 
       if (url.includes('/api/catalog/components')) {
         return new Response(JSON.stringify({ success: true, data: { items: parts } }), { status: 200 });
       }
-      if (url.includes('/api/orders')) {
+      if (url.endsWith('/api/admin/orders')) {
         return new Response(JSON.stringify({ success: true, data: { items: orders } }), { status: 200 });
       }
       return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
@@ -642,5 +643,190 @@ describe('Member 1 Frontend Flows (Profile API, Hybrid AI Chat & 6-Status Order 
     expect(useAppStore.getState().adminSection).toBe('inventory');
     expect(await screen.findByText('RTX 4070 Sắp Hết')).toBeInTheDocument();
     expect(screen.queryByText('Intel i5 Còn Nhiều')).not.toBeInTheDocument();
+  });
+
+  it('blocks non-admin access to admin page and exits admin view on logout or USER login', () => {
+    // 1) Normal USER cannot navigate to admin
+    useAppStore.setState({
+      activePage: 'home',
+      token: 'user-jwt',
+      user: {
+        id: 'user-1',
+        email: 'user@smartpc.example',
+        fullName: 'User',
+        role: 'USER',
+      },
+    });
+    useAppStore.getState().setActivePage('admin');
+    expect(useAppStore.getState().activePage).toBe('home');
+    expect(useAppStore.getState().toastMessage).toMatch(/Chỉ Quản trị viên/i);
+
+    // 2) ADMIN enters admin, then logs out -> redirected to home
+    useAppStore.setState({
+      activePage: 'admin',
+      token: 'admin-jwt',
+      user: {
+        id: 'admin-1',
+        email: 'admin@smartpc.example',
+        fullName: 'Admin',
+        role: 'ADMIN',
+      },
+    });
+    useAppStore.getState().logout();
+    expect(useAppStore.getState().activePage).toBe('home');
+
+    // 3) If somehow on admin and a USER logs in via setAuth -> redirected to home
+    useAppStore.setState({ activePage: 'admin' });
+    useAppStore.getState().setAuth('user-jwt', {
+      id: 'user-2',
+      email: 'user2@smartpc.example',
+      fullName: 'User 2',
+      role: 'USER',
+    });
+    expect(useAppStore.getState().activePage).toBe('home');
+  });
+
+  it('redirects direct /admin URL to / for guest, USER, forged localStorage ADMIN, and expired JWT; allows verified ADMIN', async () => {
+    // 1) Guest types /admin directly -> URL rewritten to / and stays on home
+    window.history.replaceState(null, '', '/admin');
+    useAppStore.setState({ activePage: 'home', token: null, user: null, toastMessage: null });
+
+    const guestFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', guestFetch);
+
+    const { unmount: unmountGuest } = render(<App />);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/');
+      expect(useAppStore.getState().activePage).toBe('home');
+      expect(useAppStore.getState().toastMessage).toMatch(/Chỉ Quản trị viên/i);
+    });
+    unmountGuest();
+
+    // 2) Logged-in USER types /admin/orders directly -> URL rewritten to / and stays on home
+    window.history.replaceState(null, '', '/admin/orders');
+    useAppStore.setState({
+      activePage: 'home',
+      token: 'jwt-normal-user',
+      user: { id: 'u-normal', email: 'u@smartpc.example', fullName: 'Normal', role: 'USER' },
+      toastMessage: null,
+    });
+    const userFetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: { user: { id: 'u-normal', email: 'u@smartpc.example', fullName: 'Normal', role: 'USER' } },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', userFetch);
+
+    const { unmount: unmountUser } = render(<App />);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/');
+      expect(useAppStore.getState().activePage).toBe('home');
+    });
+    unmountUser();
+
+    // 3) USER tampers localStorage role='ADMIN' and visits /admin -> /api/auth/me returns role='USER' -> demoted & kicked to /
+    window.history.replaceState(null, '', '/admin');
+    const forgedUser = { id: 'u-forged', email: 'forged@smartpc.example', fullName: 'Forged', role: 'ADMIN' as const };
+    window.localStorage.setItem('spcb_auth', JSON.stringify({ token: 'jwt-forged-role', user: forgedUser }));
+    useAppStore.setState({
+      activePage: 'admin',
+      token: 'jwt-forged-role',
+      user: forgedUser,
+      toastMessage: null,
+    });
+    const forgedFetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              user: { id: 'u-forged', email: 'forged@smartpc.example', fullName: 'Forged', role: 'USER' },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', forgedFetch);
+
+    const { unmount: unmountForged } = render(<App />);
+    await waitFor(() => {
+      expect(useAppStore.getState().user?.role).toBe('USER');
+      expect(useAppStore.getState().activePage).toBe('home');
+      expect(window.location.pathname).toBe('/');
+    });
+    expect(JSON.parse(window.localStorage.getItem('spcb_auth') ?? '{}').user?.role).toBe('USER');
+    unmountForged();
+
+    // 4) Expired/invalid token on /admin -> /api/auth/me returns 401 -> auto logout & kicked to /
+    window.history.replaceState(null, '', '/admin');
+    useAppStore.setState({
+      activePage: 'admin',
+      token: 'jwt-expired-admin',
+      user: { id: 'a-exp', email: 'a@smartpc.example', fullName: 'Exp Admin', role: 'ADMIN' },
+      toastMessage: null,
+    });
+    const expiredFetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/auth/me')) {
+        return new Response(
+          JSON.stringify({ success: false, error: { code: 'UNAUTHORIZED', message: 'Token hết hạn' } }),
+          { status: 401 },
+        );
+      }
+      return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', expiredFetch);
+
+    const { unmount: unmountExpired } = render(<App />);
+    await waitFor(() => {
+      expect(useAppStore.getState().token).toBeNull();
+      expect(useAppStore.getState().activePage).toBe('home');
+      expect(window.location.pathname).toBe('/');
+    });
+    unmountExpired();
+
+    // 5) Genuine verified ADMIN visiting /admin -> stays on admin and renders AdminPage
+    window.history.replaceState(null, '', '/admin');
+    useAppStore.setState({
+      activePage: 'home',
+      token: 'jwt-real-admin',
+      user: { id: 'a-real', email: 'admin@smartpc.example', fullName: 'Real Admin', role: 'ADMIN' },
+      adminSection: 'overview',
+      toastMessage: null,
+    });
+    const adminFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              user: { id: 'a-real', email: 'admin@smartpc.example', fullName: 'Real Admin', role: 'ADMIN' },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ success: true, data: { items: [] } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', adminFetch);
+
+    const { unmount: unmountAdmin } = render(<App />);
+    await waitFor(() => {
+      expect(useAppStore.getState().activePage).toBe('admin');
+      expect(screen.getByText(/Doanh thu hiệu lực/i)).toBeInTheDocument();
+    });
+    unmountAdmin();
+    window.history.replaceState(null, '', '/');
   });
 });

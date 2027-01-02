@@ -2,6 +2,8 @@ import { PrismaClient } from '@prisma/client';
 import { logger } from '../../../shared/infrastructure/logger.js';
 import { AuditService } from '../../../shared/infrastructure/audit.service.js';
 import type { InventoryPort } from '../../catalog/contracts/index.js';
+import type { NotificationPort } from '../../notifications/contracts/index.js';
+import type { VoucherPort } from '../../promotions/contracts/index.js';
 
 export const DEFAULT_VIETQR_TTL_MINUTES = 10;
 export const DEFAULT_VIETQR_SWEEP_INTERVAL_MS = 60_000;
@@ -9,6 +11,8 @@ export const DEFAULT_VIETQR_SWEEP_INTERVAL_MS = 60_000;
 export interface ExpireVietQrOptions {
   ttlMinutes?: number;
   now?: Date;
+  vouchers?: VoucherPort;
+  notifications?: NotificationPort;
 }
 
 export interface ExpireVietQrResult {
@@ -40,6 +44,7 @@ export async function expireOverdueVietQrOrders(
       orderCode: true,
       totalAmountVnd: true,
       createdAt: true,
+      ...(options.notifications ? { userId: true } : {}),
     },
   });
 
@@ -66,6 +71,7 @@ export async function expireOverdueVietQrOrders(
         }
 
         await inventory.releaseStock(tx, order.id);
+        await options.vouchers?.releaseVoucher(tx, order.id);
 
         if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
           await tx.orderStatusHistory.create({
@@ -88,6 +94,16 @@ export async function expireOverdueVietQrOrders(
       }
 
       expiredOrderIds.push(order.id);
+      if (order.userId) {
+        await options.notifications?.notify({
+          userId: order.userId,
+          type: 'ORDER_STATUS',
+          title: `Đơn ${order.orderCode} đã hết hạn giữ chỗ`,
+          message: `Đơn VietQR chưa thanh toán sau ${ttlMinutes} phút đã tự động hủy và hoàn kho.`,
+          linkPage: 'orders',
+          linkId: order.id,
+        });
+      }
       await audit?.record({
         actorId: 'system:vietqr-expiry-worker',
         actorRole: 'SYSTEM',
@@ -131,6 +147,8 @@ export function startVietQrExpiryWorker(
   inventory: InventoryPort,
   options: {
     audit?: AuditService;
+    vouchers?: VoucherPort;
+    notifications?: NotificationPort;
     ttlMinutes?: number;
     intervalMs?: number;
   } = {},
@@ -146,7 +164,11 @@ export function startVietQrExpiryWorker(
     if (stopped || inFlight) return null;
     inFlight = true;
     try {
-      const result = await expireOverdueVietQrOrders(prisma, inventory, audit, { ttlMinutes });
+      const result = await expireOverdueVietQrOrders(prisma, inventory, audit, {
+        ttlMinutes,
+        vouchers: options.vouchers,
+        notifications: options.notifications,
+      });
       if (result.expiredOrderIds.length > 0) {
         logger.info(
           {

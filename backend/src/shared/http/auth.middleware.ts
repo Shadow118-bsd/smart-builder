@@ -78,3 +78,39 @@ export function requireRole(role: 'USER' | 'ADMIN') {
     return next();
   };
 }
+
+export function createAccountLockGuard(prisma: {
+  user?: {
+    findUnique?: (args: {
+      where: { id: string };
+      select?: { isLocked: boolean };
+    }) => Promise<{ isLocked?: boolean } | null>;
+  };
+}) {
+  return async (req: Request, _res: Response, next: NextFunction) => {
+    const header = req.header('authorization');
+    if (!header?.startsWith('Bearer ')) return next();
+    if (!prisma.user || typeof prisma.user.findUnique !== 'function') return next();
+
+    const token = header.slice(7).trim();
+    if (!token) return next();
+    try {
+      const actor = await verifyAccessToken(token);
+      const record = await prisma.user.findUnique({
+        where: { id: actor.id },
+        select: { isLocked: true },
+      });
+      if (record?.isLocked) {
+        return next(
+          new ForbiddenAppError(
+            'ACCOUNT_LOCKED',
+            'Tài khoản của bạn hiện đang bị tạm khóa. Vui lòng liên hệ quản trị viên.',
+          ),
+        );
+      }
+    } catch {
+      // Invalid/expired token will be handled by downstream requireAuth if route is protected
+    }
+    return next();
+  };
+}

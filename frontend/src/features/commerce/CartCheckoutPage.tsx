@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -10,16 +10,23 @@ import {
   Copy,
   Eye,
   LogIn,
+  MapPin,
   Minus,
   PackageCheck,
   Plus,
+  Printer,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   ShoppingBag,
+  Star,
+  Tag,
   Trash2,
   Truck,
+  X,
 } from 'lucide-react';
 import { apiRequest, ApiClientError } from '../../lib/api-client';
 import {
@@ -28,12 +35,24 @@ import {
   friendlyOrderStatus,
   friendlyPaymentStatus,
 } from '../../lib/format';
-import type { CartItemView, CartView, OrderView } from '../../lib/types';
+import type {
+  CartItemView,
+  CartView,
+  OrderView,
+  UserAddressItem,
+  VoucherItem,
+  VoucherValidationResult,
+} from '../../lib/types';
 import { useAppStore } from '../../stores/app-store';
 import { StatusPill } from '../../components/StatusPill';
 import { PartThumbSm } from '../../components/ProductThumb';
+import {
+  PrintableDocumentDialog,
+  type PrintableDocumentPayload,
+} from '../../components/PrintableDocumentDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog,
   DialogContent,
@@ -61,6 +80,60 @@ const TRACKING_STEPS = [
   'Đã nhận',
 ];
 
+const CUSTOMER_CANCEL_REASONS = [
+  'Muốn thay đổi cấu hình / linh kiện khác',
+  'Muốn thay đổi địa chỉ hoặc số điện thoại nhận hàng',
+  'Muốn áp dụng thêm / thay đổi mã giảm giá',
+  'Muốn đổi phương thức thanh toán (VietQR / COD)',
+  'Tìm thấy mức giá hoặc ưu đãi phù hợp hơn',
+  'Đổi ý, không còn nhu cầu mua nữa',
+] as const;
+
+const OTHER_CANCEL_REASON_VALUE = '__OTHER__';
+
+const VIETQR_TTL_SECONDS = 600;
+const FREE_SHIPPING_THRESHOLD_VND = 5_000_000;
+const PROVINCIAL_SHIPPING_FEE_VND = 35_000;
+
+function estimateShippingFeeClient(subtotalVnd: number, address: string): {
+  feeVnd: number;
+  reason: string;
+} {
+  if (subtotalVnd <= 0) return { feeVnd: 0, reason: '' };
+  if (subtotalVnd >= FREE_SHIPPING_THRESHOLD_VND) {
+    return { feeVnd: 0, reason: 'Miễn phí cho đơn từ 5.000.000 ₫' };
+  }
+  const norm = (address || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase();
+  if (
+    /\b(tp\.?\s*hcm|tphcm|hcm|ho\s*chi\s*minh|sai\s*gon|ha\s*noi|hanoi|q\.?\s*\d{1,2}|quan\s*\d{1,2}|thu\s*duc|binh\s*thanh|tan\s*binh|go\s*vap|phu\s*nhuan|cau\s*giay|dong\s*da|ba\s*dinh|hoan\s*kiem|hai\s*ba\s*trung|thanh\s*xuan)\b/i.test(
+      norm,
+    )
+  ) {
+    return { feeVnd: 0, reason: 'Miễn phí nội thành TP.HCM & Hà Nội' };
+  }
+  return { feeVnd: PROVINCIAL_SHIPPING_FEE_VND, reason: 'Phí chuẩn ngoại tỉnh (miễn phí từ 5 triệu)' };
+}
+
+function friendlyRmaStatus(status: string): { label: string; tone: 'info' | 'ok' | 'warn' | 'err' } {
+  if (status === 'APPROVED') return { label: 'Đã duyệt xử lý', tone: 'info' };
+  if (status === 'COMPLETED') return { label: 'Đã hoàn tất', tone: 'ok' };
+  if (status === 'REJECTED') return { label: 'Từ chối', tone: 'err' };
+  return { label: 'Đang chờ tiếp nhận', tone: 'warn' };
+}
+
+function computeVietQrRemainingSeconds(createdAt?: string): number {
+  if (!createdAt) return VIETQR_TTL_SECONDS;
+  const createdMs = new Date(createdAt).getTime();
+  if (!Number.isFinite(createdMs)) return VIETQR_TTL_SECONDS;
+  const elapsedSec = Math.floor((Date.now() - createdMs) / 1000);
+  return Math.max(0, VIETQR_TTL_SECONDS - Math.max(0, elapsedSec));
+}
+
 function getOrderStepIndex(status: string): number {
   switch (status) {
     case 'PENDING_CONFIRMATION':
@@ -80,21 +153,75 @@ function getOrderStepIndex(status: string): number {
 
 export function CartCheckoutPage() {
   const queryClient = useQueryClient();
-  const { user, cartTab, setCartTab, setAuthModalOpen, setActivePage, showToast } = useAppStore();
+  const {
+    user,
+    cartTab,
+    setCartTab,
+    setAuthModalOpen,
+    setActivePage,
+    setAdminSection,
+    setPolicyDialogTopic,
+    openStorefrontPart,
+    showToast,
+  } = useAppStore();
 
   const [recipientName, setRecipientName] = useState(user?.fullName || '');
   const [shippingAddress, setShippingAddress] = useState(user?.defaultAddress || '');
+  const [selectedAddressId, setSelectedAddressId] = useState<string>('');
   const [phone, setPhone] = useState(user?.phone || '');
   const [note, setNote] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'COD' | 'BANK_TRANSFER_SEPAY'>('BANK_TRANSFER_SEPAY');
+  const [voucherInput, setVoucherInput] = useState('');
+  const [appliedVoucher, setAppliedVoucher] = useState<VoucherValidationResult | null>(null);
+  const [voucherError, setVoucherError] = useState<string | null>(null);
+  const [acceptedTerms, setAcceptedTerms] = useState(true);
   const [activeQrOrder, setActiveQrOrder] = useState<OrderView | null>(null);
-  const [qrCountdown, setQrCountdown] = useState(600);
+  const [qrCountdown, setQrCountdown] = useState(VIETQR_TTL_SECONDS);
   const [checkingSepay, setCheckingSepay] = useState(false);
   const [expandedBundles, setExpandedBundles] = useState<Record<string, boolean>>({});
   const [uncheckedKeys, setUncheckedKeys] = useState<Record<string, boolean>>({});
   const [orderFilter, setOrderFilter] = useState<string>('ALL');
   const [orderSearch, setOrderSearch] = useState('');
   const [detailOrder, setDetailOrder] = useState<OrderView | null>(null);
+  const [printDoc, setPrintDoc] = useState<PrintableDocumentPayload | null>(null);
+  const [rmaTargetOrder, setRmaTargetOrder] = useState<OrderView | null>(null);
+  const [rmaType, setRmaType] = useState<'WARRANTY' | 'RETURN_REFUND'>('WARRANTY');
+  const [rmaReason, setRmaReason] = useState('');
+  const [rmaDescription, setRmaDescription] = useState('');
+  const [cancelOrderTarget, setCancelOrderTarget] = useState<OrderView | null>(null);
+  const [selectedCancelReason, setSelectedCancelReason] = useState('');
+  const [customCancelReason, setCustomCancelReason] = useState('');
+  const [cancelReasonError, setCancelReasonError] = useState<string | null>(null);
+  const checkoutIdempotencyKeyRef = useRef<string | null>(null);
+
+  function openCancelOrderDialog(order: OrderView) {
+    setCancelOrderTarget(order);
+    setSelectedCancelReason('');
+    setCustomCancelReason('');
+    setCancelReasonError(null);
+  }
+
+  function handleConfirmCancelOrder(e: FormEvent) {
+    e.preventDefault();
+    if (!cancelOrderTarget) return;
+    if (!selectedCancelReason) {
+      setCancelReasonError('Vui lòng chọn lý do hủy đơn trước khi xác nhận.');
+      return;
+    }
+    const finalReason =
+      selectedCancelReason === OTHER_CANCEL_REASON_VALUE
+        ? customCancelReason.trim()
+        : selectedCancelReason;
+    if (selectedCancelReason === OTHER_CANCEL_REASON_VALUE && finalReason.length < 5) {
+      setCancelReasonError('Vui lòng nhập lý do hủy cụ thể (tối thiểu 5 ký tự).');
+      return;
+    }
+    setCancelReasonError(null);
+    cancelOrderMutation.mutate({
+      orderId: cancelOrderTarget.id,
+      reason: finalReason,
+    });
+  }
 
   // Confirm AlertDialog states (BR-010)
   const [confirmAction, setConfirmAction] = useState<{
@@ -114,9 +241,9 @@ export function CartCheckoutPage() {
 
   useEffect(() => {
     if (!activeQrOrder || activeQrOrder.paymentStatus === 'PAID') return;
-    setQrCountdown(600);
+    setQrCountdown(computeVietQrRemainingSeconds(activeQrOrder.createdAt));
     const timer = setInterval(() => {
-      setQrCountdown((sec) => (sec > 0 ? sec - 1 : 0));
+      setQrCountdown(computeVietQrRemainingSeconds(activeQrOrder.createdAt));
     }, 1000);
 
     // Poll SePay payment status every 5 seconds while VietQR screen is open
@@ -127,7 +254,15 @@ export function CartCheckoutPage() {
             setActiveQrOrder(null);
             setCartTab('orders');
             void queryClient.invalidateQueries({ queryKey: ['orders'] });
+            void queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
             showToast(`Đã nhận thanh toán VietQR cho đơn ${updated.orderCode}!`);
+          } else if (updated.orderStatus === 'CANCELLED') {
+            setActiveQrOrder(null);
+            setCartTab('orders');
+            void queryClient.invalidateQueries({ queryKey: ['orders'] });
+            void queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
+            void queryClient.invalidateQueries({ queryKey: ['catalog'] });
+            showToast(`Đơn ${updated.orderCode} đã hết thời gian giữ chỗ và bị hủy tự động.`);
           }
         })
         .catch(() => {
@@ -139,7 +274,7 @@ export function CartCheckoutPage() {
       clearInterval(timer);
       clearInterval(poller);
     };
-  }, [activeQrOrder?.id, activeQrOrder?.paymentStatus]);
+  }, [activeQrOrder?.id, activeQrOrder?.paymentStatus, activeQrOrder?.createdAt]);
 
   const cartQuery = useQuery({
     queryKey: ['cart', user?.id ?? 'guest'],
@@ -150,6 +285,88 @@ export function CartCheckoutPage() {
     queryKey: ['orders', user?.id],
     queryFn: ({ signal }) => apiRequest<{ items: OrderView[] }>('/orders', { signal }),
     enabled: Boolean(user),
+  });
+
+  const addressesQuery = useQuery({
+    queryKey: ['user-addresses', user?.id],
+    queryFn: ({ signal }) => apiRequest<{ items: UserAddressItem[] }>('/auth/addresses', { signal }),
+    enabled: Boolean(user),
+    retry: false,
+  });
+
+  const publicVouchersQuery = useQuery({
+    queryKey: ['public-vouchers'],
+    queryFn: ({ signal }) => apiRequest<{ items: VoucherItem[] }>('/vouchers/public', { signal }),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const validateVoucherMutation = useMutation({
+    mutationFn: ({ code, subtotalVnd }: { code: string; subtotalVnd: number }) =>
+      apiRequest<VoucherValidationResult>('/vouchers/validate', {
+        method: 'POST',
+        body: JSON.stringify({ code: code.trim().toUpperCase(), subtotalVnd }),
+      }),
+    onSuccess: (res) => {
+      setAppliedVoucher(res);
+      setVoucherInput(res.code);
+      setVoucherError(null);
+      showToast(`Đã áp dụng mã ${res.code} (giảm ${formatVnd(res.discountVnd)})`);
+    },
+    onError: (err) => {
+      setAppliedVoucher(null);
+      setVoucherError(err instanceof ApiClientError ? err.message : 'Mã giảm giá không hợp lệ');
+    },
+  });
+
+  const reorderMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest<{ cart: CartView; addedCount: number; skippedItems: Array<{ name: string; reason: string }> }>(
+        `/orders/${orderId}/reorder`,
+        { method: 'POST' },
+      ),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['cart'] });
+      setCartTab('cart');
+      if (res.skippedItems.length > 0) {
+        showToast(
+          `Đã thêm ${res.addedCount} sản phẩm vào giỏ (${res.skippedItems.length} món tạm hết hàng đã bỏ qua)`,
+        );
+      } else {
+        showToast(`Đã thêm lại ${res.addedCount} sản phẩm từ đơn cũ vào giỏ hàng`);
+      }
+    },
+    onError: (err) =>
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể mua lại đơn hàng này'),
+  });
+
+  const createRmaMutation = useMutation({
+    mutationFn: ({
+      orderId,
+      type,
+      reason,
+      description,
+    }: {
+      orderId: string;
+      type: 'WARRANTY' | 'RETURN_REFUND';
+      reason: string;
+      description: string;
+    }) =>
+      apiRequest(`/orders/${orderId}/rma`, {
+        method: 'POST',
+        body: JSON.stringify({ type, reason, description }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-rma'] });
+      setRmaTargetOrder(null);
+      setRmaReason('');
+      setRmaDescription('');
+      showToast('Đã gửi yêu cầu bảo hành / đổi trả thành công!');
+    },
+    onError: (err) =>
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể gửi yêu cầu bảo hành/đổi trả'),
   });
 
   const updateQtyMutation = useMutation({
@@ -181,6 +398,9 @@ export function CartCheckoutPage() {
 
   const checkoutMutation = useMutation({
     mutationFn: (selectedCartItemIds: string[]) => {
+      if (!checkoutIdempotencyKeyRef.current) {
+        checkoutIdempotencyKeyRef.current = crypto.randomUUID();
+      }
       const trimmedRecipient = recipientName.trim();
       const baseNote = note.trim();
       const mergedNote =
@@ -189,12 +409,14 @@ export function CartCheckoutPage() {
           : baseNote;
       return apiRequest<OrderView>('/orders', {
         method: 'POST',
-        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        headers: { 'Idempotency-Key': checkoutIdempotencyKeyRef.current },
         body: JSON.stringify({
-          shippingAddress,
-          phone,
+          shippingAddress: shippingAddress.trim(),
+          phone: phone.trim(),
           paymentMethod,
           ...(mergedNote ? { note: mergedNote } : {}),
+          ...(appliedVoucher ? { voucherCode: appliedVoucher.code } : {}),
+          acceptedTerms,
           ...(selectedCartItemIds.length > 0 && selectedCartItemIds.length < items.length
             ? { selectedCartItemIds }
             : {}),
@@ -202,9 +424,15 @@ export function CartCheckoutPage() {
       });
     },
     onSuccess: (order) => {
+      checkoutIdempotencyKeyRef.current = null;
+      setAppliedVoucher(null);
+      setVoucherInput('');
+      setVoucherError(null);
       setUncheckedKeys({});
       void queryClient.invalidateQueries({ queryKey: ['cart'] });
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
       if (order.paymentMethod === 'BANK_TRANSFER_SEPAY') {
         setActiveQrOrder(order);
       } else {
@@ -213,6 +441,15 @@ export function CartCheckoutPage() {
       showToast(`Đặt đơn ${order.orderCode} thành công!`);
     },
     onError: (err) => {
+      // Only reset idempotency key on client/business errors (4xx); keep it on network/5xx retry
+      if (
+        err instanceof ApiClientError &&
+        err.statusCode >= 400 &&
+        err.statusCode < 500 &&
+        err.code !== 'DUPLICATE_IDEMPOTENCY'
+      ) {
+        checkoutIdempotencyKeyRef.current = null;
+      }
       showToast(err instanceof ApiClientError ? err.message : 'Đặt hàng thất bại');
     },
   });
@@ -224,24 +461,40 @@ export function CartCheckoutPage() {
       setActiveQrOrder(null);
       setCartTab('orders');
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
       showToast('Đã ghi nhận thanh toán VietQR thành công');
+    },
+    onError: (err) => {
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể xác nhận thanh toán lúc này');
     },
   });
 
   const cancelOrderMutation = useMutation({
-    mutationFn: ({ orderId, reason }: { orderId: string; reason?: string }) =>
+    mutationFn: ({ orderId, reason }: { orderId: string; reason: string }) =>
       apiRequest<OrderView>(`/orders/${orderId}/cancel`, {
         method: 'POST',
-        body: JSON.stringify(reason ? { reason } : {}),
+        body: JSON.stringify({ reason }),
       }),
-    onSuccess: () => {
+    onSuccess: (cancelled) => {
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
       void queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
       setDetailOrder(null);
+      setCancelOrderTarget(null);
+      setSelectedCancelReason('');
+      setCustomCancelReason('');
+      setCancelReasonError(null);
+      if (activeQrOrder?.id === cancelled.id) {
+        setActiveQrOrder(null);
+        setCartTab('orders');
+      }
       showToast('Đã hủy đơn và hoàn lại tồn kho');
     },
     onError: (err) => {
-      showToast(err instanceof ApiClientError ? err.message : 'Không thể hủy đơn hàng này');
+      const msg = err instanceof ApiClientError ? err.message : 'Không thể hủy đơn hàng này';
+      setCancelReasonError(msg);
+      showToast(msg);
     },
   });
 
@@ -250,6 +503,7 @@ export function CartCheckoutPage() {
       apiRequest<OrderView>(`/orders/${orderId}/confirm-delivery`, { method: 'POST' }),
     onSuccess: (updated) => {
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
       setDetailOrder(updated);
       showToast(`Đã xác nhận nhận đơn ${updated.orderCode} thành công!`);
     },
@@ -314,6 +568,11 @@ export function CartCheckoutPage() {
     return ids;
   }, [bundles, singles, uncheckedKeys]);
 
+  const selectedIdsSignature = selectedCartItemIds.join(',');
+  useEffect(() => {
+    checkoutIdempotencyKeyRef.current = null;
+  }, [paymentMethod, selectedIdsSignature]);
+
   function handlePlaceOrder(e: FormEvent) {
     e.preventDefault();
     if (!user) {
@@ -325,12 +584,47 @@ export function CartCheckoutPage() {
       showToast('Vui lòng chọn ít nhất một sản phẩm trong giỏ để đặt hàng');
       return;
     }
+    const trimmedPhone = phone.trim();
+    const phoneDigits = trimmedPhone.replace(/\D/g, '').length;
+    if (!/^[0-9+\-\s().]{8,20}$/.test(trimmedPhone) || phoneDigits < 8 || phoneDigits > 15) {
+      showToast('Số điện thoại nhận hàng chưa hợp lệ (cần 8–15 chữ số)');
+      return;
+    }
+    if (shippingAddress.trim().length < 5) {
+      showToast('Địa chỉ giao hàng cần tối thiểu 5 ký tự');
+      return;
+    }
+    if (!acceptedTerms) {
+      showToast('Vui lòng đồng ý với Điều khoản mua hàng & Chính sách bảo hành trước khi đặt đơn');
+      return;
+    }
     checkoutMutation.mutate(selectedCartItemIds);
   }
 
+  const savedAddresses = addressesQuery.data?.items ?? [];
+  const publicVouchers = publicVouchersQuery.data?.items ?? [];
+
+  // Auto-select default saved address into the single Address combobox (no placeholder row)
+  useEffect(() => {
+    if (savedAddresses.length === 0) {
+      if (selectedAddressId && selectedAddressId !== '__custom__') {
+        setSelectedAddressId('');
+      }
+      return;
+    }
+    if (selectedAddressId === '__custom__') return;
+    const stillValid = savedAddresses.find((a) => a.id === selectedAddressId);
+    if (stillValid) return;
+    const preferred = savedAddresses.find((a) => a.isDefault) ?? savedAddresses[0]!;
+    setSelectedAddressId(preferred.id);
+    setRecipientName(preferred.recipientName);
+    setPhone(preferred.phone);
+    setShippingAddress(preferred.address);
+  }, [savedAddresses, selectedAddressId]);
+
   const mins = String(Math.floor(qrCountdown / 60)).padStart(2, '0');
   const secs = String(qrCountdown % 60).padStart(2, '0');
-  const timerPct = Math.max(0, Math.min(100, (qrCountdown / 600) * 100));
+  const timerPct = Math.max(0, Math.min(100, (qrCountdown / VIETQR_TTL_SECONDS) * 100));
 
   const selectableKeys = [
     ...bundles.map((b) => `b:${b.bundleId}`),
@@ -352,6 +646,22 @@ export function CartCheckoutPage() {
     singles
       .filter((s) => !uncheckedKeys[`s:${s.id}`])
       .reduce((sum, s) => sum + s.quantity, 0);
+
+  const shippingQuote = useMemo(
+    () => estimateShippingFeeClient(selectedTotalVnd, shippingAddress),
+    [selectedTotalVnd, shippingAddress],
+  );
+  const effectiveDiscountVnd = appliedVoucher
+    ? Math.min(appliedVoucher.discountVnd, selectedTotalVnd)
+    : 0;
+  const finalPayableVnd = Math.max(0, selectedTotalVnd - effectiveDiscountVnd + shippingQuote.feeVnd);
+
+  // Clear applied voucher if cart subtotal drops below previous discount
+  useEffect(() => {
+    if (appliedVoucher && selectedTotalVnd === 0) {
+      setAppliedVoucher(null);
+    }
+  }, [selectedTotalVnd, appliedVoucher]);
 
   function toggleAllChecked(checked: boolean) {
     if (checked) {
@@ -550,6 +860,12 @@ export function CartCheckoutPage() {
                         setCartTab('orders');
                         void queryClient.invalidateQueries({ queryKey: ['orders'] });
                         showToast(`Đã nhận thanh toán VietQR cho đơn ${updated.orderCode}!`);
+                      } else if (updated.orderStatus === 'CANCELLED') {
+                        setActiveQrOrder(null);
+                        setCartTab('orders');
+                        void queryClient.invalidateQueries({ queryKey: ['orders'] });
+                        void queryClient.invalidateQueries({ queryKey: ['catalog'] });
+                        showToast(`Đơn ${updated.orderCode} đã hết thời gian giữ chỗ và bị hủy tự động.`);
                       } else {
                         showToast('Chưa ghi nhận giao dịch mới từ SePay, vui lòng thử lại sau vài giây.');
                       }
@@ -580,22 +896,7 @@ export function CartCheckoutPage() {
                   type="button"
                   variant="outline"
                   className="rounded-full"
-                  onClick={() =>
-                    setConfirmAction({
-                      title: 'Hủy phiên giữ chỗ VietQR?',
-                      description:
-                        'Đơn hàng đang chờ thanh toán này sẽ bị hủy và hoàn trả lại tồn kho.',
-                      confirmLabel: 'Xác nhận hủy phiên QR',
-                      onConfirm: () => {
-                        cancelOrderMutation.mutate({
-                          orderId: activeQrOrder.id,
-                          reason: 'Khách hàng hủy giữ chỗ thanh toán VietQR',
-                        });
-                        setActiveQrOrder(null);
-                        setConfirmAction(null);
-                      },
-                    })
-                  }
+                  onClick={() => openCancelOrderDialog(activeQrOrder)}
                 >
                   <ArrowLeft size={14} />
                   <span>Hủy phiên QR</span>
@@ -885,16 +1186,112 @@ export function CartCheckoutPage() {
                   <span>Tạm tính ({selectedLineCount} món)</span>
                   <span className="mono text-foreground">{formatVnd(selectedTotalVnd)}</span>
                 </div>
+                {effectiveDiscountVnd > 0 && appliedVoucher && (
+                  <div className="flex justify-between text-[var(--ok)]">
+                    <span>Mã giảm giá ({appliedVoucher.code})</span>
+                    <span className="mono font-medium">-{formatVnd(effectiveDiscountVnd)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-muted-foreground">
                   <span>Phí lắp ráp &amp; giao hàng</span>
-                  <span className="font-medium text-[var(--ok)]">Miễn phí</span>
+                  <span className={shippingQuote.feeVnd === 0 ? 'font-medium text-[var(--ok)]' : 'mono text-foreground'}>
+                    {shippingQuote.feeVnd === 0 ? 'Miễn phí' : formatVnd(shippingQuote.feeVnd)}
+                  </span>
                 </div>
+                {shippingQuote.reason && (
+                  <div className="text-[11px] text-muted-foreground">{shippingQuote.reason}</div>
+                )}
                 <div className="flex items-baseline justify-between border-t border-border/70 pt-2.5 text-[14px] font-semibold">
                   <span className="text-foreground">Tổng thanh toán</span>
                   <span className="mono text-[20px] font-bold text-[var(--accent-text)]">
-                    {formatVnd(selectedTotalVnd)}
+                    {formatVnd(finalPayableVnd)}
                   </span>
                 </div>
+              </div>
+
+              {/* Voucher Input & Quick Suggestions */}
+              <div className="space-y-1.5 border-y border-border/70 py-3">
+                <label className="field-label !flex items-center gap-1.5" htmlFor="chk-voucher">
+                  <Tag size={12} aria-hidden="true" />
+                  <span>Mã giảm giá (tùy chọn)</span>
+                </label>
+                <div className="flex gap-2">
+                  <Input
+                    id="chk-voucher"
+                    value={voucherInput}
+                    onChange={(e) => {
+                      setVoucherInput(e.target.value.toUpperCase());
+                      setVoucherError(null);
+                    }}
+                    placeholder="VD: SPC500K, WELCOME5"
+                    className="code-mono h-8 flex-1 bg-background text-[12.5px]"
+                  />
+                  {appliedVoucher ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setAppliedVoucher(null);
+                        setVoucherInput('');
+                        setVoucherError(null);
+                      }}
+                      className="h-8 rounded-full px-3 text-[12px]"
+                    >
+                      <X size={12} />
+                      <span>Bỏ mã</span>
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!voucherInput.trim() || validateVoucherMutation.isPending || selectedTotalVnd <= 0}
+                      onClick={() => {
+                        if (!user) {
+                          setAuthModalOpen(true);
+                          showToast('Vui lòng đăng nhập để áp dụng mã giảm giá');
+                          return;
+                        }
+                        validateVoucherMutation.mutate({
+                          code: voucherInput,
+                          subtotalVnd: selectedTotalVnd,
+                        });
+                      }}
+                      className="h-8 rounded-full px-3 text-[12px]"
+                    >
+                      {validateVoucherMutation.isPending ? 'Kiểm tra...' : 'Áp dụng'}
+                    </Button>
+                  )}
+                </div>
+                {voucherError && (
+                  <div role="alert" className="text-[11.5px] text-[var(--err)]">
+                    {voucherError}
+                  </div>
+                )}
+                {!appliedVoucher && publicVouchers.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {publicVouchers.slice(0, 3).map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => {
+                          setVoucherInput(v.code);
+                          if (user && selectedTotalVnd > 0) {
+                            validateVoucherMutation.mutate({
+                              code: v.code,
+                              subtotalVnd: selectedTotalVnd,
+                            });
+                          }
+                        }}
+                        title={v.description}
+                        className="code-mono rounded-full border border-border bg-background px-2.5 py-0.5 text-[10.5px] font-medium text-foreground transition-colors hover:border-primary"
+                      >
+                        {v.code}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2.5">
@@ -926,16 +1323,60 @@ export function CartCheckoutPage() {
                   </div>
                 </div>
                 <div>
-                  <label className="field-label" htmlFor="chk-address">
-                    Địa chỉ giao hàng
+                  <label className="field-label !flex items-center gap-1.5" htmlFor="chk-address">
+                    <MapPin size={12} aria-hidden="true" />
+                    <span>Địa chỉ giao hàng</span>
                   </label>
-                  <Input
-                    id="chk-address"
-                    value={shippingAddress}
-                    onChange={(e) => setShippingAddress(e.target.value)}
-                    required
-                    className="h-9 bg-background text-[13px]"
-                  />
+                  {savedAddresses.length > 0 ? (
+                    <div className="space-y-2">
+                      <select
+                        id="chk-address"
+                        value={selectedAddressId || savedAddresses[0]!.id}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setSelectedAddressId(nextVal);
+                          if (nextVal === '__custom__') {
+                            setShippingAddress('');
+                            return;
+                          }
+                          const found = savedAddresses.find((a) => a.id === nextVal);
+                          if (found) {
+                            setRecipientName(found.recipientName);
+                            setPhone(found.phone);
+                            setShippingAddress(found.address);
+                          }
+                        }}
+                        className="h-9 w-full rounded-md border border-input bg-background px-3 text-[13px] text-foreground outline-none"
+                      >
+                        {savedAddresses.map((addr) => (
+                          <option key={addr.id} value={addr.id}>
+                            {addr.label} — {addr.address}
+                          </option>
+                        ))}
+                        <option value="__custom__">+ Nhập địa chỉ giao hàng khác...</option>
+                      </select>
+                      {selectedAddressId === '__custom__' && (
+                        <Input
+                          id="chk-address-custom"
+                          aria-label="Nhập địa chỉ giao hàng mới"
+                          value={shippingAddress}
+                          onChange={(e) => setShippingAddress(e.target.value)}
+                          placeholder="Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành"
+                          required
+                          className="h-9 bg-background text-[13px]"
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <Input
+                      id="chk-address"
+                      value={shippingAddress}
+                      onChange={(e) => setShippingAddress(e.target.value)}
+                      placeholder="Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành"
+                      required
+                      className="h-9 bg-background text-[13px]"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="field-label" htmlFor="chk-note">
@@ -1002,6 +1443,42 @@ export function CartCheckoutPage() {
                 </div>
               </div>
 
+              <label className="flex cursor-pointer items-start gap-2 text-[11.5px] leading-relaxed text-[var(--fg-2)]">
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded accent-primary"
+                />
+                <span>
+                  Tôi đồng ý với{' '}
+                  <button
+                    type="button"
+                    onClick={() => setPolicyDialogTopic('privacy')}
+                    className="border-0 bg-transparent p-0 font-semibold text-foreground underline underline-offset-2"
+                  >
+                    Điều khoản mua hàng
+                  </button>
+                  ,{' '}
+                  <button
+                    type="button"
+                    onClick={() => setPolicyDialogTopic('warranty')}
+                    className="border-0 bg-transparent p-0 font-semibold text-foreground underline underline-offset-2"
+                  >
+                    Chính sách bảo hành
+                  </button>{' '}
+                  và{' '}
+                  <button
+                    type="button"
+                    onClick={() => setPolicyDialogTopic('returns')}
+                    className="border-0 bg-transparent p-0 font-semibold text-foreground underline underline-offset-2"
+                  >
+                    Chính sách đổi trả / hoàn tiền
+                  </button>
+                  .
+                </span>
+              </label>
+
               {!user ? (
                 <Button
                   type="button"
@@ -1062,6 +1539,24 @@ export function CartCheckoutPage() {
         </div>
       ) : (
         <div className="flex flex-col gap-4">
+          {user.role === 'ADMIN' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-secondary/60 px-4 py-2.5 text-[12.5px] text-muted-foreground">
+              <span>
+                Đang hiển thị <strong className="text-foreground">đơn hàng cá nhân</strong> do tài khoản của bạn tự đặt. Để quản lý toàn bộ đơn của khách hàng, vào mục Quản trị.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminSection('orders');
+                  setActivePage('admin');
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-input bg-card px-3 text-[12px] font-medium text-foreground transition-colors hover:border-primary"
+              >
+                <span>Mở Quản trị → Đơn hàng</span>
+              </button>
+            </div>
+          )}
+
           {/* Borderless Search & 6-Status Filter Pills */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
@@ -1097,7 +1592,9 @@ export function CartCheckoutPage() {
 
           {filteredOrders.length === 0 ? (
             <div className="rounded-[14px] bg-card p-10 text-center text-[13px] text-muted-foreground">
-              Chưa có đơn hàng nào khớp bộ lọc hiện tại.
+              {orders.length === 0
+                ? 'Bạn chưa có đơn hàng cá nhân nào.'
+                : 'Chưa có đơn hàng nào khớp bộ lọc hiện tại.'}
             </div>
           ) : (
             <div className="flex flex-col gap-3.5">
@@ -1110,6 +1607,10 @@ export function CartCheckoutPage() {
                   order.orderStatus === 'CONFIRMED' ||
                   order.orderStatus === 'ASSEMBLING';
                 const canConfirmDelivery = order.orderStatus === 'SHIPPING';
+                const canResumeVietQr =
+                  order.paymentMethod === 'BANK_TRANSFER_SEPAY' &&
+                  order.paymentStatus === 'UNPAID' &&
+                  order.orderStatus === 'PENDING_CONFIRMATION';
 
                 return (
                   <div key={order.id} className="rounded-[14px] bg-card p-5">
@@ -1120,6 +1621,12 @@ export function CartCheckoutPage() {
                         </span>
                         <StatusPill tone={st.tone} label={st.label} />
                         <StatusPill tone={pay.tone} label={pay.label} />
+                        {order.refundStatus === 'REFUND_PENDING' && (
+                          <StatusPill tone="warn" label="Chờ hoàn tiền" />
+                        )}
+                        {order.refundStatus === 'REFUNDED' && (
+                          <StatusPill tone="ok" label="Đã hoàn tiền" />
+                        )}
                       </div>
                       <span className="mono text-[16px] font-bold text-[var(--accent-text)]">
                         {formatVnd(order.totalAmountVnd)}
@@ -1186,6 +1693,16 @@ export function CartCheckoutPage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {canResumeVietQr && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveQrOrder(order)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3 text-[12px] font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+                          >
+                            <QrCode size={13} />
+                            <span>Thanh toán VietQR</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setDetailOrder(order)}
@@ -1194,6 +1711,40 @@ export function CartCheckoutPage() {
                           <Eye size={13} />
                           <span>Theo dõi &amp; Chi tiết</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setPrintDoc({ kind: 'invoice', order })}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-input bg-transparent px-3 text-[12px] font-medium text-foreground transition-colors hover:border-primary hover:bg-secondary"
+                        >
+                          <Printer size={13} />
+                          <span>Hóa đơn</span>
+                        </button>
+                        {(order.orderStatus === 'DELIVERED' || order.orderStatus === 'CANCELLED') && (
+                          <button
+                            type="button"
+                            disabled={reorderMutation.isPending}
+                            onClick={() => reorderMutation.mutate(order.id)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-input bg-transparent px-3 text-[12px] font-medium text-foreground transition-colors hover:border-primary hover:bg-secondary"
+                          >
+                            <RefreshCw size={12} />
+                            <span>Mua lại</span>
+                          </button>
+                        )}
+                        {order.orderStatus === 'DELIVERED' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRmaTargetOrder(order);
+                              setRmaType('WARRANTY');
+                              setRmaReason('');
+                              setRmaDescription('');
+                            }}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-input bg-transparent px-3 text-[12px] font-medium text-foreground transition-colors hover:border-primary hover:bg-secondary"
+                          >
+                            <ShieldAlert size={13} />
+                            <span>Bảo hành / Đổi trả</span>
+                          </button>
+                        )}
                         {canConfirmDelivery && (
                           <button
                             type="button"
@@ -1219,21 +1770,7 @@ export function CartCheckoutPage() {
                         {canCancel && (
                           <button
                             type="button"
-                            onClick={() =>
-                              setConfirmAction({
-                                title: `Xác nhận hủy đơn ${order.orderCode}?`,
-                                description:
-                                  'Đơn hàng sẽ chuyển sang Đã hủy và tồn kho các linh kiện trong đơn sẽ được hoàn trả tự động.',
-                                confirmLabel: 'Xác nhận hủy đơn',
-                                onConfirm: () => {
-                                  cancelOrderMutation.mutate({
-                                    orderId: order.id,
-                                    reason: 'Khách hàng hủy đơn trước khi bàn giao vận chuyển',
-                                  });
-                                  setConfirmAction(null);
-                                },
-                              })
-                            }
+                            onClick={() => openCancelOrderDialog(order)}
                             className="inline-flex h-8 items-center rounded-full border border-[var(--err)]/40 bg-transparent px-3 text-[12px] font-medium text-[var(--err)] transition-colors hover:bg-[var(--err-soft)]"
                           >
                             Hủy đơn
@@ -1271,11 +1808,38 @@ export function CartCheckoutPage() {
                     <span className="text-foreground">
                       {item.componentNameSnapshot} ×{item.quantity}
                     </span>
-                    <span className="mono font-medium text-foreground">
-                      {formatVnd(item.unitPriceVnd * item.quantity)}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {detailOrder.orderStatus === 'DELIVERED' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailOrder(null);
+                            openStorefrontPart(item.componentId);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground hover:border-primary"
+                        >
+                          <Star size={10} className="text-[var(--warn)]" />
+                          <span>Đánh giá</span>
+                        </button>
+                      )}
+                      <span className="mono font-medium text-foreground">
+                        {formatVnd(item.unitPriceVnd * item.quantity)}
+                      </span>
+                    </div>
                   </div>
                 ))}
+                {(detailOrder.discountVnd ?? 0) > 0 && (
+                  <div className="flex justify-between text-[var(--ok)]">
+                    <span>Giảm giá {detailOrder.voucherCode ? `(${detailOrder.voucherCode})` : ''}</span>
+                    <span className="mono">-{formatVnd(detailOrder.discountVnd ?? 0)}</span>
+                  </div>
+                )}
+                {(detailOrder.shippingFeeVnd ?? 0) > 0 && (
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>Phí vận chuyển</span>
+                    <span className="mono">{formatVnd(detailOrder.shippingFeeVnd ?? 0)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between border-t border-border pt-2 text-sm font-semibold">
                   <span>Tổng cộng</span>
                   <span className="mono text-[var(--accent-text)]">
@@ -1283,6 +1847,43 @@ export function CartCheckoutPage() {
                   </span>
                 </div>
               </div>
+
+              {detailOrder.refundStatus && detailOrder.refundStatus !== 'NONE' && (
+                <div className="mt-3 rounded-xl border border-border bg-secondary/40 p-3 text-xs">
+                  <div className="font-semibold text-foreground">
+                    Hoàn tiền VietQR:{' '}
+                    {detailOrder.refundStatus === 'REFUNDED' ? 'Đã hoàn tiền' : 'Đang chờ kế toán hoàn tiền'}
+                  </div>
+                  {detailOrder.refundNote && (
+                    <div className="mt-1 text-muted-foreground">Ghi chú: {detailOrder.refundNote}</div>
+                  )}
+                </div>
+              )}
+
+              {detailOrder.returnRequests && detailOrder.returnRequests.length > 0 && (
+                <div className="mt-3 rounded-xl border border-border bg-secondary/40 p-3 text-xs">
+                  <div className="mb-2 font-semibold text-foreground">Yêu cầu Bảo hành / Đổi trả</div>
+                  <div className="space-y-2">
+                    {detailOrder.returnRequests.map((rma) => {
+                      const rs = friendlyRmaStatus(rma.status);
+                      return (
+                        <div key={rma.id} className="border-b border-border/60 pb-2 last:border-b-0 last:pb-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-foreground">
+                              {rma.type === 'WARRANTY' ? 'Bảo hành' : 'Đổi trả / Hoàn tiền'} — {rma.reason}
+                            </span>
+                            <StatusPill tone={rs.tone} label={rs.label} />
+                          </div>
+                          <div className="mt-0.5 text-muted-foreground">{rma.description}</div>
+                          {rma.adminNote && (
+                            <div className="mt-0.5 text-foreground">Phản hồi CSKH: {rma.adminNote}</div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {(detailOrder.carrier || detailOrder.trackingCode) && (
                 <div className="mt-3 rounded-xl border border-border bg-secondary/40 p-3 text-xs">
@@ -1337,25 +1938,26 @@ export function CartCheckoutPage() {
                     size="sm"
                     variant="outline"
                     className="mr-auto border-[var(--err)]/40 text-[var(--err)] hover:bg-[var(--err-soft)]"
-                    onClick={() =>
-                      setConfirmAction({
-                        title: `Xác nhận hủy đơn ${detailOrder.orderCode}?`,
-                        description:
-                          'Đơn hàng sẽ chuyển sang Đã hủy và tồn kho các linh kiện trong đơn sẽ được hoàn trả tự động.',
-                        confirmLabel: 'Xác nhận hủy đơn',
-                        onConfirm: () => {
-                          cancelOrderMutation.mutate({
-                            orderId: detailOrder.id,
-                            reason: 'Khách hàng hủy đơn trước khi bàn giao vận chuyển',
-                          });
-                          setConfirmAction(null);
-                        },
-                      })
-                    }
+                    onClick={() => openCancelOrderDialog(detailOrder)}
                   >
                     Hủy đơn
                   </Button>
                 )}
+                {detailOrder.paymentMethod === 'BANK_TRANSFER_SEPAY' &&
+                  detailOrder.paymentStatus === 'UNPAID' &&
+                  detailOrder.orderStatus === 'PENDING_CONFIRMATION' && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => {
+                        setActiveQrOrder(detailOrder);
+                        setDetailOrder(null);
+                      }}
+                    >
+                      <QrCode size={13} />
+                      <span>Thanh toán VietQR</span>
+                    </Button>
+                  )}
                 {detailOrder.orderStatus === 'SHIPPING' && (
                   <Button
                     type="button"
@@ -1386,6 +1988,229 @@ export function CartCheckoutPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* RMA / Warranty Request Dialog */}
+      <Dialog open={Boolean(rmaTargetOrder)} onOpenChange={(o) => !o && setRmaTargetOrder(null)}>
+        <DialogContent className="border-border bg-card text-card-foreground sm:max-w-[480px]">
+          {rmaTargetOrder && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                createRmaMutation.mutate({
+                  orderId: rmaTargetOrder.id,
+                  type: rmaType,
+                  reason: rmaReason,
+                  description: rmaDescription,
+                });
+              }}
+              className="space-y-3"
+            >
+              <DialogHeader>
+                <DialogTitle>
+                  Yêu cầu Bảo hành / Đổi trả — {rmaTargetOrder.orderCode}
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground">
+                  Mô tả chi tiết tình trạng sản phẩm để kỹ thuật viên hỗ trợ nhanh nhất.
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    ['WARRANTY', 'Bảo hành linh kiện'],
+                    ['RETURN_REFUND', 'Đổi trả / Hoàn tiền'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setRmaType(id)}
+                    className={`h-9 rounded-lg border text-[12.5px] font-medium transition-colors ${
+                      rmaType === id
+                        ? 'border-primary bg-secondary text-foreground ring-1 ring-primary'
+                        : 'border-border bg-transparent text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="field-label" htmlFor="rma-reason">
+                  Lý do yêu cầu
+                </label>
+                <Input
+                  id="rma-reason"
+                  value={rmaReason}
+                  onChange={(e) => setRmaReason(e.target.value)}
+                  placeholder="VD: Quạt card đồ họa kêu to / Linh kiện không lên hình"
+                  required
+                  minLength={3}
+                  className="bg-background text-[13px]"
+                />
+              </div>
+
+              <div>
+                <label className="field-label" htmlFor="rma-desc">
+                  Mô tả chi tiết (tối thiểu 10 ký tự)
+                </label>
+                <Textarea
+                  id="rma-desc"
+                  value={rmaDescription}
+                  onChange={(e) => setRmaDescription(e.target.value)}
+                  placeholder="Ghi rõ tên linh kiện, biểu hiện lỗi và thời điểm phát sinh..."
+                  rows={3}
+                  required
+                  minLength={10}
+                  className="bg-background text-[13px]"
+                />
+              </div>
+
+              <DialogFooter className="gap-2">
+                <Button type="button" variant="outline" onClick={() => setRmaTargetOrder(null)}>
+                  Hủy
+                </Button>
+                <Button type="submit" disabled={createRmaMutation.isPending}>
+                  {createRmaMutation.isPending ? 'Đang gửi...' : 'Gửi yêu cầu'}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Customer Cancel Order Reason Dialog (Shopee/TikTok-style preset reasons + mandatory custom input) */}
+      <Dialog
+        open={Boolean(cancelOrderTarget)}
+        onOpenChange={(open) => {
+          if (!open && !cancelOrderMutation.isPending) {
+            setCancelOrderTarget(null);
+            setCancelReasonError(null);
+          }
+        }}
+      >
+        <DialogContent
+          role="alertdialog"
+          className="max-h-[88vh] overflow-y-auto border-border bg-card text-card-foreground sm:max-w-[480px]"
+        >
+          {cancelOrderTarget && (
+            <form onSubmit={handleConfirmCancelOrder} className="space-y-3.5">
+              <DialogHeader>
+                <DialogTitle>Chọn lý do hủy đơn {cancelOrderTarget.orderCode}</DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground">
+                  {cancelOrderTarget.paymentStatus === 'PAID'
+                    ? 'Đơn hàng đã thanh toán VietQR. Sau khi hủy, tồn kho sẽ hoàn trả tự động và bộ phận CSKH sẽ liên hệ hoàn tiền theo giao dịch gốc.'
+                    : 'Vui lòng chọn lý do hủy đơn (bắt buộc). Tồn kho linh kiện và mã giảm giá sẽ được hoàn trả tự động.'}
+                </DialogDescription>
+              </DialogHeader>
+
+              <fieldset className="m-0 space-y-1.5 border-0 p-0">
+                <legend className="sr-only">Lý do hủy đơn hàng</legend>
+                {CUSTOMER_CANCEL_REASONS.map((reasonText) => {
+                  const checked = selectedCancelReason === reasonText;
+                  return (
+                    <label
+                      key={reasonText}
+                      className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-[12.5px] transition-colors ${
+                        checked
+                          ? 'border-primary bg-secondary font-medium text-foreground'
+                          : 'border-border bg-transparent text-[var(--fg-2)] hover:border-input hover:bg-secondary/40'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="customer-cancel-reason"
+                        value={reasonText}
+                        checked={checked}
+                        onChange={() => {
+                          setSelectedCancelReason(reasonText);
+                          setCancelReasonError(null);
+                        }}
+                        className="h-3.5 w-3.5 shrink-0 accent-primary"
+                      />
+                      <span>{reasonText}</span>
+                    </label>
+                  );
+                })}
+
+                <label
+                  className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-[12.5px] transition-colors ${
+                    selectedCancelReason === OTHER_CANCEL_REASON_VALUE
+                      ? 'border-primary bg-secondary font-medium text-foreground'
+                      : 'border-border bg-transparent text-[var(--fg-2)] hover:border-input hover:bg-secondary/40'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="customer-cancel-reason"
+                    value={OTHER_CANCEL_REASON_VALUE}
+                    checked={selectedCancelReason === OTHER_CANCEL_REASON_VALUE}
+                    onChange={() => {
+                      setSelectedCancelReason(OTHER_CANCEL_REASON_VALUE);
+                      setCancelReasonError(null);
+                    }}
+                    className="h-3.5 w-3.5 shrink-0 accent-primary"
+                  />
+                  <span>Lý do khác</span>
+                </label>
+              </fieldset>
+
+              {selectedCancelReason === OTHER_CANCEL_REASON_VALUE && (
+                <div>
+                  <label className="field-label" htmlFor="cust-cancel-other">
+                    Nhập lý do hủy đơn (bắt buộc)
+                  </label>
+                  <Textarea
+                    id="cust-cancel-other"
+                    value={customCancelReason}
+                    onChange={(e) => {
+                      setCustomCancelReason(e.target.value);
+                      setCancelReasonError(null);
+                    }}
+                    placeholder="VD: Cần đặt lại với cấu hình mạnh hơn cho công việc..."
+                    rows={2}
+                    maxLength={300}
+                    className="bg-background text-[12.5px]"
+                  />
+                </div>
+              )}
+
+              {cancelReasonError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-[var(--err-soft)] px-3 py-2 text-[12px] text-[var(--err)]"
+                >
+                  {cancelReasonError}
+                </div>
+              )}
+
+              <DialogFooter className="mt-2 gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={cancelOrderMutation.isPending}
+                  onClick={() => {
+                    setCancelOrderTarget(null);
+                    setCancelReasonError(null);
+                  }}
+                >
+                  Quay lại
+                </Button>
+                <Button
+                  type="submit"
+                  variant="destructive"
+                  disabled={cancelOrderMutation.isPending}
+                >
+                  {cancelOrderMutation.isPending ? 'Đang hủy đơn...' : 'Xác nhận hủy đơn'}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <PrintableDocumentDialog document={printDoc} onClose={() => setPrintDoc(null)} />
 
       {/* Shared Confirm AlertDialog (BR-010) */}
       <Dialog open={Boolean(confirmAction)} onOpenChange={(o) => !o && setConfirmAction(null)}>

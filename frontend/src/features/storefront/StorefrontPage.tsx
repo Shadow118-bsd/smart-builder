@@ -1,9 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Search, SlidersHorizontal } from 'lucide-react';
+import { Heart, Search, SlidersHorizontal, Star } from 'lucide-react';
 import { apiRequest, ApiClientError } from '../../lib/api-client';
 import { formatVnd, getSlotGroup, partSpecLine, resolvePartImageUrl } from '../../lib/format';
-import type { ComponentCategory, ComponentItem, SlotGroup } from '../../lib/types';
+import type {
+  ComponentCategory,
+  ComponentItem,
+  ComponentReviewSummaryItem,
+  SlotGroup,
+} from '../../lib/types';
 import { useAppStore } from '../../stores/app-store';
 import { ProductDetailDialog } from '../../components/ProductDetailDialog';
 import { Button } from '@/components/ui/button';
@@ -34,7 +39,15 @@ const STOREFRONT_CATS_BY_TIER: Record<SlotGroup, Array<{ id: ComponentCategory; 
 
 export function StorefrontPage() {
   const queryClient = useQueryClient();
-  const { putWorkbenchPart, setActivePage, showToast } = useAppStore();
+  const {
+    user,
+    deepLinkPartId,
+    setDeepLinkPartId,
+    setAuthModalOpen,
+    putWorkbenchPart,
+    setActivePage,
+    showToast,
+  } = useAppStore();
 
   const [tierFilter, setTierFilter] = useState<'ALL' | SlotGroup>('ALL');
   const [catFilter, setCatFilter] = useState<'ALL' | ComponentCategory>('ALL');
@@ -60,6 +73,65 @@ export function StorefrontPage() {
     staleTime: 20_000,
   });
 
+  const reviewsSummaryQuery = useQuery({
+    queryKey: ['reviews-summary'],
+    queryFn: ({ signal }) =>
+      apiRequest<{ summaries: Record<string, ComponentReviewSummaryItem> }>('/reviews/summary', {
+        signal,
+      }),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const wishlistQuery = useQuery({
+    queryKey: ['wishlist', user?.id],
+    queryFn: ({ signal }) => apiRequest<{ componentIds: string[] }>('/wishlist', { signal }),
+    enabled: Boolean(user),
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const toggleWishlistMutation = useMutation({
+    mutationFn: ({ componentId, liked }: { componentId: string; liked: boolean }) =>
+      apiRequest(`/wishlist/${componentId}`, {
+        method: liked ? 'DELETE' : 'POST',
+      }),
+    onSuccess: (_, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['wishlist'] });
+      showToast(vars.liked ? 'Đã bỏ khỏi danh sách yêu thích' : 'Đã lưu vào danh sách yêu thích');
+    },
+    onError: (err) =>
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể cập nhật yêu thích'),
+  });
+
+  const wishlistedSet = useMemo(
+    () => new Set(wishlistQuery.data?.componentIds ?? []),
+    [wishlistQuery.data?.componentIds],
+  );
+
+  const reviewSummaries = reviewsSummaryQuery.data?.summaries ?? {};
+
+  function handleToggleWishlist(part: ComponentItem) {
+    if (!user) {
+      setAuthModalOpen(true);
+      showToast('Vui lòng đăng nhập để lưu sản phẩm yêu thích');
+      return;
+    }
+    toggleWishlistMutation.mutate({
+      componentId: part.id,
+      liked: wishlistedSet.has(part.id),
+    });
+  }
+
+  function handleOpenDetail(part: ComponentItem) {
+    setDetailPart(part);
+  }
+
+  function handleCloseDetail() {
+    setDetailPart(null);
+    if (deepLinkPartId) setDeepLinkPartId(null);
+  }
+
   const addCartMutation = useMutation({
     mutationFn: ({ componentId, quantity = 1 }: { componentId: string; quantity?: number }) =>
       apiRequest('/cart/items', {
@@ -80,6 +152,15 @@ export function StorefrontPage() {
   });
 
   const allItems = data?.items ?? [];
+
+  useEffect(() => {
+    if (!deepLinkPartId || allItems.length === 0) return;
+    const found = allItems.find((item) => item.id === deepLinkPartId);
+    if (found) {
+      setDetailPart(found);
+      setDeepLinkPartId(null);
+    }
+  }, [deepLinkPartId, allItems, setDeepLinkPartId]);
 
   const tierCounts = useMemo(() => {
     const counts: Record<SlotGroup, number> = { CORE: 0, EXPANSION: 0, PERIPHERAL: 0 };
@@ -350,40 +431,63 @@ export function StorefrontPage() {
           {filteredItems.map((part) => {
             const added = recentlyAddedId === part.id;
             const outOfStock = part.stockQuantity <= 0;
+            const liked = wishlistedSet.has(part.id);
+            const rating = reviewSummaries[part.id];
 
             return (
               <article key={part.id} className="group flex flex-col">
-                <button
-                  type="button"
-                  onClick={() => setDetailPart(part)}
-                  className="relative mb-4 flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl border border-border/60 bg-[var(--img-backdrop)] p-4 transition-colors duration-200"
-                >
-                  {outOfStock && (
-                    <span className="pointer-events-none absolute top-2.5 left-2.5 z-10 rounded-md bg-[var(--err-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--err)]">
-                      Tạm hết hàng
-                    </span>
-                  )}
-                  <img
-                    src={resolvePartImageUrl(part.imageUrl)}
-                    alt={part.name}
-                    loading="lazy"
-                    className={`part-cutout-img max-h-full max-w-full object-contain transition-transform duration-300 ${
-                      outOfStock ? 'opacity-55 grayscale-[30%]' : 'group-hover:scale-[1.04]'
+                <div className="relative mb-4">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenDetail(part)}
+                    className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl border border-border/60 bg-[var(--img-backdrop)] p-4 transition-colors duration-200"
+                  >
+                    {outOfStock && (
+                      <span className="pointer-events-none absolute top-2.5 left-2.5 z-10 rounded-md bg-[var(--err-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--err)]">
+                        Tạm hết hàng
+                      </span>
+                    )}
+                    <img
+                      src={resolvePartImageUrl(part.imageUrl)}
+                      alt={part.name}
+                      loading="lazy"
+                      className={`part-cutout-img max-h-full max-w-full object-contain transition-transform duration-300 ${
+                        outOfStock ? 'opacity-55 grayscale-[30%]' : 'group-hover:scale-[1.04]'
+                      }`}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={liked ? `Bỏ yêu thích ${part.name}` : `Yêu thích ${part.name}`}
+                    onClick={() => handleToggleWishlist(part)}
+                    className={`absolute top-2.5 right-2.5 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-card/90 backdrop-blur-sm transition-colors ${
+                      liked
+                        ? 'text-[var(--err)]'
+                        : 'text-muted-foreground opacity-85 hover:text-foreground hover:opacity-100'
                     }`}
-                  />
-                </button>
+                  >
+                    <Heart size={13} className={liked ? 'fill-current' : ''} />
+                  </button>
+                </div>
 
                 <button
                   type="button"
-                  onClick={() => setDetailPart(part)}
+                  onClick={() => handleOpenDetail(part)}
                   className="border-0 bg-transparent p-0 text-left text-[15px] font-semibold tracking-[-0.015em] text-foreground hover:underline"
                 >
                   {part.name}
                 </button>
 
-                <p className="mt-1 mb-2.5 text-[12.5px] text-muted-foreground">
-                  {partSpecLine(part)}
-                </p>
+                <div className="mt-1 mb-2.5 flex items-center justify-between gap-2 text-[12.5px] text-muted-foreground">
+                  <p className="m-0 truncate">{partSpecLine(part)}</p>
+                  {rating && rating.reviewCount > 0 && (
+                    <span className="mono inline-flex shrink-0 items-center gap-0.5 text-[11.5px] font-medium text-foreground">
+                      <Star size={11} className="fill-current text-[var(--warn)]" />
+                      <span>{rating.averageRating.toFixed(1)}</span>
+                      <span className="text-muted-foreground">({rating.reviewCount})</span>
+                    </span>
+                  )}
+                </div>
 
                 <div className="mt-auto flex items-center justify-between pt-1">
                   <span className="mono text-[14.5px] font-semibold text-foreground">
@@ -419,9 +523,11 @@ export function StorefrontPage() {
 
       <ProductDetailDialog
         part={detailPart}
-        onClose={() => setDetailPart(null)}
+        onClose={handleCloseDetail}
         context="storefront"
         addingToCart={addCartMutation.isPending}
+        isWishlisted={detailPart ? wishlistedSet.has(detailPart.id) : false}
+        onToggleWishlist={handleToggleWishlist}
         onAddToCart={(part, quantity) =>
           addCartMutation.mutate({ componentId: part.id, quantity })
         }

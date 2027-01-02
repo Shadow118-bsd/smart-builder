@@ -62,9 +62,10 @@ export class SepayAdapter {
 
   verifyWebhookApiKey(authHeader: string | undefined): boolean {
     if (!env.SEPAY_API_KEY || !authHeader) return false;
-    const prefix = 'Apikey ';
-    if (!authHeader.startsWith(prefix)) return false;
-    const provided = authHeader.slice(prefix.length).trim();
+    const match = authHeader.trim().match(/^apikey\s+(.+)$/i);
+    if (!match) return false;
+    const provided = match[1]!.trim();
+    if (!provided) return false;
     const a = Buffer.from(provided, 'utf8');
     const b = Buffer.from(env.SEPAY_API_KEY, 'utf8');
     if (a.length !== b.length) return false;
@@ -105,7 +106,12 @@ export class SepayAdapter {
       for (const tx of parsed.data.transactions) {
         const amount = Math.round(Number(tx.amount_in));
         const content = (tx.transaction_content ?? '').toUpperCase();
-        if (content.includes(normalizedCode) && amount >= expectedAmountVnd) {
+        if (
+          Number.isFinite(amount) &&
+          amount > 0 &&
+          content.includes(normalizedCode) &&
+          amount >= expectedAmountVnd
+        ) {
           return {
             sepayTransactionId: String(tx.id),
             amountVnd: amount,

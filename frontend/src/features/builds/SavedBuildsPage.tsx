@@ -5,6 +5,7 @@ import {
   Check,
   Cpu,
   GitCompare,
+  Printer,
   RefreshCw,
   ShoppingCart,
   Trash2,
@@ -32,6 +33,10 @@ import { useAppStore } from '../../stores/app-store';
 import { PartThumbSm } from '../../components/ProductThumb';
 import { StatusPill } from '../../components/StatusPill';
 import { RadarScoreChart } from '../../components/RadarScoreChart';
+import {
+  PrintableDocumentDialog,
+  type PrintableDocumentPayload,
+} from '../../components/PrintableDocumentDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -78,6 +83,7 @@ export function SavedBuildsPage() {
   } = useAppStore();
 
   const [detailItemId, setDetailItemId] = useState<string | null>(null);
+  const [printDoc, setPrintDoc] = useState<PrintableDocumentPayload | null>(null);
   const [editName, setEditName] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [revalidatedByBuildId, setRevalidatedByBuildId] = useState<
@@ -632,6 +638,29 @@ export function SavedBuildsPage() {
                     type="button"
                     size="sm"
                     variant="outline"
+                    onClick={() =>
+                      setPrintDoc({
+                        kind: 'quote',
+                        title: detailItem.customName,
+                        subtitle: detailItem.notes ?? `Định hướng: ${OBJECTIVE_LABELS[detailItem.build.objectivePolicy]}`,
+                        createdAt: detailItem.updatedAt,
+                        rows: detailItem.build.slots.map((s) => ({
+                          category: s.category,
+                          name: s.name,
+                          quantity: s.quantity ?? 1,
+                          unitPriceVnd: s.priceVnd,
+                        })),
+                        totalVnd: detailItem.build.totalPriceVnd,
+                      })
+                    }
+                  >
+                    <Printer size={13} />
+                    <span>In báo giá</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
                     onClick={() => {
                       setDetailItemId(null);
                       cloneBuildToWorkbench(detailItem.build, allPartsQuery.data?.items ?? []);
@@ -853,6 +882,8 @@ export function SavedBuildsPage() {
           ) : null}
         </DialogContent>
       </Dialog>
+
+      <PrintableDocumentDialog document={printDoc} onClose={() => setPrintDoc(null)} />
     </div>
   );
 }

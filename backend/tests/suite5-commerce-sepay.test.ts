@@ -4,7 +4,7 @@ import { SignJWT } from 'jose';
 import type { PrismaClient } from '@prisma/client';
 import type { BuildHistoryPort } from '../src/modules/buildHistory/contracts/index.js';
 import type { CatalogQueryPort, InventoryPort } from '../src/modules/catalog/contracts/index.js';
-import { CommerceService, SepayAdapter } from '../src/modules/commerce/index.js';
+import { CommerceService, SepayAdapter, expireOverdueVietQrOrders } from '../src/modules/commerce/index.js';
 import { createApp } from '../src/app.js';
 import { ConflictAppError } from '../src/shared/errors/app-error.js';
 import { env } from '../src/shared/infrastructure/env.js';
@@ -584,5 +584,413 @@ describe('Suite 5: Commerce ACID Stock, Export Revalidate & SePay Idempotency', 
     expect(res.order.totalAmountVnd).toBe(3_000_000);
     expect(reserved).toEqual([{ componentId: 'ram-1', quantity: 2 }]);
     expect(deletedIds).toEqual(['ci-buy']);
+  });
+
+  it('hardens SePay webhook: ignores outgoing transfers, mismatched accounts, underpayments, COD orders, already-paid & in-tx cancelled race', async () => {
+    const prevKey = env.SEPAY_API_KEY;
+    const prevAcc = env.SEPAY_ACCOUNT_NUMBER;
+    const prevBank = env.SEPAY_BANK_CODE;
+    try {
+      env.SEPAY_API_KEY = 'strict-webhook-secret';
+      env.SEPAY_ACCOUNT_NUMBER = '0123456789';
+      env.SEPAY_BANK_CODE = 'MBBank';
+
+      const adapter = new SepayAdapter();
+      // Case-insensitive Apikey prefix, rejects Bearer/wrong/empty
+      expect(adapter.verifyWebhookApiKey('Apikey strict-webhook-secret')).toBe(true);
+      expect(adapter.verifyWebhookApiKey('apikey strict-webhook-secret')).toBe(true);
+      expect(adapter.verifyWebhookApiKey('Bearer strict-webhook-secret')).toBe(false);
+      expect(adapter.verifyWebhookApiKey(undefined)).toBe(false);
+
+      // Build VietQR URL check
+      const qrUrl = adapter.buildVietQrUrl('SPCB11223344', 15_500_000);
+      expect(qrUrl).toContain('acc=0123456789');
+      expect(qrUrl).toContain('bank=MBBank');
+      expect(qrUrl).toContain('amount=15500000');
+      expect(qrUrl).toContain('des=SPCB11223344');
+
+      let currentOrder: Record<string, unknown> | null = {
+        id: 'ord-wh-1',
+        orderCode: 'SPCB11223344',
+        totalAmountVnd: 15_500_000,
+        paymentMethod: 'BANK_TRANSFER_SEPAY',
+        paymentStatus: 'UNPAID',
+        orderStatus: 'PENDING_CONFIRMATION',
+      };
+      let txOrderStatus: string = 'PENDING_CONFIRMATION';
+      let txPaymentStatus: string = 'UNPAID';
+      const createdTxs: Array<Record<string, unknown>> = [];
+      const orderUpdates: Array<Record<string, unknown>> = [];
+
+      const prismaWh = {
+        order: {
+          findUnique: async () => currentOrder,
+        },
+        $transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
+          const tx = {
+            order: {
+              findUnique: async () => ({
+                id: 'ord-wh-1',
+                orderStatus: txOrderStatus,
+                paymentStatus: txPaymentStatus,
+              }),
+              update: async ({ data }: { data: Record<string, unknown> }) => {
+                orderUpdates.push(data);
+                if (typeof data.paymentStatus === 'string') txPaymentStatus = data.paymentStatus;
+                if (typeof data.orderStatus === 'string') txOrderStatus = data.orderStatus;
+                return data;
+              },
+            },
+            paymentTransaction: {
+              create: async ({ data }: { data: Record<string, unknown> }) => {
+                createdTxs.push(data);
+                return data;
+              },
+            },
+            orderStatusHistory: {
+              create: async () => ({}),
+            },
+          };
+          return fn(tx);
+        },
+      } as unknown as PrismaClient;
+
+      const commerce = new CommerceService(
+        prismaWh,
+        {} as CatalogQueryPort,
+        {} as InventoryPort,
+        {} as BuildHistoryPort,
+        adapter,
+      );
+
+      // 1) Outgoing transfer (e.g. refund) must be ignored
+      const outRes = await commerce.handleSepayWebhook({
+        id: 101,
+        content: 'Hoan tien SPCB11223344',
+        transferType: 'out',
+        accountNumber: '0123456789',
+        transferAmount: 15_500_000,
+      });
+      expect(outRes).toEqual({ matched: false, reason: 'IGNORED_OUTGOING_TRANSFER' });
+
+      // 2) Wrong receiving bank account must be ignored
+      const wrongAcc = await commerce.handleSepayWebhook({
+        id: 102,
+        content: 'TT SPCB11223344',
+        transferType: 'in',
+        accountNumber: '9999999999',
+        transferAmount: 15_500_000,
+      });
+      expect(wrongAcc).toEqual({ matched: false, reason: 'ACCOUNT_NUMBER_MISMATCH' });
+
+      // 3) Underpayment must be rejected
+      const underpaid = await commerce.handleSepayWebhook({
+        id: 103,
+        content: 'TT SPCB11223344',
+        transferType: 'in',
+        accountNumber: '0123456789',
+        transferAmount: 15_499_999,
+      });
+      expect(underpaid).toEqual({ matched: false, reason: 'AMOUNT_LESS_THAN_ORDER_TOTAL' });
+
+      // 4) COD order must be ignored
+      currentOrder = { ...currentOrder, paymentMethod: 'COD' };
+      const codRes = await commerce.handleSepayWebhook({
+        id: 104,
+        content: 'TT SPCB11223344',
+        transferType: 'in',
+        transferAmount: 15_500_000,
+      });
+      expect(codRes).toEqual({ matched: false, reason: 'NOT_VIETQR_ORDER' });
+
+      // 5) Race condition: outer read saw PENDING_CONFIRMATION, but inside tx order became CANCELLED
+      currentOrder = { ...currentOrder, paymentMethod: 'BANK_TRANSFER_SEPAY', orderStatus: 'PENDING_CONFIRMATION' };
+      txOrderStatus = 'CANCELLED';
+      const raceRes = await commerce.handleSepayWebhook({
+        id: 105,
+        content: 'TT SPCB11223344',
+        transferType: 'in',
+        transferAmount: 15_500_000,
+      });
+      expect(raceRes).toEqual({ matched: false, reason: 'ORDER_CANCELLED' });
+      expect(createdTxs).toHaveLength(0);
+      expect(orderUpdates).toHaveLength(0);
+
+      // 6) Admin already confirmed manually -> webhook marks PAID without reverting orderStatus, and supports fallback `code` field
+      txOrderStatus = 'ASSEMBLING';
+      currentOrder = { ...currentOrder, orderStatus: 'ASSEMBLING', paymentStatus: 'UNPAID' };
+      const lateConfirmRes = await commerce.handleSepayWebhook({
+        id: 106,
+        content: 'Chuyen khoan mua PC',
+        code: 'SPCB11223344',
+        transferType: 'in',
+        accountNumber: '0123456789',
+        transferAmount: 15_500_000,
+      });
+      expect(lateConfirmRes).toEqual({ matched: true, duplicate: false, orderId: 'ord-wh-1' });
+      expect(orderUpdates).toEqual([{ paymentStatus: 'PAID' }]);
+
+      // 7) Already PAID order ignores second transfer idempotently
+      currentOrder = { ...currentOrder, paymentStatus: 'PAID' };
+      const secondTransfer = await commerce.handleSepayWebhook({
+        id: 107,
+        content: 'TT SPCB11223344 lan 2',
+        transferType: 'in',
+        transferAmount: 15_500_000,
+      });
+      expect(secondTransfer).toEqual({ matched: true, duplicate: true, orderId: 'ord-wh-1' });
+      expect(createdTxs).toHaveLength(1);
+
+      // 8) HTTP endpoint /api/webhooks/sepay rejects invalid key with 401
+      const app = createApp({ prisma: prismaWh });
+      const badAuth = await request(app)
+        .post('/api/webhooks/sepay')
+        .set('Authorization', 'Apikey wrong-secret')
+        .send({ id: 200, content: 'SPCB11223344', transferAmount: 15_500_000 });
+      expect(badAuth.status).toBe(401);
+    } finally {
+      env.SEPAY_API_KEY = prevKey;
+      env.SEPAY_ACCOUNT_NUMBER = prevAcc;
+      env.SEPAY_BANK_CODE = prevBank;
+    }
+  });
+
+  it('prevents cross-user Idempotency-Key leakage, validates phone/address, settles COD payment on DELIVERED & guards concurrent cancel race', async () => {
+    // 1) Cross-user Idempotency-Key IDOR guard
+    const prismaIdem = {
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          idempotencyKey: {
+            create: async () => {
+              throw { code: 'P2002' };
+            },
+          },
+        }),
+      idempotencyKey: {
+        findUnique: async () => ({
+          key: 'shared-idem-key-1234',
+          userId: 'user-victim',
+          status: 'COMPLETED',
+          responseJson: JSON.stringify({ id: 'ord-victim', orderCode: 'SPCBVICTIM1' }),
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    const commerceIdem = new CommerceService(
+      prismaIdem,
+      {} as CatalogQueryPort,
+      {} as InventoryPort,
+      {} as BuildHistoryPort,
+    );
+    await expect(
+      commerceIdem.createOrder('user-attacker', 'shared-idem-key-1234', {
+        shippingAddress: '123 Lê Lợi, Q1',
+        phone: '0909123456',
+        paymentMethod: 'COD',
+      }),
+    ).rejects.toMatchObject({ code: 'IDEMPOTENCY_KEY_CONFLICT' });
+
+    // 2) HTTP phone/address validation on POST /api/orders
+    const app = createApp({ prisma: prismaIdem });
+    const userJwt = await makeRoleJwt('user-a', 'USER');
+    const badPhone = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${userJwt}`)
+      .set('Idempotency-Key', 'valid-idem-key-9999')
+      .send({
+        shippingAddress: '123 Nguyễn Huệ, TP.HCM',
+        phone: 'not-a-phone',
+        paymentMethod: 'COD',
+      });
+    expect(badPhone.status).toBe(400);
+
+    // 3) COD automatically transitions paymentStatus -> PAID on DELIVERED (customer confirm & admin)
+    const codState = {
+      id: 'ord-cod-1',
+      orderCode: 'SPCBCOD0001',
+      userId: 'user-a',
+      paymentMethod: 'COD' as const,
+      paymentStatus: 'UNPAID' as 'UNPAID' | 'PAID',
+      orderStatus: 'SHIPPING' as 'SHIPPING' | 'DELIVERED' | 'CANCELLED' | 'ASSEMBLING',
+      totalAmountVnd: 12_000_000,
+      items: [],
+      paymentTransactions: [],
+      statusHistories: [],
+    };
+    const releaseSpy = vi.fn(async () => {});
+    let allowCancelClaim = false;
+
+    const prismaCod = {
+      order: {
+        findUnique: async () => ({ ...codState }),
+      },
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          order: {
+            updateMany: async ({
+              where,
+              data,
+            }: {
+              where: { orderStatus?: unknown };
+              data: Partial<typeof codState>;
+            }) => {
+              if (where.orderStatus && typeof where.orderStatus === 'object' && !allowCancelClaim) {
+                return { count: 0 };
+              }
+              Object.assign(codState, data);
+              return { count: 1 };
+            },
+            findUniqueOrThrow: async () => ({ ...codState }),
+          },
+          orderStatusHistory: { create: async () => ({}) },
+        }),
+    } as unknown as PrismaClient;
+
+    const commerceCod = new CommerceService(
+      prismaCod,
+      {} as CatalogQueryPort,
+      { reserveStockAtomic: async () => {}, releaseStock: releaseSpy },
+      {} as BuildHistoryPort,
+    );
+
+    const owner = { id: 'user-a', email: 'a@smartpc.example', fullName: 'A', role: 'USER' as const };
+    const delivered = await commerceCod.confirmDelivery(owner, codState.id);
+    expect(delivered.orderStatus).toBe('DELIVERED');
+    expect(delivered.paymentStatus).toBe('PAID');
+
+    // 4) Concurrent cancel race: updateMany returns 0 -> throws 409 and NEVER calls releaseStock
+    codState.orderStatus = 'ASSEMBLING';
+    allowCancelClaim = false;
+    await expect(commerceCod.cancelOrder(owner, codState.id, 'Đổi ý')).rejects.toMatchObject({
+      code: 'ORDER_CANNOT_CANCEL',
+    });
+    expect(releaseSpy).not.toHaveBeenCalled();
+
+    // 5) pollPaymentStatus never calls SePay for CANCELLED or COD orders; calls & marks PAID for pending VietQR
+    const sepayMock = {
+      getPublicBankInfo: () => ({ bankCode: 'MBBank', accountNumber: '0123', accountName: 'SHOP', configured: true }),
+      buildVietQrUrl: () => null,
+      verifyWebhookApiKey: () => false,
+      findMatchingIncomingTransaction: vi.fn(async () => ({
+        sepayTransactionId: 'poll-tx-1',
+        amountVnd: 12_000_000,
+        rawContent: 'SPCBPOLL001',
+      })),
+    } as unknown as SepayAdapter;
+
+    let polledOrder = {
+      id: 'ord-poll-1',
+      orderCode: 'SPCBPOLL001',
+      userId: 'user-a',
+      paymentMethod: 'BANK_TRANSFER_SEPAY' as const,
+      paymentStatus: 'UNPAID' as 'UNPAID' | 'PAID',
+      orderStatus: 'CANCELLED' as 'CANCELLED' | 'PENDING_CONFIRMATION' | 'CONFIRMED',
+      totalAmountVnd: 12_000_000,
+      items: [],
+      paymentTransactions: [],
+      statusHistories: [],
+    };
+    const prismaPoll = {
+      order: { findUnique: async () => ({ ...polledOrder }) },
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          order: {
+            findUnique: async () => ({ ...polledOrder }),
+            update: async ({ data }: { data: Partial<typeof polledOrder> }) => {
+              Object.assign(polledOrder, data);
+              return polledOrder;
+            },
+          },
+          paymentTransaction: { create: async () => ({}) },
+          orderStatusHistory: { create: async () => ({}) },
+        }),
+    } as unknown as PrismaClient;
+
+    const commercePoll = new CommerceService(
+      prismaPoll,
+      {} as CatalogQueryPort,
+      {} as InventoryPort,
+      {} as BuildHistoryPort,
+      sepayMock,
+    );
+
+    await commercePoll.pollPaymentStatus(owner, polledOrder.id);
+    expect(sepayMock.findMatchingIncomingTransaction).not.toHaveBeenCalled();
+
+    polledOrder.orderStatus = 'PENDING_CONFIRMATION';
+    const paidByPoll = await commercePoll.pollPaymentStatus(owner, polledOrder.id);
+    expect(sepayMock.findMatchingIncomingTransaction).toHaveBeenCalledTimes(1);
+    expect(paidByPoll.paymentStatus).toBe('PAID');
+    expect(paidByPoll.orderStatus).toBe('CONFIRMED');
+  });
+
+  it('guards simulate-paid against COD orders, CANCELLED orders & production mode, and expires overdue VietQR orders atomically', async () => {
+    // 1) simulate-paid rejects COD orders with 400
+    const codOrder = {
+      id: 'ord-sim-cod',
+      orderCode: 'SPCBSIMCOD1',
+      userId: 'user-sim',
+      paymentMethod: 'COD',
+      paymentStatus: 'UNPAID',
+      orderStatus: 'PENDING_CONFIRMATION',
+      totalAmountVnd: 5_000_000,
+      items: [],
+      paymentTransactions: [],
+      statusHistories: [],
+    };
+    const prismaSim = {
+      order: { findUnique: async () => codOrder },
+    } as unknown as PrismaClient;
+
+    const app = createApp({ prisma: prismaSim });
+    const jwt = await makeRoleJwt('user-sim', 'USER');
+    const simCodRes = await request(app)
+      .post('/api/orders/ord-sim-cod/simulate-paid')
+      .set('Authorization', `Bearer ${jwt}`);
+    expect(simCodRes.status).toBe(400);
+
+    // 2) expireOverdueVietQrOrders cancels overdue unpaid orders & skips orders just paid concurrently
+    const releasedOrderIds: string[] = [];
+    const createdHistories: string[] = [];
+    const prismaWorker = {
+      order: {
+        findMany: async () => [
+          { id: 'ord-exp-1', orderCode: 'SPCBEXP0001', totalAmountVnd: 9_000_000, createdAt: new Date(0) },
+          { id: 'ord-just-paid', orderCode: 'SPCBPAID001', totalAmountVnd: 9_000_000, createdAt: new Date(0) },
+        ],
+      },
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          order: {
+            updateMany: async ({ where }: { where: { id: string } }) => ({
+              count: where.id === 'ord-exp-1' ? 1 : 0,
+            }),
+          },
+          orderStatusHistory: {
+            create: async ({ data }: { data: { orderId: string } }) => {
+              createdHistories.push(data.orderId);
+            },
+          },
+        }),
+    } as unknown as PrismaClient;
+
+    const workerRes = await expireOverdueVietQrOrders(
+      prismaWorker,
+      {
+        reserveStockAtomic: async () => {},
+        releaseStock: async (_tx, orderId) => {
+          releasedOrderIds.push(orderId);
+        },
+      },
+      undefined,
+      { ttlMinutes: 10, now: new Date() },
+    );
+
+    expect(workerRes.checkedCount).toBe(2);
+    expect(workerRes.expiredOrderIds).toEqual(['ord-exp-1']);
+    expect(workerRes.skippedOrderIds).toEqual(['ord-just-paid']);
+    expect(workerRes.failedOrderIds).toEqual([]);
+    expect(releasedOrderIds).toEqual(['ord-exp-1']);
+    expect(createdHistories).toEqual(['ord-exp-1']);
   });
 });

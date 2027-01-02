@@ -15,10 +15,20 @@ export type PageTab =
   | 'workbench'
   | 'compare'
   | 'saved'
+  | 'wishlist'
   | 'cart'
   | 'admin';
-export type AdminSection = 'overview' | 'inventory' | 'workloads' | 'orders';
+export type AdminSection =
+  | 'overview'
+  | 'inventory'
+  | 'workloads'
+  | 'orders'
+  | 'transactions'
+  | 'vouchers'
+  | 'users'
+  | 'audit';
 export type ThemeMode = 'dark' | 'light';
+export type PolicyTopicKey = 'warranty' | 'returns' | 'shipping' | 'privacy';
 
 export interface AuthUser {
   id: string;
@@ -67,6 +77,8 @@ interface AppState {
   workbenchPeripherals: ComponentItem[];
   workbenchActiveTier: SlotGroup;
   configuratorPreset: ConfiguratorPreset | null;
+  policyDialogTopic: PolicyTopicKey | null;
+  deepLinkPartId: string | null;
   toastMessage: string | null;
 
   toggleTheme: () => void;
@@ -74,11 +86,15 @@ interface AppState {
   setCartTab: (tab: 'cart' | 'orders') => void;
   openOrdersPage: () => void;
   setAdminSection: (section: AdminSection) => void;
+  setPolicyDialogTopic: (topic: PolicyTopicKey | null) => void;
+  setDeepLinkPartId: (partId: string | null) => void;
+  openStorefrontPart: (partId: string) => void;
   toggleSidebar: () => void;
   setChatOpen: (open: boolean) => void;
   setAuthModalOpen: (open: boolean) => void;
   setProfileModalOpen: (open: boolean) => void;
   setAuth: (token: string, user: AuthUser, rememberMe?: boolean) => void;
+  syncAuthUser: (serverUser: AuthUser) => void;
   updateUserProfile: (patch: Partial<Pick<AuthUser, 'fullName' | 'phone' | 'defaultAddress'>>) => void;
   logout: () => void;
   setActiveBuild: (buildId: string | null) => void;
@@ -113,6 +129,12 @@ const storedTheme: ThemeMode =
 interface StoredAuthPayload {
   token: string;
   user: AuthUser;
+}
+
+function clearAdminUrlIfNeeded() {
+  if (typeof window !== 'undefined' && /^\/admin(\/|$)/i.test(window.location.pathname)) {
+    window.history.replaceState(null, '', '/');
+  }
 }
 
 function readStoredAuth(): StoredAuthPayload | null {
@@ -195,6 +217,8 @@ export const useAppStore = create<AppState>((set) => ({
   workbenchPeripherals: [],
   workbenchActiveTier: 'CORE',
   configuratorPreset: null,
+  policyDialogTopic: null,
+  deepLinkPartId: null,
   toastMessage: null,
 
   toggleTheme: () =>
@@ -206,10 +230,26 @@ export const useAppStore = create<AppState>((set) => ({
       syncHtmlTheme(next);
       return { theme: next };
     }),
-  setActivePage: (activePage) => set({ activePage }),
+  setActivePage: (activePage) =>
+    set((s) => {
+      if (activePage === 'admin' && s.user?.role !== 'ADMIN') {
+        clearAdminUrlIfNeeded();
+        return {
+          activePage: s.activePage === 'admin' ? 'home' : s.activePage,
+          toastMessage: 'Chỉ Quản trị viên mới có quyền truy cập trang Quản trị',
+        };
+      }
+      if (activePage !== 'admin') {
+        clearAdminUrlIfNeeded();
+      }
+      return { activePage };
+    }),
   setCartTab: (cartTab) => set({ cartTab }),
   openOrdersPage: () => set({ activePage: 'cart', cartTab: 'orders' }),
   setAdminSection: (adminSection) => set({ adminSection }),
+  setPolicyDialogTopic: (policyDialogTopic) => set({ policyDialogTopic }),
+  setDeepLinkPartId: (deepLinkPartId) => set({ deepLinkPartId }),
+  openStorefrontPart: (partId) => set({ activePage: 'storefront', deepLinkPartId: partId }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setChatOpen: (chatOpen) => set({ chatOpen }),
   setAuthModalOpen: (authModalOpen) => set({ authModalOpen }),
@@ -230,12 +270,46 @@ export const useAppStore = create<AppState>((set) => ({
         window.localStorage.removeItem('spcb_auth');
       }
     }
-    set({
+    if (normalizedUser.role !== 'ADMIN') {
+      clearAdminUrlIfNeeded();
+    }
+    set((s) => ({
       token,
       user: normalizedUser,
       authModalOpen: false,
-    });
+      activePage: s.activePage === 'admin' && normalizedUser.role !== 'ADMIN' ? 'home' : s.activePage,
+    }));
   },
+  syncAuthUser: (serverUser) =>
+    set((s) => {
+      const normalizedUser: AuthUser = {
+        ...serverUser,
+        phone: serverUser.phone ?? s.user?.phone ?? '0909 123 456',
+        defaultAddress:
+          serverUser.defaultAddress ?? s.user?.defaultAddress ?? '268 Lý Thường Kiệt, Quận 10, TP.HCM',
+      };
+      if (typeof window !== 'undefined' && s.token) {
+        const payload = JSON.stringify({ token: s.token, user: normalizedUser });
+        if (window.localStorage.getItem('spcb_auth') !== null) {
+          window.localStorage.setItem('spcb_auth', payload);
+        } else if (window.sessionStorage.getItem('spcb_auth') !== null) {
+          window.sessionStorage.setItem('spcb_auth', payload);
+        }
+      }
+      const deniedAdmin = s.activePage === 'admin' && normalizedUser.role !== 'ADMIN';
+      if (normalizedUser.role !== 'ADMIN') {
+        clearAdminUrlIfNeeded();
+      }
+      return {
+        user: normalizedUser,
+        ...(deniedAdmin
+          ? {
+              activePage: 'home' as PageTab,
+              toastMessage: 'Chỉ Quản trị viên mới có quyền truy cập trang Quản trị',
+            }
+          : {}),
+      };
+    }),
   updateUserProfile: (patch) =>
     set((s) => ({
       user: s.user ? { ...s.user, ...patch } : null,
@@ -245,7 +319,13 @@ export const useAppStore = create<AppState>((set) => ({
       window.localStorage.removeItem('spcb_auth');
       window.sessionStorage.removeItem('spcb_auth');
     }
-    set({ token: null, user: null, profileModalOpen: false });
+    clearAdminUrlIfNeeded();
+    set((s) => ({
+      token: null,
+      user: null,
+      profileModalOpen: false,
+      activePage: s.activePage === 'admin' ? 'home' : s.activePage,
+    }));
   },
   setActiveBuild: (activeBuildId) => set({ activeBuildId }),
   setRecentBuilds: (recentBuilds) =>

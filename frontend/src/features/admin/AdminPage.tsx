@@ -5,6 +5,7 @@ import {
   Download,
   Wand2,
   Plus,
+  Printer,
   Search,
   Pencil,
   Eye,
@@ -18,6 +19,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { apiRequest, ApiClientError } from '../../lib/api-client';
+import { downloadCsvFile } from '../../lib/csv-export';
 import {
   CATEGORY_SHORT,
   defaultImageUrlForCategory,
@@ -31,7 +33,15 @@ import type { ComponentCategory, ComponentItem, OrderView, SlotGroup } from '../
 import { useAppStore } from '../../stores/app-store';
 import { StatusPill } from '../../components/StatusPill';
 import { PartThumbSm } from '../../components/ProductThumb';
+import {
+  PrintableDocumentDialog,
+  type PrintableDocumentPayload,
+} from '../../components/PrintableDocumentDialog';
 import { AdminWorkloadsSection } from './AdminWorkloadsSection';
+import { AdminUsersSection } from './AdminUsersSection';
+import { AdminVouchersSection } from './AdminVouchersSection';
+import { AdminTransactionsSection } from './AdminTransactionsSection';
+import { AdminAuditLogsSection } from './AdminAuditLogsSection';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -429,6 +439,7 @@ export function AdminPage() {
   const [editIsEcc, setEditIsEcc] = useState(false);
   const [softDeleteTarget, setSoftDeleteTarget] = useState<ComponentItem | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [printDoc, setPrintDoc] = useState<PrintableDocumentPayload | null>(null);
   const [shipCarrier, setShipCarrier] = useState<string>(SHIPPING_CARRIERS[0]);
   const [shipTrackingCode, setShipTrackingCode] = useState('');
   const [shipEta, setShipEta] = useState('2–3 ngày làm việc');
@@ -470,13 +481,13 @@ export function AdminPage() {
 
   const ordersQuery = useQuery({
     queryKey: ['admin-orders'],
-    queryFn: ({ signal }) => apiRequest<{ items: OrderView[] }>('/orders', { signal }),
+    queryFn: ({ signal }) => apiRequest<{ items: OrderView[] }>('/admin/orders', { signal }),
     enabled: isAdmin,
   });
 
   const orderDetailQuery = useQuery({
     queryKey: ['admin-order-detail', selectedOrderId],
-    queryFn: ({ signal }) => apiRequest<OrderView>(`/orders/${selectedOrderId}`, { signal }),
+    queryFn: ({ signal }) => apiRequest<OrderView>(`/admin/orders/${selectedOrderId}`, { signal }),
     enabled: isAdmin && Boolean(selectedOrderId),
   });
 
@@ -642,6 +653,7 @@ export function AdminPage() {
     onSuccess: (updated) => {
       void queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
       void queryClient.invalidateQueries({ queryKey: ['admin-order-detail'] });
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
       if (updated.orderStatus === 'CANCELLED') {
         void queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
         void queryClient.invalidateQueries({ queryKey: ['catalog'] });
@@ -776,6 +788,61 @@ export function AdminPage() {
   const pendingOrdersCount = allOrders.filter((o) => o.orderStatus === 'PENDING_CONFIRMATION').length;
   const activeOrders = allOrders.filter((o) => o.orderStatus !== 'CANCELLED');
   const activeOrdersRevenue = activeOrders.reduce((sum, o) => sum + o.totalAmountVnd, 0);
+
+  const topSellingProducts = useMemo(() => {
+    const map = new Map<string, { name: string; category: string; qty: number; revenueVnd: number }>();
+    for (const ord of activeOrders) {
+      for (const item of ord.items) {
+        const prev = map.get(item.componentId) ?? {
+          name: item.componentNameSnapshot,
+          category: item.categorySnapshot,
+          qty: 0,
+          revenueVnd: 0,
+        };
+        prev.qty += item.quantity;
+        prev.revenueVnd += item.unitPriceVnd * item.quantity;
+        map.set(item.componentId, prev);
+      }
+    }
+    return [...map.values()].sort((a, b) => b.revenueVnd - a.revenueVnd).slice(0, 5);
+  }, [activeOrders]);
+
+  function handleExportOrdersCsv() {
+    downloadCsvFile(
+      `spc-don-hang-${new Date().toISOString().slice(0, 10)}.csv`,
+      [
+        'Mã đơn',
+        'Ngày đặt',
+        'SĐT',
+        'Địa chỉ giao hàng',
+        'Phương thức',
+        'Thanh toán',
+        'Trạng thái đơn',
+        'Hoàn tiền',
+        'Mã giảm giá',
+        'Giảm giá (VND)',
+        'Phí ship (VND)',
+        'Tổng thanh toán (VND)',
+        'Vận đơn',
+      ],
+      filteredOrders.map((o) => [
+        o.orderCode,
+        new Date(o.createdAt).toLocaleString('vi-VN'),
+        o.phone,
+        o.shippingAddress,
+        o.paymentMethod,
+        friendlyPaymentStatus(o.paymentStatus, o.paymentMethod).label,
+        friendlyOrderStatus(o.orderStatus).label,
+        o.refundStatus ?? 'NONE',
+        o.voucherCode ?? '',
+        o.discountVnd ?? 0,
+        o.shippingFeeVnd ?? 0,
+        o.totalAmountVnd,
+        o.trackingCode ? `${o.carrier ?? ''} ${o.trackingCode}`.trim() : '',
+      ]),
+    );
+    showToast(`Đã xuất ${filteredOrders.length} đơn hàng ra file CSV`);
+  }
   const avgOrderValue = activeOrders.length > 0 ? Math.round(activeOrdersRevenue / activeOrders.length) : 0;
 
   const revenueSeries = useMemo(
@@ -922,6 +989,10 @@ export function AdminPage() {
               ['inventory', 'Kho linh kiện'],
               ['workloads', 'Nhu cầu (Workloads)'],
               ['orders', 'Đơn hàng'],
+              ['transactions', 'Đối soát & Bảo hành'],
+              ['vouchers', 'Mã giảm giá'],
+              ['users', 'Khách hàng'],
+              ['audit', 'Nhật ký'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -1153,6 +1224,36 @@ export function AdminPage() {
               </Table>
             )}
           </div>
+
+          {topSellingProducts.length > 0 && (
+            <div className="rounded-[14px] bg-card p-5">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="m-0 text-[15px] font-semibold text-foreground">
+                    Top linh kiện bán chạy
+                  </h2>
+                  <div className="text-[12px] text-muted-foreground">
+                    Tổng hợp theo doanh thu từ các đơn hàng hiệu lực
+                  </div>
+                </div>
+              </div>
+              <div className="divide-y divide-border/70 border-t border-border/70 text-[12.5px]">
+                {topSellingProducts.map((p, idx) => (
+                  <div key={`${p.name}-${idx}`} className="flex items-center justify-between gap-3 py-2.5">
+                    <div className="min-w-0">
+                      <span className="mono mr-2 text-muted-foreground">#{idx + 1}</span>
+                      <span className="font-medium text-foreground">{p.name}</span>
+                      <span className="ml-2 text-[11px] text-muted-foreground">({p.category})</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-4">
+                      <span className="mono text-muted-foreground">SL: {p.qty}</span>
+                      <span className="mono font-semibold text-foreground">{formatVnd(p.revenueVnd)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1441,7 +1542,18 @@ export function AdminPage() {
                 Đồng bộ trực tiếp với tab <strong>Đơn hàng của tôi</strong> của khách hàng.
               </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={filteredOrders.length === 0}
+                onClick={handleExportOrdersCsv}
+                className="h-[30px] rounded-full px-3 text-[12px]"
+              >
+                <Download size={12} aria-hidden="true" />
+                <span>Xuất CSV</span>
+              </Button>
               {ORDER_STATUS_TABS.map((tab) => {
                 const active = orderStatusFilter === tab.id;
                 const count =
@@ -1568,6 +1680,17 @@ export function AdminPage() {
                             <Eye size={12} aria-hidden="true" />
                             <span>Chi tiết</span>
                           </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            title="In phiếu đơn hàng"
+                            aria-label={`In phiếu đơn ${ord.orderCode}`}
+                            className="h-7 w-7 rounded-full p-0 text-xs"
+                            onClick={() => setPrintDoc({ kind: 'invoice', order: ord })}
+                          >
+                            <Printer size={12} aria-hidden="true" />
+                          </Button>
                           {ord.orderStatus === 'PENDING_CONFIRMATION' && (
                             <Button
                               type="button"
@@ -1629,6 +1752,34 @@ export function AdminPage() {
               </TableBody>
             </Table>
           )}
+        </div>
+      )}
+
+      {/* TAB 5: PAYMENT RECONCILIATION, REFUNDS & RMA */}
+      {adminSection === 'transactions' && (
+        <div className="rounded-[14px] bg-card p-5">
+          <AdminTransactionsSection orders={allOrders} />
+        </div>
+      )}
+
+      {/* TAB 6: VOUCHERS MANAGEMENT */}
+      {adminSection === 'vouchers' && (
+        <div className="rounded-[14px] bg-card p-5">
+          <AdminVouchersSection />
+        </div>
+      )}
+
+      {/* TAB 7: USERS MANAGEMENT */}
+      {adminSection === 'users' && (
+        <div className="rounded-[14px] bg-card p-5">
+          <AdminUsersSection />
+        </div>
+      )}
+
+      {/* TAB 8: SYSTEM AUDIT LOGS */}
+      {adminSection === 'audit' && (
+        <div className="rounded-[14px] bg-card p-5">
+          <AdminAuditLogsSection />
         </div>
       )}
 
@@ -2538,6 +2689,8 @@ export function AdminPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <PrintableDocumentDialog document={printDoc} onClose={() => setPrintDoc(null)} />
     </div>
   );
 }

@@ -150,16 +150,44 @@ async function main() {
     data: { isActive: false },
   });
 
-  await prisma.user.upsert({
+  const demoUser = await prisma.user.upsert({
     where: { email: 'user@smartpc.example' },
     update: {},
     create: {
       email: 'user@smartpc.example',
       fullName: 'Minh Khoa',
+      phone: '0909123456',
+      defaultAddress: '268 Lý Thường Kiệt, Quận 10, TP.HCM',
       passwordHash: hashPassword('UserDemo123!'),
       role: 'USER',
     },
   });
+
+  const existingAddrCount = await prisma.userAddress.count({
+    where: { userId: demoUser.id },
+  });
+  if (existingAddrCount === 0) {
+    await prisma.userAddress.createMany({
+      data: [
+        {
+          userId: demoUser.id,
+          label: 'Nhà riêng',
+          recipientName: 'Minh Khoa',
+          phone: '0909123456',
+          address: '268 Lý Thường Kiệt, Quận 10, TP.HCM',
+          isDefault: true,
+        },
+        {
+          userId: demoUser.id,
+          label: 'Văn phòng',
+          recipientName: 'Minh Khoa',
+          phone: '0909123456',
+          address: '123 Nguyễn Huệ, Quận 1, TP.HCM',
+          isDefault: false,
+        },
+      ],
+    });
+  }
 
   await prisma.user.upsert({
     where: { email: 'admin@smartpc.example' },
@@ -172,8 +200,55 @@ async function main() {
     },
   });
 
+  const nextYear = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+  const seedVouchers = [
+    {
+      code: 'SPC500K',
+      description: 'Giảm 500.000₫ cho đơn cấu hình PC từ 15 triệu',
+      discountType: 'FIXED_AMOUNT' as const,
+      discountValue: 500_000,
+      minOrderVnd: 15_000_000,
+      maxDiscountVnd: null,
+      usageLimit: 200,
+      perUserLimit: 2,
+      expiresAt: nextYear,
+      isActive: true,
+    },
+    {
+      code: 'WELCOME5',
+      description: 'Giảm 5% tối đa 1.000.000₫ cho đơn từ 5 triệu',
+      discountType: 'PERCENT' as const,
+      discountValue: 5,
+      minOrderVnd: 5_000_000,
+      maxDiscountVnd: 1_000_000,
+      usageLimit: 500,
+      perUserLimit: 1,
+      expiresAt: nextYear,
+      isActive: true,
+    },
+    {
+      code: 'LINHKIEN100',
+      description: 'Giảm 100.000₫ khi mua linh kiện từ 2 triệu',
+      discountType: 'FIXED_AMOUNT' as const,
+      discountValue: 100_000,
+      minOrderVnd: 2_000_000,
+      maxDiscountVnd: null,
+      usageLimit: 300,
+      perUserLimit: 3,
+      expiresAt: nextYear,
+      isActive: true,
+    },
+  ];
+  for (const v of seedVouchers) {
+    await prisma.voucher.upsert({
+      where: { code: v.code },
+      update: {},
+      create: v,
+    });
+  }
+
   console.log(
-    `Seeded ${SEED_WORKLOADS.length} workloads, ${ALL_SEED_COMPONENTS.length} official 3-tier components, deactivated ${deactivatedTmp.count} legacy -TMP records, and 2 demo users.`,
+    `Seeded ${SEED_WORKLOADS.length} workloads, ${ALL_SEED_COMPONENTS.length} official 3-tier components, ${seedVouchers.length} vouchers, deactivated ${deactivatedTmp.count} legacy -TMP records, and 2 demo users.`,
   );
 }
 

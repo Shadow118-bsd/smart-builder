@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Eye, EyeOff, Lock, Mail, ShieldCheck, Sparkles, Truck, User, X } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, KeyRound, Lock, Mail, ShieldCheck, Sparkles, Truck, User, X } from 'lucide-react';
 import { apiRequest, ApiClientError } from '../lib/api-client';
 import { useAppStore, type AuthUser } from '../stores/app-store';
 import { Input } from '@/components/ui/input';
@@ -12,30 +12,40 @@ import {
 
 export function AuthModal() {
   const { authModalOpen, setAuthModalOpen, setAuth, showToast } = useAppStore();
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
+  const [resetOtp, setResetOtp] = useState('');
+  const [devPreviewOtp, setDevPreviewOtp] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  function switchMode(next: 'login' | 'register') {
+  function switchMode(next: 'login' | 'register' | 'forgot') {
     setMode(next);
     setError(null);
     setPassword('');
     setConfirmPassword('');
+    setResetStep('request');
+    setResetOtp('');
+    setDevPreviewOtp(null);
     setShowPassword(false);
   }
 
   function handleOpenChange(open: boolean) {
     setAuthModalOpen(open);
     if (!open) {
+      setMode('login');
       setError(null);
       setPassword('');
       setConfirmPassword('');
+      setResetStep('request');
+      setResetOtp('');
+      setDevPreviewOtp(null);
       setShowPassword(false);
     }
   }
@@ -43,6 +53,70 @@ export function AuthModal() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+
+    if (mode === 'forgot') {
+      if (resetStep === 'request') {
+        setLoading(true);
+        try {
+          const res = await apiRequest<{
+            sent: boolean;
+            message: string;
+            devPreviewOtp?: string;
+          }>('/auth/forgot-password', {
+            method: 'POST',
+            body: JSON.stringify({ email: email.trim() }),
+          });
+          setResetStep('confirm');
+          setDevPreviewOtp(res.devPreviewOtp ?? null);
+          showToast(res.message);
+        } catch (err) {
+          setError(
+            err instanceof ApiClientError
+              ? err.message
+              : 'Không thể gửi yêu cầu đặt lại mật khẩu lúc này',
+          );
+        } finally {
+          setLoading(false);
+        }
+        return;
+      }
+
+      if (!/^\d{6}$/.test(resetOtp.trim())) {
+        setError('Vui lòng nhập đủ mã xác thực 6 chữ số');
+        return;
+      }
+      if (password.length < 6) {
+        setError('Mật khẩu mới cần tối thiểu 6 ký tự');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Mật khẩu xác nhận chưa trùng khớp');
+        return;
+      }
+
+      setLoading(true);
+      try {
+        const res = await apiRequest<{ reset: boolean; message: string }>('/auth/reset-password', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: email.trim(),
+            otp: resetOtp.trim(),
+            newPassword: password,
+          }),
+        });
+        showToast(res.message);
+        switchMode('login');
+      } catch (err) {
+        setError(
+          err instanceof ApiClientError
+            ? err.message
+            : 'Không thể đặt lại mật khẩu lúc này',
+        );
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
 
     if (mode === 'register') {
       if (fullName.trim().length < 2) {
@@ -93,54 +167,71 @@ export function AuthModal() {
         showCloseButton={false}
         className="overflow-hidden border-border bg-card p-0 text-card-foreground sm:max-w-[820px]"
       >
-        <div className="grid grid-cols-1 md:h-[500px] md:grid-cols-[1.05fr_0.95fr]">
-          {/* LEFT COLUMN: Direction A Minimalist Form (Equal Height Across Login/Register) */}
+        <div className="grid grid-cols-1 md:h-[540px] md:grid-cols-[1.05fr_0.95fr]">
+          {/* LEFT COLUMN: Direction A Minimalist Form (Fixed Height Across Login/Register/Forgot) */}
           <div className="flex h-full flex-col justify-center px-8 py-6">
             <div className="w-full">
               <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
                 SPC Hardware Studio
               </div>
               <DialogTitle className="mt-1 text-[22px] font-semibold tracking-[-0.02em] text-foreground">
-                {mode === 'login' ? 'Đăng nhập tài khoản' : 'Tạo tài khoản mới'}
+                {mode === 'login'
+                  ? 'Đăng nhập tài khoản'
+                  : mode === 'register'
+                    ? 'Tạo tài khoản mới'
+                    : 'Đặt lại mật khẩu'}
               </DialogTitle>
               <DialogDescription className="sr-only">
                 {mode === 'login'
                   ? 'Đăng nhập vào tài khoản SPC Hardware Studio'
-                  : 'Tạo tài khoản thành viên SPC Hardware Studio'}
+                  : mode === 'register'
+                    ? 'Tạo tài khoản thành viên SPC Hardware Studio'
+                    : 'Khôi phục mật khẩu tài khoản bằng mã xác thực'}
               </DialogDescription>
 
-              <div
-                role="tablist"
-                aria-label="Chế độ tài khoản"
-                className="mt-3.5 grid grid-cols-2 gap-1 rounded-full bg-secondary p-1 text-[12.5px]"
-              >
+              {mode === 'forgot' ? (
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={mode === 'login'}
                   onClick={() => switchMode('login')}
-                  className={`h-8 rounded-full border-0 font-medium transition-colors ${
-                    mode === 'login'
-                      ? 'bg-background text-foreground shadow-[var(--shadow-sm)]'
-                      : 'bg-transparent text-muted-foreground hover:text-foreground'
-                  }`}
+                  className="mt-3 inline-flex items-center gap-1.5 border-0 bg-transparent p-0 text-[12px] font-medium text-muted-foreground hover:text-foreground"
                 >
-                  Đăng nhập
+                  <ArrowLeft size={13} />
+                  <span>Quay lại đăng nhập</span>
                 </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'register'}
-                  onClick={() => switchMode('register')}
-                  className={`h-8 rounded-full border-0 font-medium transition-colors ${
-                    mode === 'register'
-                      ? 'bg-background text-foreground shadow-[var(--shadow-sm)]'
-                      : 'bg-transparent text-muted-foreground hover:text-foreground'
-                  }`}
+              ) : (
+                <div
+                  role="tablist"
+                  aria-label="Chế độ tài khoản"
+                  className="mt-3.5 grid grid-cols-2 gap-1 rounded-full bg-secondary p-1 text-[12.5px]"
                 >
-                  Đăng ký
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === 'login'}
+                    onClick={() => switchMode('login')}
+                    className={`h-8 rounded-full border-0 font-medium transition-colors ${
+                      mode === 'login'
+                        ? 'bg-background text-foreground shadow-[var(--shadow-sm)]'
+                        : 'bg-transparent text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    Đăng nhập
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === 'register'}
+                    onClick={() => switchMode('register')}
+                    className={`h-8 rounded-full border-0 font-medium transition-colors ${
+                      mode === 'register'
+                        ? 'bg-background text-foreground shadow-[var(--shadow-sm)]'
+                        : 'bg-transparent text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    Đăng ký
+                  </button>
+                </div>
+              )}
 
               <form onSubmit={handleSubmit} className="mt-4 space-y-3 text-[13px]">
                 {mode === 'register' && (
@@ -192,52 +283,97 @@ export function AuthModal() {
                   </div>
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-muted-foreground" htmlFor="auth-pw">
-                    Mật khẩu
-                  </label>
-                  <div className="relative">
-                    <Lock
-                      size={14}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
-                    />
-                    <Input
-                      id="auth-pw"
-                      name="password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                      placeholder={mode === 'register' ? 'Tối thiểu 6 ký tự' : 'Nhập mật khẩu'}
-                      className="h-9 rounded-lg border-border bg-secondary pr-9 pl-9 text-[13px]"
-                      minLength={mode === 'register' ? 6 : 1}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      required
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                      className="absolute top-1/2 right-2.5 -translate-y-1/2 border-0 bg-transparent p-1 text-muted-foreground hover:text-foreground"
-                    >
-                      {showPassword ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
-                    </button>
-                  </div>
-                </div>
-
-                {mode === 'login' && (
-                  <label className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-[12px] text-[var(--fg-2)]">
-                    <input
-                      type="checkbox"
-                      checked={rememberMe}
-                      onChange={(e) => setRememberMe(e.target.checked)}
-                      className="h-4 w-4 rounded border border-input bg-background accent-primary"
-                    />
-                    <span>Ghi nhớ đăng nhập</span>
-                  </label>
+                {mode === 'forgot' && resetStep === 'confirm' && (
+                  <>
+                    {devPreviewOtp && (
+                      <div className="rounded-lg border border-border bg-secondary px-3 py-2 text-[12px] text-foreground">
+                        Mã xác thực dùng thử (hiệu lực 15 phút):{' '}
+                        <strong className="code-mono text-[13px]">{devPreviewOtp}</strong>
+                      </div>
+                    )}
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-muted-foreground" htmlFor="auth-otp">
+                        Mã xác thực (6 chữ số)
+                      </label>
+                      <div className="relative">
+                        <KeyRound
+                          size={14}
+                          aria-hidden="true"
+                          className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
+                        />
+                        <Input
+                          id="auth-otp"
+                          name="otp"
+                          inputMode="numeric"
+                          maxLength={6}
+                          placeholder="Nhập mã 6 số"
+                          className="code-mono h-9 rounded-lg border-border bg-secondary pl-9 text-[13px]"
+                          value={resetOtp}
+                          onChange={(e) => setResetOtp(e.target.value)}
+                          required
+                        />
+                      </div>
+                    </div>
+                  </>
                 )}
 
-                {mode === 'register' && (
+                {(mode !== 'forgot' || resetStep === 'confirm') && (
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-muted-foreground" htmlFor="auth-pw">
+                      {mode === 'forgot' ? 'Mật khẩu mới' : 'Mật khẩu'}
+                    </label>
+                    <div className="relative">
+                      <Lock
+                        size={14}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
+                      />
+                      <Input
+                        id="auth-pw"
+                        name="password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                        placeholder={mode === 'login' ? 'Nhập mật khẩu' : 'Tối thiểu 6 ký tự'}
+                        className="h-9 rounded-lg border-border bg-secondary pr-9 pl-9 text-[13px]"
+                        minLength={mode === 'login' ? 1 : 6}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                        className="absolute top-1/2 right-2.5 -translate-y-1/2 border-0 bg-transparent p-1 text-muted-foreground hover:text-foreground"
+                      >
+                        {showPassword ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {mode === 'login' && (
+                  <div className="flex items-center justify-between pt-0.5 text-[12px]">
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--fg-2)]">
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        className="h-4 w-4 rounded border border-input bg-background accent-primary"
+                      />
+                      <span>Ghi nhớ đăng nhập</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => switchMode('forgot')}
+                      className="border-0 bg-transparent p-0 font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                      Quên mật khẩu?
+                    </button>
+                  </div>
+                )}
+
+                {(mode === 'register' || (mode === 'forgot' && resetStep === 'confirm')) && (
                   <div>
                     <label
                       className="mb-1 block text-[12px] font-medium text-muted-foreground"
@@ -285,7 +421,11 @@ export function AuthModal() {
                       ? 'Đang xử lý...'
                       : mode === 'login'
                         ? 'Đăng nhập ngay'
-                        : 'Hoàn tất đăng ký'}
+                        : mode === 'register'
+                          ? 'Hoàn tất đăng ký'
+                          : resetStep === 'request'
+                            ? 'Gửi mã xác thực'
+                            : 'Xác nhận đặt lại mật khẩu'}
                   </button>
                 </div>
               </form>

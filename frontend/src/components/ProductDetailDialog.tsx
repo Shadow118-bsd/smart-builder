@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Minus, Plus, ShoppingCart, Wrench } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Heart, Link2, Minus, Plus, ShoppingCart, Star, Wrench } from 'lucide-react';
+import { apiRequest, ApiClientError } from '../lib/api-client';
 import {
   CATEGORY_LABELS,
   CATEGORY_SHORT,
@@ -8,8 +10,11 @@ import {
   partSpecLine,
   resolvePartImageUrl,
 } from '../lib/format';
-import type { ComponentCategory, ComponentItem } from '../lib/types';
+import type { ComponentCategory, ComponentItem, ProductReviewItem } from '../lib/types';
+import { useAppStore } from '../stores/app-store';
 import { STUDIO_PART_IMAGES } from './ProductThumb';
+import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog,
   DialogContent,
@@ -27,6 +32,8 @@ interface ProductDetailDialogProps {
   onMountInWorkbench?: (part: ComponentItem) => void;
   onBrowseInStockCategory?: (category: ComponentCategory) => void;
   addingToCart?: boolean;
+  isWishlisted?: boolean;
+  onToggleWishlist?: (part: ComponentItem) => void;
 }
 
 export function ProductDetailDialog({
@@ -38,11 +45,73 @@ export function ProductDetailDialog({
   onMountInWorkbench,
   onBrowseInStockCategory,
   addingToCart = false,
+  isWishlisted = false,
+  onToggleWishlist,
 }: ProductDetailDialogProps) {
+  const queryClient = useQueryClient();
+  const { user, showToast } = useAppStore();
   const [qty, setQty] = useState(1);
   const [packOption, setPackOption] = useState<'retail' | 'install'>('retail');
   const [activeGalleryIdx, setActiveGalleryIdx] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState('');
+
+  const reviewsQuery = useQuery({
+    queryKey: ['component-reviews', part?.id, user?.id ?? 'guest'],
+    queryFn: ({ signal }) =>
+      apiRequest<{
+        averageRating: number;
+        reviewCount: number;
+        canReview: boolean;
+        eligibleOrderId: string | null;
+        items: ProductReviewItem[];
+      }>(`/reviews/component/${part!.id}`, { signal }),
+    enabled: Boolean(part?.id),
+    retry: false,
+  });
+
+  const createReviewMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/reviews', {
+        method: 'POST',
+        body: JSON.stringify({
+          componentId: part!.id,
+          ...(reviewsQuery.data?.eligibleOrderId
+            ? { orderId: reviewsQuery.data.eligibleOrderId }
+            : {}),
+          rating: reviewRating,
+          comment: reviewComment.trim(),
+        }),
+      }),
+    onSuccess: () => {
+      setReviewComment('');
+      setReviewRating(5);
+      void queryClient.invalidateQueries({ queryKey: ['component-reviews', part?.id] });
+      void queryClient.invalidateQueries({ queryKey: ['reviews-summary'] });
+      showToast('Cảm ơn bạn đã gửi đánh giá sản phẩm!');
+    },
+    onError: (err) =>
+      showToast(err instanceof ApiClientError ? err.message : 'Không thể gửi đánh giá lúc này'),
+  });
+
+  function handleCopyShareLink() {
+    if (!part || typeof window === 'undefined') return;
+    const url = `${window.location.origin}/storefront?part=${part.id}`;
+    if (navigator.clipboard) {
+      void navigator.clipboard.writeText(url);
+    }
+    showToast('Đã sao chép đường dẫn sản phẩm');
+  }
+
+  function handleSubmitReview(e: FormEvent) {
+    e.preventDefault();
+    if (reviewComment.trim().length < 5) {
+      showToast('Nội dung đánh giá cần tối thiểu 5 ký tự');
+      return;
+    }
+    createReviewMutation.mutate();
+  }
 
   useEffect(() => {
     if (part) {
@@ -129,33 +198,68 @@ export function ProductDetailDialog({
                   </DialogDescription>
                 </DialogHeader>
 
-                {/* Price + Stock Pill (+ Live Compat Pill in Workbench) */}
-                <div className="mt-2.5 mb-4 flex flex-wrap items-center gap-2">
-                  <span className="mono text-[22px] font-bold text-[var(--accent-text)]">
-                    {formatVnd(part.priceVnd)}
-                  </span>
-                  <span
-                    className={`mono rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium ${
-                      part.stockQuantity <= 0
-                        ? 'bg-[var(--err-soft)] text-[var(--err)]'
-                        : part.stockQuantity <= 5
-                          ? 'bg-[var(--warn-soft)] text-[var(--warn)]'
-                          : 'bg-[var(--ok-soft)] text-[var(--ok)]'
-                    }`}
-                  >
-                    {part.stockQuantity > 0 ? `Sẵn kho: ${part.stockQuantity}` : 'Tạm hết hàng'}
-                  </span>
-                  {compatStatus && (
+                {/* Price + Stock Pill (+ Rating + Share/Wishlist) */}
+                <div className="mt-2.5 mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="mono text-[22px] font-bold text-[var(--accent-text)]">
+                      {formatVnd(part.priceVnd)}
+                    </span>
                     <span
-                      className={`rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium ${
-                        compatStatus.ok
-                          ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
-                          : 'bg-[var(--err-soft)] text-[var(--err)]'
+                      className={`mono rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium ${
+                        part.stockQuantity <= 0
+                          ? 'bg-[var(--err-soft)] text-[var(--err)]'
+                          : part.stockQuantity <= 5
+                            ? 'bg-[var(--warn-soft)] text-[var(--warn)]'
+                            : 'bg-[var(--ok-soft)] text-[var(--ok)]'
                       }`}
                     >
-                      {compatStatus.ok ? 'Phù hợp cấu hình đang lắp' : compatStatus.reason}
+                      {part.stockQuantity > 0 ? `Sẵn kho: ${part.stockQuantity}` : 'Tạm hết hàng'}
                     </span>
-                  )}
+                    {(reviewsQuery.data?.reviewCount ?? 0) > 0 && (
+                      <span className="mono inline-flex items-center gap-1 rounded-[6px] bg-secondary px-2 py-0.5 text-[11.5px] font-medium text-foreground">
+                        <Star size={11} className="fill-current text-[var(--warn)]" />
+                        <span>{reviewsQuery.data?.averageRating.toFixed(1)}</span>
+                        <span className="text-muted-foreground">({reviewsQuery.data?.reviewCount})</span>
+                      </span>
+                    )}
+                    {compatStatus && (
+                      <span
+                        className={`rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium ${
+                          compatStatus.ok
+                            ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
+                            : 'bg-[var(--err-soft)] text-[var(--err)]'
+                        }`}
+                      >
+                        {compatStatus.ok ? 'Phù hợp cấu hình đang lắp' : compatStatus.reason}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {onToggleWishlist && (
+                      <button
+                        type="button"
+                        aria-label={isWishlisted ? 'Bỏ khỏi yêu thích' : 'Thêm vào yêu thích'}
+                        onClick={() => onToggleWishlist(part)}
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-full border border-border transition-colors ${
+                          isWishlisted
+                            ? 'bg-[var(--err-soft)] text-[var(--err)]'
+                            : 'bg-transparent text-muted-foreground hover:border-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <Heart size={14} className={isWishlisted ? 'fill-current' : ''} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Sao chép liên kết sản phẩm"
+                      title="Sao chép liên kết sản phẩm"
+                      onClick={handleCopyShareLink}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-transparent text-muted-foreground transition-colors hover:border-foreground hover:text-foreground"
+                    >
+                      <Link2 size={14} />
+                    </button>
+                  </div>
                 </div>
 
                 {/* 3 Hairline Accordions (.po6-acc — Specs ABOVE Packaging) */}
@@ -205,7 +309,86 @@ export function ProductDetailDialog({
                       <span className="hidden text-[15px] text-[var(--accent-text)] group-open:inline">−</span>
                     </summary>
                     <div className="pb-3 text-[12.5px] leading-relaxed text-muted-foreground">
-                      Hàng chính hãng {part.brand} · Bảo hành 36 tháng theo serial, đổi mới trong 15 ngày đầu nếu lỗi nhà sản xuất.
+                      Hàng chính hãng {part.brand} · Bảo hành 36 tháng theo serial, đổi mới trong 30 ngày đầu nếu lỗi nhà sản xuất.
+                    </div>
+                  </details>
+
+                  <details className="group border-b border-border">
+                    <summary className="flex cursor-pointer list-none items-center justify-between py-2.5 text-[13px] font-semibold text-foreground">
+                      <span>
+                        Đánh giá khách hàng ({reviewsQuery.data?.reviewCount ?? 0})
+                      </span>
+                      <span className="text-[15px] text-muted-foreground group-open:hidden">+</span>
+                      <span className="hidden text-[15px] text-[var(--accent-text)] group-open:inline">−</span>
+                    </summary>
+                    <div className="space-y-3 pb-3 text-[12.5px]">
+                      {reviewsQuery.data?.canReview && (
+                        <form onSubmit={handleSubmitReview} className="space-y-2 rounded-lg bg-secondary/60 p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[12px] font-semibold text-foreground">
+                              Viết đánh giá của bạn (đã mua hàng)
+                            </span>
+                            <div className="flex items-center gap-1" role="radiogroup" aria-label="Chọn số sao">
+                              {[1, 2, 3, 4, 5].map((star) => (
+                                <button
+                                  key={star}
+                                  type="button"
+                                  aria-label={`${star} sao`}
+                                  onClick={() => setReviewRating(star)}
+                                  className="border-0 bg-transparent p-0.5"
+                                >
+                                  <Star
+                                    size={14}
+                                    className={
+                                      star <= reviewRating
+                                        ? 'fill-current text-[var(--warn)]'
+                                        : 'text-muted-foreground/40'
+                                    }
+                                  />
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <Textarea
+                            value={reviewComment}
+                            onChange={(e) => setReviewComment(e.target.value)}
+                            placeholder="Chia sẻ trải nghiệm thực tế về sản phẩm này..."
+                            rows={2}
+                            className="bg-background text-[12px]"
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={createReviewMutation.isPending}
+                            className="h-7 rounded-full text-[11.5px]"
+                          >
+                            {createReviewMutation.isPending ? 'Đang gửi...' : 'Gửi đánh giá'}
+                          </Button>
+                        </form>
+                      )}
+
+                      {(reviewsQuery.data?.items ?? []).length === 0 ? (
+                        <div className="text-[12px] text-muted-foreground">
+                          Chưa có đánh giá nào cho sản phẩm này. Khách hàng sau khi nhận hàng thành công có thể gửi đánh giá xác thực.
+                        </div>
+                      ) : (
+                        <div className="max-h-44 space-y-2 overflow-y-auto">
+                          {(reviewsQuery.data?.items ?? []).map((rev) => (
+                            <div key={rev.id} className="border-b border-border/60 pb-2 last:border-b-0">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-foreground">{rev.authorName}</span>
+                                <span className="mono inline-flex items-center gap-0.5 text-[11px] text-[var(--warn)]">
+                                  {'★'.repeat(rev.rating)}
+                                  <span className="ml-1 text-muted-foreground">
+                                    {new Date(rev.createdAt).toLocaleDateString('vi-VN')}
+                                  </span>
+                                </span>
+                              </div>
+                              <p className="mt-0.5 mb-0 text-[12px] text-[var(--fg-2)]">{rev.comment}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </details>
                 </div>

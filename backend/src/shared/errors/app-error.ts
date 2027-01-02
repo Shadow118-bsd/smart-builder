@@ -45,3 +45,13 @@ export class UnprocessableAppError extends AppError {
     super(422, code, message, details);
   }
 }
+
+export class TooManyRequestsAppError extends AppError {
+  constructor(
+    code = 'RATE_LIMIT_EXCEEDED',
+    message = 'Bạn thao tác quá nhanh, vui lòng thử lại sau ít phút',
+    details?: unknown,
+  ) {
+    super(429, code, message, details);
+  }
+}

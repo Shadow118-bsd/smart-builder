@@ -1,9 +1,9 @@
 # BẢNG THEO DÕI TIẾN ĐỘ & THAY ĐỔI — MEMBER 1 (NHÁNH `Khoi`)
 
 > **Phạm vi chính (Member 1):** `auth`, `requirement`, `aiAssistant`, `commerce` (Backend + Frontend + Tests).  
-> **Mở rộng & Đồng bộ nhóm:** Nâng cấp nút **Gợi ý tối ưu thông minh (3 nhánh)** tại `WorkbenchPage.tsx`, nâng cấp **Dashboard Tổng quan & Đơn hàng Admin**, Cache Solver + xử lý lỗi `422`, và đã merge đầy đủ code mới nhất từ `origin/Huy` (`5ee3604` + `c7b9b47`).  
+> **Mở rộng & Đồng bộ nhóm:** Đã đồng bộ mới nhất từ `origin/Develop` (`4a5934f`), nâng cấp hoàn chỉnh luồng **Thương mại điện tử Clean Architecture 4 tầng**, bảo mật **Admin RBAC & URL Guard**, gia cố thanh toán **VietQR/SePay & COD**, hộp thoại **lý do hủy đơn kiểu Shopee/TikTok**, **tách bạch hoàn toàn Đơn hàng cá nhân vs Quản lý đơn hàng Admin**, giữ nguyên 100% phần `aiAssistant` của thành viên phụ trách AI.  
 > **Nhánh Git:** `Khoi` (tracking `origin/Khoi`)  
-> **Cập nhật lần cuối:** `2026-12-21`
+> **Cập nhật lần cuối:** `2027-01-03`
 
 ---
 
@@ -56,36 +56,71 @@
   - Gộp đầy đủ 10 test trong `suite5-commerce-sepay.test.ts` (API 6 trạng thái/SePay + test concurrent cart adds) và đồng bộ assertion R4 trong `suite6-upgrade.test.ts`, xóa `installedQuantity` cũ ở `WorkbenchPage.tsx`.
   - **Kiểm thử sau merge:** Backend `typecheck` 0 lỗi, **83/83 tests PASS**; Frontend `typecheck` 0 lỗi, **26/26 tests PASS**, `vite build` **PASS**; Live smoke test toàn bộ API (`3001`) + Frontend (`5173`) hoạt động ổn định.
 
+### 1.7. Hoàn thiện Thương mại điện tử Clean Architecture 4 tầng, Bảo mật RBAC, Thanh toán & Tách bạch Đơn hàng (`2027-01-03`, trên nền `origin/Develop` `4a5934f`)
+> **Lưu ý cho thành viên khác & AI đọc code:** Toàn bộ thư mục `backend/src/modules/aiAssistant/` giữ nguyên bản của `origin/Develop` (`4a5934f`), không sửa đổi để tránh xung đột với thành viên phụ trách AI tư vấn.
+
+- **Kiến trúc Backend Clean Architecture 4 tầng (`domain` / `application` / `infrastructure` / `presentation` + `contracts` + Composition Root tại `app.ts`):**
+  - **5 module nghiệp vụ mới:**
+    - `modules/promotions`: Mã giảm giá / Voucher (`GET /api/vouchers/public`, `POST /api/vouchers/validate`, CRUD Admin `/api/vouchers/admin`), giữ & hoàn lượt dùng Voucher atomic trong `$transaction` khi đặt/hủy đơn.
+    - `modules/reviews`: Đánh giá sản phẩm chỉ cho **khách đã mua và nhận hàng thành công** (`OrderVerificationPort`), tổng hợp điểm sao theo sản phẩm, Admin ẩn/hiện đánh giá vi phạm.
+    - `modules/wishlist`: Danh sách sản phẩm yêu thích (`GET/POST/DELETE /api/wishlist`).
+    - `modules/notifications`: Thông báo in-app tự động khi đặt đơn, cập nhật trạng thái giao hàng, hoàn tiền, duyệt RMA (`GET /api/notifications`, đánh dấu đã đọc).
+    - `modules/audit`: Tra cứu nhật ký hệ thống (`GET /api/admin/audit-logs`, chỉ `ADMIN`).
+  - **Nâng cấp `modules/auth` & Bảo mật:**
+    - Quên mật khẩu (`POST /api/auth/forgot-password`, `POST /api/auth/reset-password`) với token băm SHA-256 hết hạn 15 phút (`PasswordResetPolicy`).
+    - Sổ địa chỉ nhận hàng nhiều địa chỉ (`GET/POST/PATCH/DELETE /api/auth/addresses`, đánh dấu mặc định).
+    - Quản trị tài khoản người dùng (`GET /api/auth/admin/users`, `PATCH /api/auth/admin/users/:id/lock`) + middleware toàn cục `createAccountLockGuard` chặn ngay tài khoản bị khóa (`403 ACCOUNT_LOCKED`) và chặn tự khóa chính mình/Admin khác.
+    - `shared/http/rate-limit.middleware.ts`: Sliding-window rate limiter chống spam cho đăng nhập, quên mật khẩu, tạo đơn hàng.
+  - **Nâng cấp `modules/commerce` (Thanh toán, Phí ship, Hoàn tiền, RMA & Tách bạch quyền sở hữu đơn):**
+    - Gia cố thanh toán **VietQR / SePay & COD**: chuẩn hóa SĐT VN & địa chỉ, tính phí vận chuyển theo khu vực & ngưỡng miễn phí (`shipping-policy.ts`, `POST /api/orders/shipping-quote`), bắt buộc đồng ý điều khoản (`acceptedTerms`), hoàn kho + hoàn voucher atomic khi hủy/hết hạn VietQR 10 phút (`vietqr-expiry.worker.ts`), trạng thái hoàn tiền (`REFUND_PENDING` → `REFUNDED`, `PATCH /api/admin/orders/:id/refund`), đối soát giao dịch (`GET /api/admin/orders/transactions`).
+    - Quy trình Bảo hành / Đổi trả **RMA** (`POST/GET /api/orders/:id/rma`, `GET/PATCH /api/admin/orders/rma`, `refund-rma.policy.ts`).
+    - Bắt buộc nhập lý do khi khách hủy đơn (`CancelOrderSchema`, tối thiểu 3 ký tự).
+    - **Tách bạch hoàn toàn Đơn hàng cá nhân vs Quản lý đơn hàng Admin (Fix lỗi Admin thấy & bấm "Mua lại" đơn khách khác):**
+      - `GET /api/orders` (`listOrders`) **luôn lọc `where: { userId: actor.id }`** cho mọi vai trò kể cả `ADMIN` — chỉ trả về đơn cá nhân của người đang đăng nhập.
+      - Thêm `GET /api/admin/orders` & `GET /api/admin/orders/:id` (`requireAuth + requireRole('ADMIN')`) dành riêng cho Trang Quản trị.
+      - Chuẩn hóa 1 hàm kiểm tra chủ sở hữu duy nhất `getOwnedOrder(actor, orderId)` (**không miễn trừ `ADMIN`**) cho mọi thao tác người mua (`reorderToCart`, `createRmaRequest`, `confirmDelivery`, `cancelOrder`, `simulate-paid`) → trả `403 FORBIDDEN` nếu Admin cố thao tác trên đơn khách khác.
+  - **Cơ sở dữ liệu (`prisma/schema.prisma`, `prisma/seed.ts`):** Thêm các bảng `UserAddress`, `PasswordResetToken`, `Voucher`, `VoucherUsage`, `ProductReview`, `WishlistItem`, `Notification`, `ReturnRequest`, trường `isLocked` trên `User` và các trường giảm giá/phí ship/hoàn tiền trên `Order`; seed thêm 3 voucher mẫu (`WELCOME5`, `SPC500K`, `LINHKIEN100`) và sổ địa chỉ mẫu.
+
+- **Giao diện Frontend (UI đồng bộ theme hiện tại, không phá cấu trúc cũ):**
+  - **Bảo vệ URL & Phân quyền Admin (`App.tsx`, `app-store.ts`, `url-router.ts`):** Đồng bộ URL sạch (`/cart`, `/orders`, `/wishlist`, `/admin/...`), chặn truy cập trực tiếp `/admin` khi chưa đăng nhập, đăng nhập tài khoản `USER`, sửa giả `localStorage` hoặc hết hạn JWT (tự xác thực qua `/api/auth/me` và đẩy về `/`).
+  - **Trải nghiệm cửa hàng & tài khoản:** Thêm `SiteFooter`, `PolicyDialog` (Điều khoản, Bảo hành, Đổi trả, Bảo mật), `ErrorBoundary`, `NotificationBell`, `PrintableDocumentDialog` (In phiếu báo giá tại Configurator/Workbench/SavedBuilds và In hóa đơn tại Cart/Admin), `WishlistPage`, luồng Quên mật khẩu (`AuthModal.tsx`), Sổ địa chỉ (`ProfileModal.tsx`), đánh giá sao & tim yêu thích (`StorefrontPage.tsx`, `ProductDetailDialog.tsx`).
+  - **Giỏ hàng, Thanh toán & Đơn hàng (`CartCheckoutPage.tsx`):**
+    - Chọn nhanh địa chỉ bằng **1 Combobox duy nhất** (bỏ dòng placeholder không hợp lệ, tự động điền địa chỉ mặc định).
+    - Áp dụng Voucher, xem phí vận chuyển tự động, checkbox đồng ý điều khoản, mở lại màn VietQR từ *Đơn hàng của tôi* với đồng hồ đếm ngược thời gian thực còn lại.
+    - Hộp thoại **chọn lý do hủy đơn kiểu Shopee/TikTok** (danh sách lý do có sẵn + *Lý do khác* bắt buộc ≥ 5 ký tự).
+    - Nút *Mua lại*, *Bảo hành / Đổi trả (RMA)*, *In hóa đơn*, huy hiệu trạng thái hoàn tiền; khi đăng nhập `ADMIN` hiển thị rõ phạm vi *"đơn hàng cá nhân"* kèm nút nhảy nhanh **"Mở Quản trị → Đơn hàng"**, đồng bộ invalidate cache `['orders']` ↔ `['admin-orders']`.
+  - **Mở rộng Trang Quản trị (`AdminPage.tsx` + 4 màn hình con):** Chuyển nguồn đơn sang `/admin/orders` & `/admin/orders/:id` (tuyệt đối không có nút *Mua lại*), xuất CSV (`csv-export.ts`), bổ sung 4 mục mới: `AdminTransactionsSection` (Đối soát SePay, xác nhận hoàn tiền & duyệt RMA), `AdminVouchersSection` (Quản lý mã giảm giá), `AdminUsersSection` (Quản lý khách hàng & khóa/mở tài khoản), `AdminAuditLogsSection` (Nhật ký hệ thống).
+  - **Tiện ích chạy dự án (`start-fresh.bat`):** Reset sạch DB PostgreSQL Docker mới (an toàn không tắt Docker Desktop), đợi `healthy`, chạy `prisma generate`, `prisma db push`, `db:seed`, xác minh bảng `users`, rồi bật Backend + Frontend có báo lỗi rõ từng bước.
+
 ---
 
-## 2. Bảng tổng hợp File Thêm / Sửa / Xóa
+## 2. Bảng tổng hợp File Thêm / Sửa / Xóa (Đợt `2027-01-03`)
 
-| Thao tác | File | Mô tả thay đổi |
+| Thao tác | File / Thư mục | Mô tả thay đổi |
 | :---: | :--- | :--- |
-| **Sửa** | `backend/src/modules/auth/application/auth.service.ts` | `GET/PATCH /api/auth/me`, đổi mật khẩu, ẩn `passwordHash` |
-| **Sửa** | `backend/src/modules/auth/presentation/auth.routes.ts` | Route `PATCH /api/auth/me` với Zod strict DTO |
-| **Thêm** | `backend/src/modules/aiAssistant/domain/requirement-state.ts` | Multi-Slot NLP, Adaptive Interview 3 câu, `sanitizeCustomerCopy` |
-| **Thêm** | `backend/src/modules/aiAssistant/application/conversation.service.ts` | Lưu trữ `ConversationContext` + `requirementStateJson` |
-| **Sửa** | `backend/src/modules/aiAssistant/*` | Cập nhật 15 danh mục 3 tầng, `useIgpu`, Hybrid Chat routes |
-| **Thêm** | `backend/src/modules/commerce/domain/order-lifecycle.ts` | Luật chuyển tiếp 6 trạng thái, bắt buộc vận đơn, chặn hủy sau `SHIPPING` |
-| **Sửa** | `backend/src/modules/commerce/application/commerce.service.ts` | Gộp giỏ Guest→User, `selectedCartItemIds`, 6 trạng thái, chặn webhook đơn hủy |
-| **Sửa** | `backend/src/modules/commerce/presentation/commerce.routes.ts` | Truyền `sessionToken` khi login, `PATCH /api/admin/orders/:id/status`, `confirm-delivery` |
-| **Sửa** | `backend/src/modules/optimization/domain/optimization-solver.ts` | Trả `422 NO_CATALOG_SOLUTION` khi `pinnedSlots` không khớp `useIgpu` |
-| **Sửa** | `backend/src/modules/requirement/presentation/recommendations.routes.ts` | Cache kết quả Solver 15s theo `catalogFingerprint` |
-| **Sửa** | `frontend/src/features/admin/AdminPage.tsx` | Tổng quan (`Xem chi tiết →` sắp hết hàng + Biểu đồ doanh thu lọc ngày thật); Đơn hàng (Combobox 4 ĐVVC + nút `Hủy & Hoàn kho` ngoài bảng + Dialog bắt buộc lý do) |
-| **Sửa** | `frontend/src/features/commerce/CartCheckoutPage.tsx` | Selective checkout, VietQR polling 5s, 6 trạng thái + Timeline + nút trong Dialog chi tiết |
-| **Sửa** | `frontend/src/features/configurator/ConfiguratorPage.tsx` | Nối Hybrid Chat, `AlertDialog` gỡ chip ràng buộc & reset hội thoại |
-| **Sửa** | `frontend/src/components/ProfileModal.tsx` | Nối thật `GET/PATCH /api/auth/me` đồng bộ Checkout |
-| **Sửa** | `frontend/src/features/workbench/WorkbenchPage.tsx` | Gợi ý tối ưu 3 nhánh + Fallback `422` + gộp Compatibility từ `origin/Huy` |
-| **Sửa** | `backend/tests/suite2`, `suite3`, `suite4`, `suite5` | Bổ sung test `pinnedSlots 422`, Hybrid Chat, Profile API, gộp giỏ, selective checkout, 6 trạng thái |
-| **Thêm** | `frontend/src/testing/member1-flows.test.tsx` | 6 test phủ Profile, Cart/Orders 6 trạng thái, Configurator, Admin Orders (combobox + cancel ngoài bảng), Admin Overview (low-stock + date range) |
-| **Thêm** | `frontend/src/testing/workbench-autosuggest.test.tsx` | 4 test phủ TH1, TH2, TH3 + Fallback `422` + lỗi `500` |
-| **Thêm** | `start-dev.bat` | Script khởi động nhanh Postgres + Backend + Frontend trên Windows |
-| **Thêm** | `docs/member1/member1_tracking.md` & `member1_demo_and_test.md` | Tài liệu theo dõi thay đổi & hướng dẫn test/demo chi tiết |
+| **Sửa** | `backend/prisma/schema.prisma`, `backend/prisma/seed.ts` | Thêm bảng Voucher, Review, Wishlist, Notification, RMA, UserAddress, PasswordResetToken, trường hoàn tiền/khóa tài khoản & dữ liệu seed |
+| **Sửa** | `backend/src/app.ts`, `backend/src/main.ts` | Composition Root nối 5 module mới, `createAccountLockGuard`, truyền Voucher & Notification vào VietQR worker |
+| **Thêm** | `backend/src/modules/promotions/*`, `reviews/*`, `wishlist/*`, `notifications/*`, `audit/*` | 5 module nghiệp vụ thương mại điện tử theo Clean Architecture 4 tầng |
+| **Thêm/Sửa** | `backend/src/modules/auth/*`, `backend/src/shared/http/auth.middleware.ts`, `rate-limit.middleware.ts`, `app-error.ts` | Quên mật khẩu, Sổ địa chỉ, Quản lý & khóa user, AccountLockGuard, Rate Limiter |
+| **Thêm/Sửa** | `backend/src/modules/commerce/*` | Phí ship, Voucher, RMA, Hoàn tiền, đối soát SePay, tách `GET /api/orders` (cá nhân) vs `GET /api/admin/orders` (quản trị) & `getOwnedOrder` |
+| **Thêm/Sửa** | `frontend/src/app/App.tsx`, `lib/url-router.ts`, `lib/csv-export.ts`, `lib/types.ts`, `stores/app-store.ts`, `styles/tokens.css` | Routing URL, bảo vệ `/admin`, xuất CSV, DTO e-commerce & tokens |
+| **Thêm/Sửa** | `frontend/src/components/{AuthModal,ProfileModal,ProductDetailDialog,ErrorBoundary,NotificationBell,PolicyDialog,PrintableDocumentDialog,SiteFooter}.tsx` | Quên mật khẩu, Sổ địa chỉ, Đánh giá/Wishlist, Chuông thông báo, Chính sách, In báo giá/hóa đơn, Footer |
+| **Thêm/Sửa** | `frontend/src/features/commerce/CartCheckoutPage.tsx`, `storefront/StorefrontPage.tsx`, `wishlist/WishlistPage.tsx`, `configurator/ConfiguratorPage.tsx`, `workbench/WorkbenchPage.tsx`, `builds/SavedBuildsPage.tsx` | Checkout 1 combobox địa chỉ, Voucher, phí ship, VietQR, hủy đơn kiểu Shopee/TikTok, RMA, Mua lại, In báo giá, Wishlist |
+| **Thêm/Sửa** | `frontend/src/features/admin/{AdminPage,AdminVouchersSection,AdminUsersSection,AdminTransactionsSection,AdminAuditLogsSection}.tsx` | Chuyển `/admin/orders`, đối soát/hoàn tiền/RMA, quản lý Voucher, Users, Audit Logs |
+| **Thêm/Sửa** | `backend/tests/suite5-commerce-sepay.test.ts`, `suite9-ecommerce-full.test.ts`, `frontend/src/testing/{member1-flows,payment-flows,ecommerce-full}.test.tsx` | Phủ toàn diện thanh toán, e-commerce 4 tầng, hủy đơn bắt buộc lý do, Admin URL guard & tách bạch đơn cá nhân/quản trị |
+| **Thêm** | `start-fresh.bat` | Script chạy sạch DB Docker mới + Backend + Frontend trên Windows |
 
 ---
 
-## 3. Kết quả kiểm thử sau khi gộp `origin/Huy` (Verified — 0 lỗi)
-- **Backend:** `npm.cmd run typecheck` (`0` lỗi) · `npm.cmd test` (**7/7 files, 82/82 tests PASS**).
-- **Frontend:** `npm.cmd run typecheck` (`0` lỗi) · `npm.cmd test` (**3/3 files, 23/23 tests PASS**) · `npm.cmd run build` (**PASS**).
-- **Server chạy thật (`localhost:3001` & `localhost:5173`):** `GET /health` (`ok`), `54` linh kiện ảnh `.webp`, `5` workloads, Login & Solver `VERIFIED` đều hoạt động bình thường.
+## 3. Kết quả kiểm thử mới nhất (`2027-01-03` — 100% PASS)
+- **Backend:**
+  - `npm.cmd run check:arch`: **PASS** (`84` files scanned, `0` violations).
+  - `npm.cmd run typecheck` & `npm.cmd run build`: **PASS** (`0` lỗi).
+  - `npm.cmd test` (`vitest run`): **10/10 files — 116/116 tests PASS**.
+- **Frontend:**
+  - `npm.cmd run typecheck` & `npm.cmd run build`: **PASS** (`0` lỗi).
+  - `npm.cmd test` (`vitest run`): **6/6 files — 48/48 tests PASS**.
+- **Live HTTP Smoke Test (`localhost:3001` + PostgreSQL thật):**
+  - `USER` gọi `GET /api/orders` → chỉ đơn của User (`4`); gọi `GET /api/admin/orders` → **`403 FORBIDDEN`**.
+  - `ADMIN` gọi `GET /api/orders` → chỉ đơn cá nhân của Admin (`1`); gọi `GET /api/admin/orders` → toàn bộ đơn hệ thống (`5`).
+  - `ADMIN` thử `POST /api/orders/:id/reorder` hoặc `/cancel` trên đơn khách khác → **`403 FORBIDDEN`**.

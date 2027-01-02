@@ -271,6 +271,27 @@ export interface SepayBankInfo {
   configured: boolean;
 }
 
+export interface RmaRequestItem {
+  id: string;
+  orderId: string;
+  userId: string;
+  type: 'RETURN_REFUND' | 'WARRANTY';
+  reason: string;
+  description: string;
+  status: 'REQUESTED' | 'APPROVED' | 'REJECTED' | 'COMPLETED';
+  adminNote?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  order?: {
+    id: string;
+    orderCode: string;
+    totalAmountVnd: number;
+    shippingAddress: string;
+    phone: string;
+    paymentMethod: 'COD' | 'BANK_TRANSFER_SEPAY';
+  };
+}
+
 export interface OrderView {
   id: string;
   orderCode: string;
@@ -289,7 +310,14 @@ export interface OrderView {
     | 'SHIPPING'
     | 'DELIVERED'
     | 'CANCELLED';
+  subtotalVnd?: number | null;
+  discountVnd?: number;
+  shippingFeeVnd?: number;
+  voucherCode?: string | null;
   totalAmountVnd: number;
+  refundStatus?: 'NONE' | 'REFUND_PENDING' | 'REFUNDED';
+  refundedAt?: string | null;
+  refundNote?: string | null;
   vietQrUrl: string | null;
   sepayBankInfo?: SepayBankInfo;
   createdAt: string;
@@ -303,6 +331,131 @@ export interface OrderView {
     unitPriceVnd: number;
   }>;
   statusHistories?: OrderStatusHistoryItem[];
+  returnRequests?: RmaRequestItem[];
+}
+
+export interface UserAddressItem {
+  id: string;
+  userId: string;
+  label: string;
+  recipientName: string;
+  phone: string;
+  address: string;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VoucherItem {
+  id: string;
+  code: string;
+  description: string;
+  discountType: 'PERCENT' | 'FIXED_AMOUNT';
+  discountValue: number;
+  minOrderVnd: number;
+  maxDiscountVnd: number | null;
+  usageLimit: number;
+  usedCount: number;
+  perUserLimit: number;
+  startsAt: string;
+  expiresAt: string | null;
+  isActive: boolean;
+}
+
+export interface VoucherValidationResult {
+  voucherId: string;
+  code: string;
+  description: string;
+  discountType: 'PERCENT' | 'FIXED_AMOUNT';
+  discountValue: number;
+  discountVnd: number;
+}
+
+export interface ShippingQuoteView {
+  feeVnd: number;
+  isFree: boolean;
+  reason: string;
+}
+
+export interface ProductReviewItem {
+  id: string;
+  componentId: string;
+  userId: string;
+  orderId: string;
+  authorName: string;
+  rating: number;
+  comment: string;
+  isHidden: boolean;
+  createdAt: string;
+}
+
+export interface ComponentReviewSummaryItem {
+  componentId: string;
+  averageRating: number;
+  reviewCount: number;
+}
+
+export interface WishlistEntryView {
+  id: string;
+  componentId: string;
+  createdAt: string;
+  component: ComponentItem;
+}
+
+export interface NotificationItem {
+  id: string;
+  userId: string;
+  type: string;
+  title: string;
+  message: string;
+  linkPage: string | null;
+  linkId: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface AdminUserItem {
+  id: string;
+  email: string;
+  fullName: string;
+  phone: string | null;
+  defaultAddress: string | null;
+  role: 'USER' | 'ADMIN';
+  isLocked: boolean;
+  createdAt: string;
+  orderCount: number;
+  totalSpentVnd: number;
+  lastOrderAt: string | null;
+}
+
+export interface PaymentTransactionAdminView {
+  id: string;
+  sepayTransactionId: string;
+  orderId: string;
+  orderCode: string;
+  orderTotalVnd: number;
+  amountVnd: number;
+  differenceVnd: number;
+  referenceCode: string | null;
+  rawContent: string;
+  provider: string;
+  orderStatus: OrderView['orderStatus'];
+  paymentStatus: 'UNPAID' | 'PAID';
+  refundStatus: 'NONE' | 'REFUND_PENDING' | 'REFUNDED';
+  refundedAt: string | null;
+  refundNote: string | null;
+  createdAt: string;
+}
+
+export interface AuditLogItem {
+  id: string;
+  actorId: string;
+  actorRole: string;
+  action: string;
+  resource: string;
+  result: string;
+  contextJson: Record<string, unknown>;
+  createdAt: string;
 }
 
 export interface ProposedChangeCard {

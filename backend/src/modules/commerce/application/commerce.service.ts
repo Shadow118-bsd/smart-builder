@@ -12,13 +12,26 @@ import type { AuthActor } from '../../../shared/http/auth.middleware.js';
 import { AuditService } from '../../../shared/infrastructure/audit.service.js';
 import type { CatalogQueryPort, InventoryPort } from '../../catalog/contracts/index.js';
 import type { BuildHistoryPort } from '../../buildHistory/contracts/index.js';
+import type { NotificationPort } from '../../notifications/contracts/index.js';
+import type { VoucherPort } from '../../promotions/contracts/index.js';
 import {
+  CANCELLABLE_ORDER_STATUSES,
   assertCanCancelOrder,
   assertCanConfirmDelivery,
   assertShippingMetadata,
   assertValidAdminTransition,
   type OrderStatusValue,
 } from '../domain/order-lifecycle.js';
+import {
+  assertCanConfirmRefund,
+  assertCanCreateRma,
+  assertValidRmaInput,
+  assertValidRmaTransition,
+  resolveRefundStatusOnCancel,
+  type RmaStatusValue,
+  type RmaTypeValue,
+} from '../domain/refund-rma.policy.js';
+import { calculateShippingFee } from '../domain/shipping-policy.js';
 import { SepayAdapter } from '../infrastructure/sepay.adapter.js';
 
 export interface CartOwner {
@@ -58,10 +71,15 @@ const ORDER_DETAIL_INCLUDE = {
   statusHistories: {
     orderBy: { createdAt: 'asc' as const },
   },
+  returnRequests: {
+    orderBy: { createdAt: 'desc' as const },
+  },
 };
 
 export class CommerceService {
   private readonly audit: AuditService;
+  private readonly vouchers?: VoucherPort;
+  private readonly notifications?: NotificationPort;
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -70,8 +88,15 @@ export class CommerceService {
     private readonly history: BuildHistoryPort,
     private readonly sepay = new SepayAdapter(),
     audit?: AuditService,
+    extras: { vouchers?: VoucherPort; notifications?: NotificationPort } = {},
   ) {
     this.audit = audit ?? new AuditService(prisma);
+    this.vouchers = extras.vouchers;
+    this.notifications = extras.notifications;
+  }
+
+  previewShipping(subtotalVnd: number, shippingAddress: string) {
+    return calculateShippingFee(subtotalVnd, shippingAddress);
   }
 
   private withSepayInfo<T extends Record<string, unknown>>(order: T) {
@@ -321,7 +346,7 @@ export class CommerceService {
     return this.getCart(owner);
   }
 
-  // Implements: BR-008, BR-009 (ACID order creation + atomic stock reserve + initial OrderStatusHistory)
+  // Implements: BR-008, BR-009 (ACID order creation + atomic stock/voucher reserve + dynamic shipping + initial OrderStatusHistory)
   async createOrder(
     userId: string,
     idempotencyKey: string,
@@ -331,10 +356,18 @@ export class CommerceService {
       paymentMethod: 'COD' | 'BANK_TRANSFER_SEPAY';
       note?: string;
       selectedCartItemIds?: string[];
+      voucherCode?: string;
+      acceptedTerms?: boolean;
     },
   ) {
     if (!idempotencyKey || idempotencyKey.trim().length < 8) {
       throw new ValidationAppError('IDEMPOTENCY_KEY_REQUIRED', 'Thiếu header Idempotency-Key hợp lệ');
+    }
+    if (input.acceptedTerms === false) {
+      throw new ValidationAppError(
+        'TERMS_NOT_ACCEPTED',
+        'Vui lòng xác nhận đồng ý với Điều khoản mua hàng & Chính sách bảo hành trước khi đặt đơn',
+      );
     }
 
     try {
@@ -385,12 +418,14 @@ export class CommerceService {
 
           await this.inventory.reserveStockAtomic(tx, orderId, reserveItems);
 
-          let totalAmountVnd = 0;
+          let subtotalVnd = 0;
           const orderItemsData: Prisma.OrderItemCreateManyOrderInput[] = [];
           for (const [componentId, quantity] of qtyByComponent.entries()) {
             const comp = compMap.get(componentId);
-            if (!comp) throw new NotFoundAppError('COMPONENT_NOT_FOUND', 'Linh kiện không tồn tại');
-            totalAmountVnd += comp.priceVnd * quantity;
+            if (!comp || comp.isActive === false) {
+              throw new NotFoundAppError('COMPONENT_NOT_FOUND', 'Linh kiện không tồn tại hoặc đã ngừng kinh doanh');
+            }
+            subtotalVnd += comp.priceVnd * quantity;
             orderItemsData.push({
               componentId: comp.id,
               componentNameSnapshot: comp.name,
@@ -400,6 +435,30 @@ export class CommerceService {
               unitPriceVnd: comp.priceVnd,
             });
           }
+
+          if (subtotalVnd <= 0) {
+            throw new ValidationAppError('INVALID_ORDER_TOTAL', 'Tổng giá trị đơn hàng không hợp lệ');
+          }
+
+          let discountVnd = 0;
+          let appliedVoucherCode: string | null = null;
+          if (input.voucherCode && input.voucherCode.trim().length > 0) {
+            if (!this.vouchers) {
+              throw new ValidationAppError('VOUCHER_UNAVAILABLE', 'Hệ thống mã giảm giá tạm thời chưa sẵn sàng');
+            }
+            const applied = await this.vouchers.reserveVoucherAtomic(tx, {
+              code: input.voucherCode,
+              subtotalVnd,
+              userId,
+              orderId,
+            });
+            discountVnd = applied.discountVnd;
+            appliedVoucherCode = applied.code;
+          }
+
+          const shippingQuote = calculateShippingFee(subtotalVnd, input.shippingAddress);
+          const shippingFeeVnd = shippingQuote.feeVnd;
+          const totalAmountVnd = Math.max(0, subtotalVnd - discountVnd + shippingFeeVnd);
 
           const vietQrUrl =
             input.paymentMethod === 'BANK_TRANSFER_SEPAY'
@@ -417,6 +476,10 @@ export class CommerceService {
               paymentMethod: input.paymentMethod,
               paymentStatus: 'UNPAID',
               orderStatus: 'PENDING_CONFIRMATION',
+              subtotalVnd,
+              discountVnd,
+              shippingFeeVnd,
+              voucherCode: appliedVoucherCode,
               totalAmountVnd,
               vietQrUrl,
               items: {
@@ -464,14 +527,35 @@ export class CommerceService {
         context: {
           orderCode: order.orderCode,
           paymentMethod: order.paymentMethod,
+          voucherCode: order.voucherCode ?? null,
+          discountVnd: order.discountVnd ?? 0,
+          shippingFeeVnd: order.shippingFeeVnd ?? 0,
           totalAmountVnd: order.totalAmountVnd,
         },
+      });
+
+      await this.notifications?.notify({
+        userId,
+        type: 'ORDER_STATUS',
+        title: `Đặt đơn ${order.orderCode} thành công`,
+        message:
+          order.paymentMethod === 'BANK_TRANSFER_SEPAY'
+            ? `Đơn hàng trị giá ${order.totalAmountVnd.toLocaleString('vi-VN')} ₫ đang giữ kho 10 phút để chờ chuyển khoản VietQR.`
+            : `Đơn hàng COD trị giá ${order.totalAmountVnd.toLocaleString('vi-VN')} ₫ đã được tiếp nhận và đang chờ xác nhận.`,
+        linkPage: 'orders',
+        linkId: order.id,
       });
 
       return { duplicate: false, order: this.withSepayInfo(order) };
     } catch (err: unknown) {
       if (isPrismaUniqueError(err)) {
         const saved = await this.prisma.idempotencyKey.findUnique({ where: { key: idempotencyKey } });
+        if (saved && saved.userId && saved.userId !== userId) {
+          throw new ConflictAppError(
+            'IDEMPOTENCY_KEY_CONFLICT',
+            'Mã yêu cầu đặt hàng đã được sử dụng, vui lòng thử lại',
+          );
+        }
         if (saved?.status === 'COMPLETED' && saved.responseJson) {
           return { duplicate: true, order: this.withSepayInfo(JSON.parse(saved.responseJson)) };
         }
@@ -481,15 +565,26 @@ export class CommerceService {
     }
   }
 
+  // Strictly returns ONLY the logged-in account's personal orders (even when actor is ADMIN)
   async listOrders(actor: AuthActor) {
     const orders = await this.prisma.order.findMany({
-      where: actor.role === 'ADMIN' ? {} : { userId: actor.id },
+      where: { userId: actor.id },
       include: ORDER_DETAIL_INCLUDE,
       orderBy: { createdAt: 'desc' },
     });
     return orders.map((o) => this.withSepayInfo(o));
   }
 
+  // Admin-only system-wide order listing (invoked exclusively by GET /api/admin/orders)
+  async listAllOrdersAdmin() {
+    const orders = await this.prisma.order.findMany({
+      include: ORDER_DETAIL_INCLUDE,
+      orderBy: { createdAt: 'desc' },
+    });
+    return orders.map((o) => this.withSepayInfo(o));
+  }
+
+  // Read-only detail lookup: owner OR ADMIN (for Admin Order Detail / Invoice inspection)
   async getOrder(actor: AuthActor, orderId: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
@@ -502,9 +597,29 @@ export class CommerceService {
     return this.withSepayInfo(order);
   }
 
+  // Strict owner-only lookup (NO ADMIN bypass) for buyer mutations: reorder, cancel, confirm-delivery, RMA, simulate-paid
+  async getOwnedOrder(actor: AuthActor, orderId: string) {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: ORDER_DETAIL_INCLUDE,
+    });
+    if (!order) throw new NotFoundAppError('ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
+    if (order.userId !== actor.id) {
+      throw new ForbiddenAppError(
+        'FORBIDDEN',
+        'Bạn không có quyền thực hiện thao tác này trên đơn hàng của người khác',
+      );
+    }
+    return this.withSepayInfo(order);
+  }
+
   async pollPaymentStatus(actor: AuthActor, orderId: string) {
     const order = await this.getOrder(actor, orderId);
-    if (order.paymentStatus === 'PAID' || order.paymentMethod !== 'BANK_TRANSFER_SEPAY') {
+    if (
+      order.paymentStatus === 'PAID' ||
+      order.orderStatus === 'CANCELLED' ||
+      order.paymentMethod !== 'BANK_TRANSFER_SEPAY'
+    ) {
       return order;
     }
     const matched = await this.sepay.findMatchingIncomingTransaction(
@@ -523,10 +638,28 @@ export class CommerceService {
   async handleSepayWebhook(payload: {
     id: string | number;
     content: string;
+    code?: string | null;
+    transferType?: string;
+    accountNumber?: string;
     transferAmount: number;
     referenceCode?: string;
   }) {
-    const match = payload.content.toUpperCase().match(/SPCB[A-Z0-9]{8}/);
+    if (payload.transferType && payload.transferType.toLowerCase() !== 'in') {
+      return { matched: false, reason: 'IGNORED_OUTGOING_TRANSFER' };
+    }
+
+    const expectedBank = this.sepay.getPublicBankInfo();
+    if (
+      expectedBank.accountNumber &&
+      payload.accountNumber &&
+      payload.accountNumber.trim() !== expectedBank.accountNumber
+    ) {
+      return { matched: false, reason: 'ACCOUNT_NUMBER_MISMATCH' };
+    }
+
+    const match =
+      payload.content.toUpperCase().match(/SPCB[A-Z0-9]{8}/) ??
+      (payload.code ? payload.code.toUpperCase().match(/SPCB[A-Z0-9]{8}/) : null);
     if (!match) {
       return { matched: false, reason: 'NO_ORDER_CODE_IN_CONTENT' };
     }
@@ -535,8 +668,14 @@ export class CommerceService {
     if (!order) {
       return { matched: false, reason: 'ORDER_NOT_FOUND' };
     }
+    if (order.paymentMethod && order.paymentMethod !== 'BANK_TRANSFER_SEPAY') {
+      return { matched: false, reason: 'NOT_VIETQR_ORDER' };
+    }
     if (order.orderStatus === 'CANCELLED') {
       return { matched: false, reason: 'ORDER_CANCELLED' };
+    }
+    if (order.paymentStatus === 'PAID') {
+      return { matched: true, duplicate: true, orderId: order.id };
     }
     if (Math.round(payload.transferAmount) < order.totalAmountVnd) {
       return { matched: false, reason: 'AMOUNT_LESS_THAN_ORDER_TOTAL' };
@@ -549,6 +688,9 @@ export class CommerceService {
       rawContent: payload.content,
       provider: 'SEPAY',
     });
+    if (res.cancelled) {
+      return { matched: false, reason: 'ORDER_CANCELLED' };
+    }
     return { matched: true, duplicate: res.duplicate, orderId: order.id };
   }
 
@@ -561,9 +703,24 @@ export class CommerceService {
       rawContent: string;
       provider: 'SEPAY' | 'DEV_SIMULATE';
     },
-  ) {
+  ): Promise<{ duplicate: boolean; cancelled?: boolean }> {
     try {
-      await this.prisma.$transaction(async (tx) => {
+      let notifiedOrder: { userId?: string; orderCode?: string } | null = null;
+      const txOutcome = await this.prisma.$transaction(async (tx) => {
+        const existing =
+          typeof tx.order.findUnique === 'function'
+            ? await tx.order.findUnique({ where: { id: orderId } })
+            : null;
+        if (existing?.orderStatus === 'CANCELLED') {
+          return 'CANCELLED' as const;
+        }
+        if (existing?.paymentStatus === 'PAID') {
+          return 'ALREADY_PAID' as const;
+        }
+        if (existing) {
+          notifiedOrder = { userId: existing.userId, orderCode: existing.orderCode };
+        }
+
         await tx.paymentTransaction.create({
           data: {
             sepayTransactionId: txData.sepayTransactionId,
@@ -575,10 +732,6 @@ export class CommerceService {
           },
         });
 
-        const existing =
-          typeof tx.order.findUnique === 'function'
-            ? await tx.order.findUnique({ where: { id: orderId } })
-            : null;
         const shouldConfirm = !existing || existing.orderStatus === 'PENDING_CONFIRMATION';
 
         await tx.order.update({
@@ -602,7 +755,16 @@ export class CommerceService {
             },
           });
         }
+        return 'RECORDED' as const;
       });
+
+      if (txOutcome === 'CANCELLED') {
+        return { duplicate: false, cancelled: true };
+      }
+      if (txOutcome === 'ALREADY_PAID') {
+        return { duplicate: true };
+      }
+
       await this.audit.record({
         actorId: txData.provider === 'DEV_SIMULATE' ? 'dev:simulate' : 'webhook:sepay',
         actorRole: 'SYSTEM',
@@ -615,6 +777,18 @@ export class CommerceService {
           sepayTransactionId: txData.sepayTransactionId,
         },
       });
+
+      const paidTarget = notifiedOrder as { userId?: string; orderCode?: string } | null;
+      if (paidTarget?.userId) {
+        await this.notifications?.notify({
+          userId: paidTarget.userId,
+          type: 'PAYMENT',
+          title: `Đã nhận thanh toán đơn ${paidTarget.orderCode ?? ''}`.trim(),
+          message: `Hệ thống đã ghi nhận ${txData.amountVnd.toLocaleString('vi-VN')} ₫ qua VietQR và tự động xác nhận đơn hàng của bạn.`,
+          linkPage: 'orders',
+          linkId: orderId,
+        });
+      }
       return { duplicate: false };
     } catch (err: unknown) {
       if (isPrismaUniqueError(err)) {
@@ -624,31 +798,82 @@ export class CommerceService {
     }
   }
 
-  // Implements: BR-009, FR-008 (Cancel allowed in PENDING_CONFIRMATION, CONFIRMED, ASSEMBLING + Atomic stock release)
+  // Implements: BR-009, FR-008 (Cancel allowed in PENDING_CONFIRMATION, CONFIRMED, ASSEMBLING + Atomic stock/voucher release + Refund queue)
   async cancelOrder(actor: AuthActor, orderId: string, reason?: string) {
-    const order = await this.getOrder(actor, orderId);
+    const trimmedReason = reason?.trim() ?? '';
+    if (trimmedReason.length < 3) {
+      throw new ValidationAppError(
+        'CANCEL_REASON_REQUIRED',
+        'Vui lòng chọn hoặc nhập lý do hủy đơn (tối thiểu 3 ký tự)',
+      );
+    }
+
+    const order = await this.getOwnedOrder(actor, orderId);
     const currentStatus = order.orderStatus as OrderStatusValue;
     assertCanCancelOrder(currentStatus);
 
+    const nextRefundStatus = resolveRefundStatusOnCancel(order.paymentStatus);
+    const cancelData = {
+      orderStatus: 'CANCELLED' as const,
+      ...(nextRefundStatus === 'REFUND_PENDING' ? { refundStatus: 'REFUND_PENDING' as const } : {}),
+    };
+
     const cancelledOrder = await this.prisma.$transaction(async (tx) => {
-      await this.inventory.releaseStock(tx, order.id);
-      if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
-        await tx.orderStatusHistory.create({
-          data: {
-            orderId: order.id,
-            fromStatus: currentStatus,
-            toStatus: 'CANCELLED',
-            actorId: actor.id,
-            actorRole: actor.role,
-            note: reason?.trim() || (actor.role === 'ADMIN' ? 'Quản trị viên hủy đơn hàng' : 'Khách hàng yêu cầu hủy đơn'),
+      // Atomic status claim inside transaction prevents racing with SHIPPING or duplicate cancel requests
+      let updated;
+      if (typeof tx.order.updateMany === 'function') {
+        const claimed = await tx.order.updateMany({
+          where: {
+            id: order.id,
+            orderStatus: { in: [...CANCELLABLE_ORDER_STATUSES] },
           },
+          data: cancelData,
+        });
+        if (claimed.count !== 1) {
+          throw new ConflictAppError(
+            'ORDER_CANNOT_CANCEL',
+            'Trạng thái đơn hàng vừa thay đổi và không thể hủy lúc này',
+          );
+        }
+        await this.inventory.releaseStock(tx, order.id);
+        await this.vouchers?.releaseVoucher(tx, order.id);
+        if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+          await tx.orderStatusHistory.create({
+            data: {
+              orderId: order.id,
+              fromStatus: currentStatus,
+              toStatus: 'CANCELLED',
+              actorId: actor.id,
+              actorRole: actor.role,
+              note: trimmedReason,
+            },
+          });
+        }
+        updated = await tx.order.findUniqueOrThrow({
+          where: { id: order.id },
+          include: ORDER_DETAIL_INCLUDE,
+        });
+      } else {
+        await this.inventory.releaseStock(tx, order.id);
+        await this.vouchers?.releaseVoucher(tx, order.id);
+        if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+          await tx.orderStatusHistory.create({
+            data: {
+              orderId: order.id,
+              fromStatus: currentStatus,
+              toStatus: 'CANCELLED',
+              actorId: actor.id,
+              actorRole: actor.role,
+              note: trimmedReason,
+            },
+          });
+        }
+        updated = await tx.order.update({
+          where: { id: order.id },
+          data: cancelData,
+          include: ORDER_DETAIL_INCLUDE,
         });
       }
-      const updated = await tx.order.update({
-        where: { id: order.id },
-        data: { orderStatus: 'CANCELLED' },
-        include: ORDER_DETAIL_INCLUDE,
-      });
       return this.withSepayInfo(updated);
     });
 
@@ -660,8 +885,21 @@ export class CommerceService {
       result: 'SUCCESS',
       context: {
         fromStatus: currentStatus,
-        reason: reason?.trim() || null,
+        refundStatus: nextRefundStatus,
+        reason: trimmedReason,
       },
+    });
+
+    await this.notifications?.notify({
+      userId: order.userId,
+      type: nextRefundStatus === 'REFUND_PENDING' ? 'REFUND' : 'ORDER_STATUS',
+      title: `Đơn ${order.orderCode} đã được hủy`,
+      message:
+        nextRefundStatus === 'REFUND_PENDING'
+          ? 'Đơn hàng đã thanh toán VietQR đã được hủy và đưa vào hàng chờ hoàn tiền.'
+          : 'Đơn hàng đã được hủy và hoàn trả tồn kho thành công.',
+      linkPage: 'orders',
+      linkId: order.id,
     });
 
     return cancelledOrder;
@@ -669,28 +907,69 @@ export class CommerceService {
 
   // Implements: BR-009, FR-008 (Customer confirms delivery when order is SHIPPING -> DELIVERED)
   async confirmDelivery(actor: AuthActor, orderId: string) {
-    const order = await this.getOrder(actor, orderId);
+    const order = await this.getOwnedOrder(actor, orderId);
     const currentStatus = order.orderStatus as OrderStatusValue;
     assertCanConfirmDelivery(currentStatus);
 
+    const markCodPaid = order.paymentMethod === 'COD' && order.paymentStatus !== 'PAID';
+
     return this.prisma.$transaction(async (tx) => {
-      if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
-        await tx.orderStatusHistory.create({
-          data: {
-            orderId: order.id,
-            fromStatus: currentStatus,
-            toStatus: 'DELIVERED',
-            actorId: actor.id,
-            actorRole: actor.role,
-            note: 'Khách hàng xác nhận đã nhận đủ hàng',
-          },
+      let updated;
+      const updateData = {
+        orderStatus: 'DELIVERED' as const,
+        ...(markCodPaid ? { paymentStatus: 'PAID' as const } : {}),
+      };
+
+      if (typeof tx.order.updateMany === 'function') {
+        const claimed = await tx.order.updateMany({
+          where: { id: order.id, orderStatus: 'SHIPPING' },
+          data: updateData,
+        });
+        if (claimed.count !== 1) {
+          throw new ConflictAppError(
+            'INVALID_TRANSITION',
+            'Chỉ có thể xác nhận đã nhận hàng khi đơn đang ở trạng thái Đang giao hàng',
+          );
+        }
+        if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+          await tx.orderStatusHistory.create({
+            data: {
+              orderId: order.id,
+              fromStatus: currentStatus,
+              toStatus: 'DELIVERED',
+              actorId: actor.id,
+              actorRole: actor.role,
+              note: markCodPaid
+                ? 'Khách hàng xác nhận đã nhận đủ hàng và thanh toán COD'
+                : 'Khách hàng xác nhận đã nhận đủ hàng',
+            },
+          });
+        }
+        updated = await tx.order.findUniqueOrThrow({
+          where: { id: order.id },
+          include: ORDER_DETAIL_INCLUDE,
+        });
+      } else {
+        if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+          await tx.orderStatusHistory.create({
+            data: {
+              orderId: order.id,
+              fromStatus: currentStatus,
+              toStatus: 'DELIVERED',
+              actorId: actor.id,
+              actorRole: actor.role,
+              note: markCodPaid
+                ? 'Khách hàng xác nhận đã nhận đủ hàng và thanh toán COD'
+                : 'Khách hàng xác nhận đã nhận đủ hàng',
+            },
+          });
+        }
+        updated = await tx.order.update({
+          where: { id: order.id },
+          data: updateData,
+          include: ORDER_DETAIL_INCLUDE,
         });
       }
-      const updated = await tx.order.update({
-        where: { id: order.id },
-        data: { orderStatus: 'DELIVERED' },
-        include: ORDER_DETAIL_INCLUDE,
-      });
       return this.withSepayInfo(updated);
     });
   }
@@ -707,38 +986,86 @@ export class CommerceService {
       assertShippingMetadata(input);
     }
 
-    const updatedOrder = await this.prisma.$transaction(async (tx) => {
-      if (input.status === 'CANCELLED') {
-        await this.inventory.releaseStock(tx, order.id);
-      }
+    const markCodPaid =
+      input.status === 'DELIVERED' && order.paymentMethod === 'COD' && order.paymentStatus !== 'PAID';
+    const nextRefundStatus =
+      input.status === 'CANCELLED' ? resolveRefundStatusOnCancel(order.paymentStatus) : null;
 
-      if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
-        await tx.orderStatusHistory.create({
-          data: {
-            orderId: order.id,
-            fromStatus: currentStatus,
-            toStatus: input.status,
-            actorId: actor.id,
-            actorRole: 'ADMIN',
-            note:
-              input.note?.trim() ||
-              (input.status === 'SHIPPING'
-                ? `Bàn giao vận chuyển ${input.carrier} (${input.trackingCode}), dự kiến ${input.eta}`
-                : `Quản trị viên cập nhật trạng thái: ${ORDER_STATUS_VI[input.status]}`),
-          },
+    const updatedOrder = await this.prisma.$transaction(async (tx) => {
+      const updateData = {
+        orderStatus: input.status,
+        ...(markCodPaid ? { paymentStatus: 'PAID' as const } : {}),
+        ...(nextRefundStatus === 'REFUND_PENDING' ? { refundStatus: 'REFUND_PENDING' as const } : {}),
+        ...(input.carrier !== undefined ? { carrier: input.carrier.trim() || null } : {}),
+        ...(input.trackingCode !== undefined ? { trackingCode: input.trackingCode.trim() || null } : {}),
+        ...(input.eta !== undefined ? { eta: input.eta.trim() || null } : {}),
+      };
+
+      let updated;
+      if (typeof tx.order.updateMany === 'function') {
+        const claimed = await tx.order.updateMany({
+          where: { id: order.id, orderStatus: currentStatus },
+          data: updateData,
+        });
+        if (claimed.count !== 1) {
+          throw new ConflictAppError(
+            'INVALID_TRANSITION',
+            'Trạng thái đơn hàng vừa được cập nhật bởi thao tác khác, vui lòng tải lại',
+          );
+        }
+        if (input.status === 'CANCELLED') {
+          await this.inventory.releaseStock(tx, order.id);
+          await this.vouchers?.releaseVoucher(tx, order.id);
+        }
+        if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+          await tx.orderStatusHistory.create({
+            data: {
+              orderId: order.id,
+              fromStatus: currentStatus,
+              toStatus: input.status,
+              actorId: actor.id,
+              actorRole: 'ADMIN',
+              note:
+                input.note?.trim() ||
+                (input.status === 'SHIPPING'
+                  ? `Bàn giao vận chuyển ${input.carrier} (${input.trackingCode}), dự kiến ${input.eta}`
+                  : `Quản trị viên cập nhật trạng thái: ${ORDER_STATUS_VI[input.status]}`),
+            },
+          });
+        }
+        updated = await tx.order.findUniqueOrThrow({
+          where: { id: order.id },
+          include: ORDER_DETAIL_INCLUDE,
+        });
+      } else {
+        if (input.status === 'CANCELLED') {
+          await this.inventory.releaseStock(tx, order.id);
+          await this.vouchers?.releaseVoucher(tx, order.id);
+        }
+
+        if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+          await tx.orderStatusHistory.create({
+            data: {
+              orderId: order.id,
+              fromStatus: currentStatus,
+              toStatus: input.status,
+              actorId: actor.id,
+              actorRole: 'ADMIN',
+              note:
+                input.note?.trim() ||
+                (input.status === 'SHIPPING'
+                  ? `Bàn giao vận chuyển ${input.carrier} (${input.trackingCode}), dự kiến ${input.eta}`
+                  : `Quản trị viên cập nhật trạng thái: ${ORDER_STATUS_VI[input.status]}`),
+            },
+          });
+        }
+
+        updated = await tx.order.update({
+          where: { id: order.id },
+          data: updateData,
+          include: ORDER_DETAIL_INCLUDE,
         });
       }
-
-      const updated = await tx.order.update({
-        where: { id: order.id },
-        data: {
-          orderStatus: input.status,
-          ...(input.carrier !== undefined ? { carrier: input.carrier.trim() || null } : {}),
-          ...(input.trackingCode !== undefined ? { trackingCode: input.trackingCode.trim() || null } : {}),
-          ...(input.eta !== undefined ? { eta: input.eta.trim() || null } : {}),
-        },
-        include: ORDER_DETAIL_INCLUDE,
-      });
       return this.withSepayInfo(updated);
     });
 
@@ -752,10 +1079,311 @@ export class CommerceService {
         fromStatus: currentStatus,
         toStatus: input.status,
         carrier: input.carrier ?? null,
+        refundStatus: nextRefundStatus ?? undefined,
       },
     });
 
+    await this.notifications?.notify({
+      userId: order.userId,
+      type: nextRefundStatus === 'REFUND_PENDING' ? 'REFUND' : 'ORDER_STATUS',
+      title: `Đơn ${order.orderCode}: ${ORDER_STATUS_VI[input.status]}`,
+      message:
+        input.status === 'SHIPPING'
+          ? `Đơn hàng đã bàn giao cho ${input.carrier} (Mã vận đơn: ${input.trackingCode}).`
+          : nextRefundStatus === 'REFUND_PENDING'
+            ? 'Đơn hàng đã thanh toán của bạn bị hủy và đang được xử lý hoàn tiền.'
+            : input.note?.trim() || `Trạng thái đơn hàng đã chuyển sang ${ORDER_STATUS_VI[input.status]}.`,
+      linkPage: 'orders',
+      linkId: order.id,
+    });
+
     return updatedOrder;
+  }
+
+  // Admin confirms manual bank refund completed for a cancelled PAID order
+  async confirmRefundAdmin(actor: AuthActor, orderId: string, refundNote: string) {
+    const note = refundNote.trim();
+    if (note.length < 3) {
+      throw new ValidationAppError('REFUND_NOTE_REQUIRED', 'Vui lòng nhập mã giao dịch hoặc ghi chú hoàn tiền (tối thiểu 3 ký tự)');
+    }
+
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new NotFoundAppError('ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
+
+    assertCanConfirmRefund({
+      orderStatus: order.orderStatus,
+      paymentStatus: order.paymentStatus,
+      refundStatus: order.refundStatus,
+    });
+
+    const now = new Date();
+    const updatedOrder = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.order.update({
+        where: { id: order.id },
+        data: {
+          refundStatus: 'REFUNDED',
+          refundedAt: now,
+          refundNote: note,
+        },
+        include: ORDER_DETAIL_INCLUDE,
+      });
+      if (tx.orderStatusHistory && typeof tx.orderStatusHistory.create === 'function') {
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: order.id,
+            fromStatus: 'CANCELLED',
+            toStatus: 'CANCELLED',
+            actorId: actor.id,
+            actorRole: 'ADMIN',
+            note: `Đã xác nhận hoàn tiền cho khách: ${note}`,
+          },
+        });
+      }
+      return this.withSepayInfo(updated);
+    });
+
+    await this.audit.record({
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'ORDER_REFUND_CONFIRMED',
+      resource: `order:${order.id}`,
+      result: 'SUCCESS',
+      context: { orderCode: order.orderCode, amountVnd: order.totalAmountVnd, refundNote: note },
+    });
+
+    await this.notifications?.notify({
+      userId: order.userId,
+      type: 'REFUND',
+      title: `Đã hoàn tiền cho đơn ${order.orderCode}`,
+      message: `Khoản hoàn tiền ${order.totalAmountVnd.toLocaleString('vi-VN')} ₫ đã được xử lý (${note}).`,
+      linkPage: 'orders',
+      linkId: order.id,
+    });
+
+    return updatedOrder;
+  }
+
+  // Reorder available items from a previous order back into the customer's cart (strictly owner-only)
+  async reorderToCart(actor: AuthActor, orderId: string) {
+    const order = await this.getOwnedOrder(actor, orderId);
+    const items = (order.items ?? []) as Array<{
+      componentId: string;
+      componentNameSnapshot: string;
+      quantity: number;
+    }>;
+
+    const parts = await this.catalog.findComponentsByIds(items.map((i) => i.componentId));
+    const partMap = new Map(parts.map((p) => [p.id, p]));
+
+    const skippedItems: Array<{ componentId: string; name: string; reason: string }> = [];
+    let addedCount = 0;
+
+    for (const item of items) {
+      const part = partMap.get(item.componentId);
+      if (!part || !part.isActive || part.stockQuantity <= 0) {
+        skippedItems.push({
+          componentId: item.componentId,
+          name: item.componentNameSnapshot,
+          reason: !part || !part.isActive ? 'Đã ngừng kinh doanh' : 'Hiện đã hết hàng',
+        });
+        continue;
+      }
+      const addQty = Math.min(item.quantity, part.stockQuantity, 20);
+      await this.addItem({ userId: actor.id }, { componentId: part.id, quantity: addQty });
+      addedCount += addQty;
+    }
+
+    if (addedCount === 0) {
+      throw new UnprocessableAppError(
+        'REORDER_NO_AVAILABLE_ITEMS',
+        'Tất cả linh kiện trong đơn hàng cũ hiện đã hết hàng hoặc ngừng kinh doanh',
+        { skippedItems },
+      );
+    }
+
+    const cart = await this.getCart({ userId: actor.id });
+    return { cart, addedCount, skippedItems };
+  }
+
+  // --- Customer & Admin RMA (Return / Warranty) ---
+
+  async createRmaRequest(
+    actor: AuthActor,
+    orderId: string,
+    input: { type: RmaTypeValue; reason: string; description: string },
+  ) {
+    const order = await this.getOwnedOrder(actor, orderId);
+    assertCanCreateRma(order.orderStatus as OrderStatusValue);
+    const { reason, description } = assertValidRmaInput(input);
+
+    const existingOpen = await this.prisma.returnRequest.findFirst({
+      where: {
+        orderId: order.id,
+        status: { in: ['REQUESTED', 'APPROVED'] },
+      },
+    });
+    if (existingOpen) {
+      throw new ConflictAppError(
+        'RMA_ALREADY_OPEN',
+        'Đơn hàng này đang có một yêu cầu bảo hành/đổi trả đang được xử lý',
+      );
+    }
+
+    const created = await this.prisma.returnRequest.create({
+      data: {
+        orderId: order.id,
+        userId: order.userId,
+        type: input.type,
+        reason,
+        description,
+        status: 'REQUESTED',
+      },
+    });
+
+    await this.audit.record({
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'RMA_CREATE',
+      resource: `rma:${created.id}`,
+      result: 'SUCCESS',
+      context: { orderId: order.id, orderCode: order.orderCode, type: input.type },
+    });
+
+    await this.notifications?.notify({
+      userId: order.userId,
+      type: 'RMA',
+      title: `Đã tiếp nhận yêu cầu ${input.type === 'WARRANTY' ? 'bảo hành' : 'đổi trả'} đơn ${order.orderCode}`,
+      message: 'Bộ phận kỹ thuật sẽ phản hồi yêu cầu của bạn trong vòng 24 giờ làm việc.',
+      linkPage: 'orders',
+      linkId: order.id,
+    });
+
+    return created;
+  }
+
+  async listRmaForOrder(actor: AuthActor, orderId: string) {
+    const order = await this.getOrder(actor, orderId);
+    return this.prisma.returnRequest.findMany({
+      where: { orderId: order.id },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async listAdminRmaRequests(status?: string) {
+    return this.prisma.returnRequest.findMany({
+      where: status && ['REQUESTED', 'APPROVED', 'REJECTED', 'COMPLETED'].includes(status)
+        ? { status: status as RmaStatusValue }
+        : undefined,
+      include: {
+        order: {
+          select: {
+            id: true,
+            orderCode: true,
+            totalAmountVnd: true,
+            shippingAddress: true,
+            phone: true,
+            paymentMethod: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async updateRmaStatusAdmin(
+    actor: AuthActor,
+    rmaId: string,
+    input: { status: RmaStatusValue; adminNote?: string },
+  ) {
+    const existing = await this.prisma.returnRequest.findUnique({
+      where: { id: rmaId },
+      include: { order: { select: { orderCode: true } } },
+    });
+    if (!existing) {
+      throw new NotFoundAppError('RMA_NOT_FOUND', 'Không tìm thấy yêu cầu bảo hành/đổi trả');
+    }
+
+    assertValidRmaTransition(existing.status as RmaStatusValue, input.status);
+    if (input.status === 'REJECTED' && (!input.adminNote || input.adminNote.trim().length < 3)) {
+      throw new ValidationAppError('ADMIN_NOTE_REQUIRED', 'Vui lòng nhập lý do khi từ chối yêu cầu');
+    }
+
+    const updated = await this.prisma.returnRequest.update({
+      where: { id: rmaId },
+      data: {
+        status: input.status,
+        adminNote: input.adminNote?.trim() || existing.adminNote,
+      },
+    });
+
+    await this.audit.record({
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'ADMIN_RMA_UPDATE',
+      resource: `rma:${rmaId}`,
+      result: 'SUCCESS',
+      context: { from: existing.status, to: input.status, orderId: existing.orderId },
+    });
+
+    const rmaLabelVi: Record<RmaStatusValue, string> = {
+      REQUESTED: 'Đã tiếp nhận',
+      APPROVED: 'Đã chấp thuận xử lý',
+      REJECTED: 'Đã từ chối',
+      COMPLETED: 'Đã hoàn tất xử lý',
+    };
+    await this.notifications?.notify({
+      userId: existing.userId,
+      type: 'RMA',
+      title: `Cập nhật bảo hành/đổi trả đơn ${existing.order.orderCode}`,
+      message: `Yêu cầu của bạn đã chuyển sang "${rmaLabelVi[input.status]}"${input.adminNote?.trim() ? `: ${input.adminNote.trim()}` : '.'}`,
+      linkPage: 'orders',
+      linkId: existing.orderId,
+    });
+
+    return updated;
+  }
+
+  // --- Admin Payment Reconciliation (SePay Transactions) ---
+
+  async listAdminTransactions(limit = 100) {
+    const safeLimit = Math.max(1, Math.min(200, limit));
+    const txs = await this.prisma.paymentTransaction.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: safeLimit,
+      include: {
+        order: {
+          select: {
+            id: true,
+            orderCode: true,
+            totalAmountVnd: true,
+            orderStatus: true,
+            paymentStatus: true,
+            refundStatus: true,
+            refundedAt: true,
+            refundNote: true,
+          },
+        },
+      },
+    });
+
+    return txs.map((t) => ({
+      id: t.id,
+      sepayTransactionId: t.sepayTransactionId,
+      orderId: t.orderId,
+      orderCode: t.order.orderCode,
+      orderTotalVnd: t.order.totalAmountVnd,
+      amountVnd: t.amountVnd,
+      differenceVnd: t.amountVnd - t.order.totalAmountVnd,
+      referenceCode: t.referenceCode,
+      rawContent: t.rawContent,
+      provider: t.provider,
+      orderStatus: t.order.orderStatus,
+      paymentStatus: t.order.paymentStatus,
+      refundStatus: t.order.refundStatus,
+      refundedAt: t.order.refundedAt,
+      refundNote: t.order.refundNote,
+      createdAt: t.createdAt,
+    }));
   }
 
   // Backward-compatible shortcut for POST /api/orders/:id/confirm

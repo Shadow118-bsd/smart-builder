@@ -4,6 +4,8 @@ import { logger } from './shared/infrastructure/logger.js';
 import { prisma } from './shared/infrastructure/prisma.js';
 import { PrismaCatalogRepository } from './modules/catalog/index.js';
 import { startVietQrExpiryWorker } from './modules/commerce/index.js';
+import { NotificationService } from './modules/notifications/index.js';
+import { VoucherService } from './modules/promotions/index.js';
 import { createApp } from './app.js';
 
 let shuttingDown = false;
@@ -15,7 +17,10 @@ const app = createApp({
 const server = http.createServer(app);
 const vietQrWorker =
   env.NODE_ENV !== 'test'
-    ? startVietQrExpiryWorker(prisma, new PrismaCatalogRepository(prisma))
+    ? startVietQrExpiryWorker(prisma, new PrismaCatalogRepository(prisma), {
+        vouchers: new VoucherService(prisma),
+        notifications: new NotificationService(prisma),
+      })
     : null;
 
 server.listen(env.PORT, () => {

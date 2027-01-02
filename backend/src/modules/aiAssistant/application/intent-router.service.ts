@@ -51,6 +51,12 @@ export interface IntentRouterHybridDeps {
   parseIntentFallback?: (input: {
     userMessage: string;
     workloads: Array<{ id: string; name: string; description: string }>;
+    currentState?: {
+      workloadId?: string;
+      budgetVnd?: number;
+      needsMonitor?: boolean;
+      objectivePolicy?: string;
+    };
   }) => Promise<ParsedIntentResult | null>;
 }
 
@@ -68,6 +74,7 @@ export interface HandleChatInput {
   interviewAnswer?: InterviewAnswerInput;
   skipInterview?: boolean;
   resetConversation?: boolean;
+  restoreBuildId?: string;
   requirementOverride?: RequirementOverrideInput;
 }
 
@@ -181,9 +188,33 @@ export class IntentRouterService {
       };
     }
 
+    if (input.restoreBuildId && input.requirementOverride) {
+      const syncedState: RequirementState = {
+        ...applyRequirementOverride(createDefaultRequirementState(), input.requirementOverride),
+        mentionedPartIds: undefined,
+        interviewCompleted: true,
+      };
+      conv.activeBuildId = input.restoreBuildId;
+      conv.requirementState = syncedState;
+      await hybrid.conversations.save(conv);
+      return {
+        conversationId: input.conversationId,
+        routeUsed: 'HYBRID_SOLVE',
+        llmCallsCount: 0,
+        stepsExecuted: 1,
+        loopAborted: false,
+        replyText: 'Đã đồng bộ lại trạng thái cấu hình vừa khôi phục.',
+        proposals: [],
+        warnings: [],
+        requirementState: syncedState,
+        interviewQuestion: null,
+      };
+    }
+
     let state: RequirementState = conv.requirementState;
     let changeNotes: string[] = [];
     let shouldHandleHybrid = false;
+    const dynamicWorkloads = hybrid.listWorkloads ? await hybrid.listWorkloads() : undefined;
 
     if (input.interviewAnswer) {
       state = applyInterviewAnswer(state, input.interviewAnswer);
@@ -212,7 +243,7 @@ export class IntentRouterService {
     }
 
     if (input.message.trim().length > 0 && !input.interviewAnswer && !input.requirementOverride) {
-      const extracted = extractMultiSlotRequirements(input.message, state);
+      const extracted = extractMultiSlotRequirements(input.message, state, dynamicWorkloads);
       if (extracted.isReset) {
         conv.activeBuildId = null;
       }
@@ -249,16 +280,43 @@ export class IntentRouterService {
         };
       }
 
+      // Clear previous pinned slots (e.g. from surplus-upgrade clicks) when user explicitly changes
+      // budget/workload/policy/iGPU/monitor/peripherals/addons/experienceFilters in natural language without mentioning specific new parts.
+      const changedCoreCriteria = extracted.extractedFields.some((f) =>
+        [
+          'budgetVnd',
+          'workloadId',
+          'objectivePolicy',
+          'useIgpu',
+          'needsMonitor',
+          'includePeripherals',
+          'includeAddons',
+          'experienceFilters',
+        ].includes(f),
+      );
+      if (
+        !extracted.isReset &&
+        changedCoreCriteria &&
+        mentionedParts.length === 0 &&
+        Object.keys(state.pinnedSlots).length > 0
+      ) {
+        state = {
+          ...state,
+          pinnedSlots: {},
+        };
+      }
+
       // Layer 1 Neuro-Symbolic Fallback: only call LLM intent parser when Regex missed intent on a natural sentence
       const needsLlmParse =
         Boolean(hybrid.parseIntentFallback) &&
         !extracted.isReset &&
         input.message.trim().length >= 8 &&
         (extracted.extractedFields.length === 0 ||
-          (!state.workloadId && input.message.trim().length >= 20));
+          (!extracted.extractedFields.includes('workloadId') &&
+            (!state.workloadId || input.message.trim().length >= 16)));
 
       if (needsLlmParse) {
-        const workloadsList = hybrid.listWorkloads ? await hybrid.listWorkloads() : [];
+        const workloadsList = dynamicWorkloads ?? [];
         const llmParsed = await hybrid.parseIntentFallback!({
           userMessage: input.message,
           workloads: workloadsList.map((w) => ({
@@ -266,6 +324,12 @@ export class IntentRouterService {
             name: w.name,
             description: w.description,
           })),
+          currentState: {
+            workloadId: state.workloadId,
+            budgetVnd: state.budgetVnd,
+            needsMonitor: state.needsMonitor,
+            objectivePolicy: state.objectivePolicy,
+          },
         });
         if (llmParsed) {
           state = applyRequirementOverride(state, {
@@ -276,6 +340,7 @@ export class IntentRouterService {
             needsMonitor: llmParsed.needsMonitor,
             includeAddons: llmParsed.includeAddons,
             includePeripherals: llmParsed.includePeripherals,
+            experienceFilters: llmParsed.experienceFilters,
           });
           if (llmParsed.preferredBrand) {
             state.softPreferences.preferredBrand = llmParsed.preferredBrand;
@@ -314,8 +379,6 @@ export class IntentRouterService {
 
     // Decide whether to ask the next adaptive interview question or solve now
     const hasCoreSpec = Boolean(state.workloadId && state.budgetVnd);
-    const shouldFetchWorkloads = Boolean(hybrid.listWorkloads);
-    const dynamicWorkloads = shouldFetchWorkloads ? await hybrid.listWorkloads!() : undefined;
     const nextQuestion =
       input.requirementOverride || input.skipInterview
         ? null
@@ -476,13 +539,24 @@ export class IntentRouterService {
       const workloadName =
         matchedDynamicWl?.name ?? WORKLOAD_DISPLAY_LABELS[targetWlId] ?? targetWlId;
       const hasMon = solved.build.slots.some((s) => s.category === 'MONITOR');
+      const monitorSlot = solved.build.slots.find((s) => s.category === 'MONITOR');
+      const oledFallbackNote =
+        finalizedState.experienceFilters?.preferOled &&
+        monitorSlot &&
+        !/oled/i.test(monitorSlot.name)
+          ? solved.advisoryNotes?.find((n) => /OLED/i.test(n))
+          : undefined;
       const replyText = salesAdvisory
         ? salesAdvisory.summaryText
-        : sanitizeCustomerCopy(
-            changeNotes.length > 0
-              ? `Tôi đã ${changeNotes.join(', ')} và cập nhật cấu hình tối ưu ở khung bên phải.`
-              : `Tôi đã chọn trọn bộ ${hasMon ? 'thùng PC kèm màn hình ' : ''}phù hợp cho ${workloadName} trong tầm ngân sách của bạn. Bạn có thể xem chi tiết linh kiện và hiệu năng ước lượng ở khung bên phải.`,
-          );
+        : oledFallbackNote
+          ? sanitizeCustomerCopy(
+              `${oledFallbackNote} Đã tạm chọn ${monitorSlot!.name} và cập nhật cấu hình ở khung bên phải.`,
+            )
+          : sanitizeCustomerCopy(
+              changeNotes.length > 0
+                ? `Tôi đã ${changeNotes.join(', ')} và cập nhật cấu hình tối ưu ở khung bên phải.`
+                : `Tôi đã chọn trọn bộ ${hasMon ? 'thùng PC kèm màn hình ' : ''}phù hợp cho ${workloadName} trong tầm ngân sách của bạn. Bạn có thể xem chi tiết linh kiện và hiệu năng ước lượng ở khung bên phải.`,
+            );
 
       conv.messages.push({ role: 'assistant', text: replyText, createdAt: new Date().toISOString() });
       await hybrid.conversations.save(conv);

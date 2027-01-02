@@ -2,8 +2,8 @@
 
 - **Phụ trách:** Thành viên 3 (Phúc)
 - **Phạm vi theo `docs/BUSINESS_MODULES.md`:** `scoring`, `optimization`, `build`, `history` (`recommendation_sessions`, `builds`, `saved_builds`), UI Cấu hình đã lưu / So sánh cấu hình, và hệ thống thiết kế giao diện **SPC Hardware Studio**
-- **Nhánh làm việc:** `merge/3-modules` (gộp Member 1 + Member 2 + Member 3, không bao gồm nhánh `upgrade`)
-- **Cập nhật lần cuối:** 2026-12-30
+- **Nhánh làm việc:** `Develop` (gộp Member 1 + Member 2 + Member 3, catalog chuẩn 225 SKU — 15×15)
+- **Cập nhật lần cuối:** 2027-01-02
 
 ---
 
@@ -12,14 +12,14 @@
 | Sub-module | Phạm vi chính | Trạng thái | Ghi chú thực tế trên `merge/3-modules` |
 | --- | --- | --- | --- |
 | **Scoring & 3-Tier Benchmarks** | `scoring-engine.ts`, `benchmark-profiles.ts`, `benchmark-resolver.service.ts` | Hoàn thành | Baseline `i5-12400F + RTX 3060 = 50`; DB lưu `benchmarkProfileJson` + RAM `ramSpeedMhz/casLatency/isEcc`; map 3 tầng (`MEASURED` canonical model family → `ESTIMATED` `k-NN` đồng kiến trúc → Admin override) |
-| **Optimization Solver (Skyline Pareto)** | `optimization-solver.ts`, Dynamic Skyline Pareto, Branch-and-Bound + TOPSIS, Two-Phase Budget Split, Context-Aware Tier 2, Surplus Policy | Hoàn thành | Mặc định trả `topK = 1` cấu hình tối ưu nhất cho Tư vấn `38/62` (hỗ trợ mở rộng `topK`); không fix cứng mốc 16/32/64GB; giải Tier 2 theo ngữ cảnh Mainboard/Case (tự bỏ card Wi-Fi thừa); chính sách dư ngân sách 2 lớp |
-| **Zero-Tech Consultative Advisory** | `advisory-audit.service.ts`, `requirement-state.ts`, `llm.adapter.ts` (`generateSalesAdvisory`) | Hoàn thành | Experience-to-Spec + `resolveMentionedParts` (khớp tĩnh + dynamic alphanumeric model tokens), tự xóa `mentionedPartIds` sau lượt giải / khi đổi câu chat; thẩm định 3 lớp (`AuditFactSheetDto`) + 2 phương án 1 chạm (`TECH_RECOMMENDED` vs `KEEP_MENTIONS`) |
+| **Optimization Solver (Skyline Pareto & Kneedle)** | `optimization-solver.ts`, Dynamic Skyline Pareto (bounded `isSoftPreferred`), Realistic Lower Bound, Pareto Kneedle (`BEST_VALUE`), Counterfactual `surplusAdvice`, `pinnedPeripheralIds` guard | Hoàn thành | Mặc định trả `topK = 1`; hết OOM với `colorTheme: 'BLACK'`, hết tụt giá & giữ đơn điệu (0 vi phạm / 639 tổ hợp); `surplusAdvice` counterfactual cộng dồn qua `pinnedSlots` (0 Gemini); bảo vệ màn hình ghim qua `pinnedPeripheralIds` và hỗ trợ `preferOled` + `addonSpecs.keyword` (`capture`/`sound`/`LAN`/`USB`) |
+| **Zero-Tech Consultative Advisory & Hybrid NLP** | `advisory-audit.service.ts`, `requirement-state.ts`, `llm.adapter.ts`, `intent-router.service.ts` | Hoàn thành | 7 nhóm công năng đại diện + 100+ từ khóa ngành/phần mềm VN + khớp động Admin workloads; ranh giới từ Unicode & chuẩn hóa tiếng Việt không dấu (chặn `'êm'`/`'loa'`/`'ae'`/`'card đồ họa'`/`'màn 4K/FHD'` & số lượng phần cứng); hỗ trợ `25tr5`/`30 cu`, `preferOled`, `restoreBuildId` sync, `clearPinnedSlots: true` trên `suggestedActions`; nâng cấp `parseIntentFallback` (`currentState` + `experienceFilters`) |
 | **Shared Thermal/VRM Single Source** | `backend/src/shared/utils/thermal-tier.ts` | Hoàn thành | Gom chung `ENTRY_CHIPSET_RE`, `isEntryChipsetMainboard`, `isAdequateCoolerForHighTdp` (tôn trọng `AIO` / `DUAL_TOWER` / tên dòng tháp đôi), `estimateCoolerTdpWatts`; đồng bộ `DUAL_TOWER` ở `workbench-compat.ts` |
 | **Workbench Hard+Soft Guardrails** | `workbench-compat.ts`, `WorkbenchPage.tsx` | Hoàn thành | Đồng bộ `R1–R10` cục bộ (fallback khi API lỗi), stepper số lượng `RAM/SSD` (`1..2`) nối xuyên suốt `/compatibility/check`, `/assistant/explain-build`, `/builds/custom` & Giỏ hàng; badge Đỏ/Vàng ngay trên cột chọn trước khi lắp; Dialog tư vấn 3 lựa chọn cho `Gợi ý tối ưu` |
 | **Chặng 3 — Lean Level 3 Hardening** | `audit.service.ts` (`audit_logs`), `vietqr-expiry.worker.ts`, `check-boundaries.mjs`, `llm.adapter.ts` | Hoàn thành | Audit log 6 trường bất biến, worker tự hủy VietQR quá 10 phút + hoàn kho Atomic, boundary check 0 vi phạm, Grounded `POST /api/assistant/explain-build` (cache 15 phút, PII masking, prompt-injection guard, circuit breaker) |
 | **Build History & Snapshots** | `snapshot-builder.ts`, `history.service.ts`, `builds.routes.ts` | Hoàn thành | Snapshot 3 tầng + `useIgpu` + `quantities` bất biến, Optimistic Locking (`409`), ABAC `DELETE`, chống IDOR, HMAC `confirmationToken`, Revalidate giá/kho, Compare 2–3 build, Reoptimize, Apply-proposal |
-| **Saved Builds, Compare & UI Studio** | `SavedBuildsPage.tsx`, `ComparePage.tsx`, `RadarScoreChart.tsx`, `ConfiguratorPage.tsx`, `MASTER.md`, `/_preview` | Hoàn thành | Detail Dialog, Quick Compare Sheet, Confirm `AlertDialog` xóa build (`BR-010`), `ConfiguratorPage` scope `solveError`, `salesAdvisory`, `surplusAdvice`, `advisoryNotes` vào `canvasTab === 'active'`; preview React `.tsx` tại `/_preview` |
-| **Seed bàn giao (`-TMP`)** | `backend/prisma/catalog-data.ts` | Đã bàn giao xong | Đã chuẩn hóa toàn bộ sang 54 SKU chính thức + ảnh `.webp` |
+| **Saved Builds, Compare & UI Studio** | `SavedBuildsPage.tsx`, `ComparePage.tsx`, `RadarScoreChart.tsx`, `ConfiguratorPage.tsx`, `HomePage.tsx`, `MASTER.md`, `/_preview` | Hoàn thành | Hộp thoại **So sánh cấu hình hiện tại & bản tạm trước đó** (6 KPI + bảng diff); **Khôi phục bản này** hoán đổi 2 chiều + sync Backend (`restoreBuildId`); `HomePage` tinh gọn (bỏ hardcode số SKU, tỉ lệ khung ổn định); scope `solveError`/`salesAdvisory`/`surplusAdvice`/`advisoryNotes` vào `canvasTab === 'active'` |
+| **Seed chính thức (225 SKU)** | `backend/prisma/catalog-data.ts` | Hoàn thành | 225 SKU (15×15 danh mục, gồm màn QD-OLED, Capture/Sound/LAN/USB card) + 7 nhóm công năng đại diện + ảnh `.webp` |
 
 ---
 
@@ -53,7 +53,18 @@
 - **Two-Phase Budget Split & Surplus Policy 2 lớp:** Chọn màn hình theo workload & `experienceFilters` trước khi giải lõi PC; sau giải áp dụng `applySurplusUpgradeWaterfall` (kèm trần giảm hiệu quả biên, VD `office_igpu` chặn `RAM <= 16GB`, `SSD <= 1TB`) + `buildSurplusAdvice` (khuyên tiết kiệm trung thực + nút nâng cấp tùy chọn).
 - **Phân loại lỗi 3 bước:** `500 DATA_INCOMPLETE_ERROR` → `422 NO_CATALOG_SOLUTION` → `422 BUDGET_EXCEEDED` kèm tối đa 3 `tradeoffOptions` (`SWITCH_IGPU` bị chặn với workload `minVramGb >= 12`, `DETACH_PERIPHERALS`, `INCREASE_BUDGET`).
 
+- **Cập nhật 2027-01-02 (`optimization-solver.ts`, `scoring-engine.ts`):**
+  - Chặn crash V8 Heap OOM khi `softPreferences.colorTheme` khớp nhiều SKU bằng cách giới hạn pool `isSoftPreferred`.
+  - Áp dụng **Realistic Lower Bound (`minEstTotal` + `cleanEstTotal`)**, `valueExtra` phân tầng GPU, `utilScore` đơn điệu và **Pareto Frontier + Kneedle Knee Point** cho `BEST_VALUE` (xử lý dứt điểm tụt giá & mất đơn điệu trên 639 tổ hợp).
+  - Nâng cấp `buildSurplusAdvice` sang **Counterfactual Marginal-Utility** (0 Gemini) cho cả 8 khe lõi + cặp `GPU+PSU` + ngoại vi đúng nhu cầu + mở rộng, áp dụng kiểu **cộng dồn (`pinnedSlots`)** giữ nguyên dàn PC gốc.
+  - Bảo vệ màn hình đã ghim qua **`pinnedPeripheralIds`** trong `applySurplusUpgradeWaterfall` (không tự tráo màn người dùng đã chọn ở Tự lắp thủ công).
+  - Hỗ trợ `preferOled` trong `matchesMonitorExperience` / `rankMonitorsForWorkload` (không phạt vượt khung giá màn mặc định; trả `advisoryNotes` trung thực khi ngân sách thấp).
+
 ### 3.3. Module `aiAssistant` (Zero-Tech Consultative Advisory & Chặng 3 Hardening)
+- **Cập nhật 2027-01-02 (`requirement-state.ts`, `llm.adapter.ts`, `intent-router.service.ts`, `ai-assistant.routes.ts`):**
+  - 7 nhóm công năng đại diện + từ điển `DOMAIN_TAXONOMY` 100+ ngành/phần mềm VN + `findMatchedCustomWorkload` khớp động workload do Admin tạo.
+  - Chặn toàn bộ bẫy chuỗi con tiếng Việt bằng ranh giới từ Unicode (`'êm'` trong `'thêm'`, `'loa'` trong `'loại'`, `'ae'`, `'card đồ họa'`, `'màn 4K/FHD'`); bắt buộc đơn vị tiền cho ngân sách (`25tr5`/`30 cu`, chặn nhầm `3 quạt`/`2TB HDD`/`32GB RAM`); bổ sung `stripVietnameseAccents` cho cụm đa từ không dấu.
+  - Gắn `addonSpecs.keyword` (`capture`, `sound`, `network`, `usb`, `m.2`, `wifi`) cho `EXPANSION_CARD`; thêm `clearPinnedSlots: true` trong `buildSuggestedActions`; thêm `restoreBuildId` đồng bộ `requirementState` khi khôi phục bản tạm; siết **`R5`** (`Math.max(2, gpu.pcie8PinCount)` dây PCIe 8-pin cho GPU 12VHPWR) và đưa `compat.warnings` quan trọng vào `compatibilityNotes` của `explain-build`; mở rộng `parseIntentFallback` với `currentState` và `experienceFilters`.
 - **`extractMultiSlotRequirements()` & `resolveMentionedParts()`:** Trích xuất trải nghiệm đời thường (*"màn chuẩn màu"*, *"chuột mượt nhẹ"*, *"phòng ngủ chạy êm"*, *"HDD 2TB"*, *"3 quạt"*); khớp linh kiện khách nhắc cả bằng bảng model phổ biến lẫn **dynamic alphanumeric model tokens** (nhận diện tự động linh kiện mới Admin thêm như `9800X3D`, `B850M`, `RTX 5070 Ti`, không match nhầm thông số chung `32GB DDR5 6000MHz` / `750W`).
 - **Vòng đời `mentionedPartIds` đơn lượt:** Giữ qua các bước phỏng vấn (`interviewAnswer`) nếu chưa đủ ràng buộc, sau khi hoàn tất lượt giải hoặc khi nhận `requirementOverride` hoặc tin nhắn text mới không nhắc linh kiện thì **tự xóa `mentionedPartIds: undefined`** để không tái phát `salesAdvisory` cũ.
 - **`AdvisoryAuditService` (`AuditFactSheetDto`):** Kiểm toán 3 lớp thuần logic (Hard `R1–R10` + `HARD_RAM_PLATFORM_UNAVAILABLE` / Soft VRM-Cooler-Wi-Fi-Monitor / Workload & Budget), dùng chung `thermal-tier.ts` (không báo oan `DUAL_TOWER`).
@@ -88,20 +99,27 @@
 
 ---
 
-## 5. Kết quả kiểm thử xác minh (2026-12-30)
+## 5. Kết quả kiểm thử xác minh (2027-01-02)
 
 - **Backend (`backend/`):**
   - `npm run check:arch`: **PASSED (47 files scanned, 0 violations)**
   - `npm run typecheck`: **0 lỗi**
-  - `npm test`: **9/9 test files, 95/95 tests PASS** (bao gồm `suite8-consultative-pareto.test.ts` 7/7 với benchmark 1.000 SKU `~61ms`, HTTP integration `supertest` và regression tests cho Bug 1 `mentionedPartIds`, Bug 2 `DUAL_TOWER`, Bug 4 dynamic model tokens)
+  - `npx vitest run --maxWorkers=1`: **9/9 test files, 108/108 tests PASS** (gồm regression tests `R5` 12VHPWR, `pinnedPeripheralIds` màn hình, OLED/fallback, P0/P1/P2 NLP, `clearPinnedSlots`)
   - `npm run build`: **PASS** (`dist/main.js`)
 - **Frontend (`frontend/`):**
-  - `npm run typecheck`: **0 lỗi**
-  - `npm test`: **4/4 test files, 28/28 tests PASS** (bao gồm `member3-flows.test.tsx` 5/5 với regression test Bug 3 ẩn banner khi sang tab `"Bản tạm trước đó"`)
+  - `npx tsc --noEmit`: **0 lỗi**
+  - `npx vitest run --maxWorkers=1`: **4/4 test files, 34/34 tests PASS**
   - `npm run build`: **PASS**
+- **Live Test Matrix Audits trên Docker (`http://localhost:3001`, 225 SKU):**
+  - Solver 639-Combo Matrix Audit: **0 OOM · 0 HTTP 500 · 0 incompat · 0 overBudget · 0 monotonicityDrops · 0 priceCliffs · 0 noiseInversions**
+  - NLP Build Matrix Audit (`audit-nlp-matrix.mjs`): **102/102 PASS (100%)** (`p50=81.7ms`, `p95=165.6ms`, `max=390.9ms`, 0 HTTP 500)
+  - Interleaved Configurator Matrix (`audit-full-configurator-matrix.mjs`): **34/34 PASS (100%)** (`p50=69.8ms`, `p95=209.4ms`, `max=281.2ms`, 0 HTTP 500)
+  - Workbench Manual Build Matrix (`audit-workbench-matrix.mjs`): **47/47 PASS (100%)** (`p50=8ms`, `p95=122.5ms`, `max=170.3ms`, 0 HTTP 500)
+  - Live API E2E + 175-Combo Stress Test (`live-e2e-225.mjs`): **27 PASS, 0 WARN, 0 FAIL** (`p50=54.2ms`, `p95=148.7ms`, `max=368.6ms`)
 
 ---
 
-## 6. Lưu ý vận hành còn lại
+## 6. Lưu ý vận hành hiện tại
 
-- **Cơ sở dữ liệu PostgreSQL thật:** Khi bật lại Docker Desktop / PostgreSQL, cần chạy `npx prisma db push` và `npm run db:seed` trong `backend/` để đồng bộ 4 cột mới (`ramSpeedMhz`, `casLatency`, `isEcc`, `benchmarkProfileJson`) và bảng `audit_logs` lên DB sống trước khi test end-to-end.
+- **Docker Stack sống (`Develop`):** `smart-pc-builder-pg` (`:5433`), `smart-pc-builder-api` (`:3001`), và `smart-pc-builder-web` (`:5173`) đã rebuild & chạy healthy với **225 SKU (15×15)** và **7 nhóm công năng đại diện**.
+- **Lưu ý Git & Gemini:** Toàn bộ thay đổi mới đang để local trên `Develop` (chưa commit/push theo yêu cầu); `GEMINI_API_KEY` để trống nên hệ thống chạy ổn định bằng `FACT_RENDERER` / `RULE_ENGINE` fallback, khi gắn key sẽ tự kích hoạt Lớp 2 `parseIntentFallback` và diễn giải Gemini grounded.

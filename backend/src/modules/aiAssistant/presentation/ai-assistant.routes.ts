@@ -100,6 +100,7 @@ const ChatRequestSchema = z
       .optional(),
     skipInterview: z.boolean().optional(),
     resetConversation: z.boolean().optional(),
+    restoreBuildId: z.string().uuid().optional(),
     requirementOverride: z
       .object({
         budgetVnd: z.number().int().positive().optional(),
@@ -127,6 +128,7 @@ const ChatRequestSchema = z
             minMonitorRefreshHz: z.number().int().positive().optional(),
             minMonitorSrgb: z.number().int().min(50).max(100).optional(),
             preferIps: z.boolean().optional(),
+            preferOled: z.boolean().optional(),
             preferErgonomicMouse: z.boolean().optional(),
             preferQuiet: z.boolean().optional(),
           })
@@ -145,6 +147,7 @@ const ChatRequestSchema = z
       Boolean(data.interviewAnswer) ||
       Boolean(data.skipInterview) ||
       Boolean(data.resetConversation) ||
+      Boolean(data.restoreBuildId) ||
       Boolean(data.requirementOverride) ||
       Boolean(data.actionType),
     { message: 'Vui lòng nhập nội dung câu hỏi hoặc chọn một tùy chọn tư vấn' },
@@ -319,6 +322,7 @@ export function createAiAssistantRouter(prisma: PrismaClient) {
         interviewAnswer: body.interviewAnswer,
         skipInterview: body.skipInterview,
         resetConversation: body.resetConversation,
+        restoreBuildId: body.restoreBuildId,
         requirementOverride: body.requirementOverride,
       });
       return sendOk(res, result);
@@ -520,7 +524,12 @@ export function createAiAssistantRouter(prisma: PrismaClient) {
         summary: fallbackSummary,
         strengths: fallbackStrengths,
         limitations: fallbackLimitations,
-        compatibilityNotes: compat.issues.map((i) => i.message),
+        compatibilityNotes: [
+          ...compat.issues.map((i) => i.message),
+          ...compat.warnings
+            .filter((w) => w.code !== 'WARN_INCOMPLETE_SLOTS' && w.code !== 'WARN_ESTIMATED_BENCHMARK')
+            .map((w) => w.message),
+        ],
       });
 
       if (explainCache.size >= EXPLAIN_CACHE_MAX_SIZE) {

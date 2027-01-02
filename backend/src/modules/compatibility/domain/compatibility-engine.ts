@@ -241,11 +241,12 @@ export class CompatibilityEngine {
           });
         }
         if (slots.gpu.has12vhpwr) {
-          if (!slots.psu.has12vhpwr && slots.psu.pcie8PinCount < 2) {
+          const requiredPcie8 = Math.max(2, slots.gpu.pcie8PinCount);
+          if (!slots.psu.has12vhpwr && slots.psu.pcie8PinCount < requiredPcie8) {
             issues.push({
               ruleId: 'R5',
               severity: 'ERROR',
-              message: 'Nguồn thiếu dây cấp điện riêng cho card đồ họa (cần đầu 12VHPWR hoặc tối thiểu 2 dây PCIe 8-pin). Cách sửa: đổi bộ nguồn có đủ dây nguồn cho card.',
+              message: `Nguồn thiếu dây cấp điện riêng cho card đồ họa (cần đầu 12VHPWR hoặc tối thiểu ${requiredPcie8} dây PCIe 8-pin, nguồn hiện chỉ có ${slots.psu.pcie8PinCount} dây). Cách sửa: đổi bộ nguồn chuẩn ATX 3.0 có đầu 12VHPWR hoặc có đủ ${requiredPcie8} dây PCIe 8-pin.`,
             });
           }
         } else if (slots.psu.pcie8PinCount < slots.gpu.pcie8PinCount) {

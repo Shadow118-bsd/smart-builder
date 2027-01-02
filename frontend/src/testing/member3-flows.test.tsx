@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ConfiguratorPage } from '../features/configurator/ConfiguratorPage';
 import { HomePage } from '../features/home/HomePage';
@@ -662,6 +662,175 @@ describe('Member 3 Chặng 2B — Dynamic Workloads, XAI Review Dialog, 3-Tier T
       pinnedSlots: { CPU: 'cpu-14600k', MAINBOARD: 'mb-h610' },
       budgetVnd: 30_000_000,
     });
+  });
+
+  it('ConfiguratorPage opens Compare Dialog between activeBuild and previousBuild and toggles diff filter', async () => {
+    const prevBuild: BuildSnapshot = {
+      ...SAMPLE_BUILD,
+      id: 'b-cmp-prev',
+      totalPriceVnd: 22_000_000,
+      pcTotalPriceVnd: 22_000_000,
+      peripheralsTotalPriceVnd: 0,
+      scores: {
+        ...SAMPLE_BUILD.scores,
+        sBalance: 82,
+        metrics: {
+          fps1080p: 150,
+          fps2k: 112,
+          render4kScore: 68,
+          estimatedWatts: 340,
+          noiseDb: 40,
+          bottleneckPct: 12,
+          bottleneckSide: 'BALANCED',
+        },
+      },
+      slots: [
+        {
+          category: 'CPU',
+          tier: 'CORE',
+          quantity: 1,
+          componentId: 'cpu-12400f',
+          name: 'Intel Core i5-12400F',
+          brand: 'Intel',
+          priceVnd: 2_990_000,
+          imageUrl: '/assets/parts/cpu.svg',
+          specSummary: 'LGA1700 · 65W',
+        },
+        {
+          category: 'COOLER',
+          tier: 'CORE',
+          quantity: 1,
+          componentId: 'clr-single',
+          name: 'ID-COOLING SE-214-XT',
+          brand: 'ID-COOLING',
+          priceVnd: 450_000,
+          imageUrl: '/assets/parts/cooler.svg',
+          specSummary: 'Tháp đơn 150mm',
+        },
+      ],
+    };
+
+    const currBuild: BuildSnapshot = {
+      ...prevBuild,
+      id: 'b-cmp-curr',
+      totalPriceVnd: 22_890_000,
+      pcTotalPriceVnd: 22_500_000,
+      peripheralsTotalPriceVnd: 390_000,
+      scores: {
+        ...prevBuild.scores,
+        sBalance: 88,
+        metrics: {
+          fps1080p: 155,
+          fps2k: 115,
+          render4kScore: 70,
+          estimatedWatts: 350,
+          noiseDb: 38,
+          bottleneckPct: 9,
+          bottleneckSide: 'BALANCED',
+        },
+      },
+      slots: [
+        prevBuild.slots[0]!,
+        {
+          category: 'COOLER',
+          tier: 'CORE',
+          quantity: 1,
+          componentId: 'clr-dual',
+          name: 'Thermalright Peerless Assassin 120 SE',
+          brand: 'Thermalright',
+          priceVnd: 950_000,
+          imageUrl: '/assets/parts/cooler.svg',
+          specSummary: 'Tháp đôi 155mm',
+        },
+        {
+          category: 'MOUSE',
+          tier: 'PERIPHERAL',
+          quantity: 1,
+          componentId: 'mouse-g102',
+          name: 'Logitech G102 Lightsync',
+          brand: 'Logitech',
+          priceVnd: 390_000,
+          imageUrl: '/assets/parts/mouse.svg',
+          specSummary: 'Có dây · 8000 DPI',
+        },
+      ],
+    };
+
+    let callIdx = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/catalog/workloads')) {
+          return new Response(JSON.stringify({ success: true, data: { items: SAMPLE_WORKLOADS } }), {
+            status: 200,
+          });
+        }
+        if (url.includes('/api/catalog/components')) {
+          return new Response(JSON.stringify({ success: true, data: { items: [] } }), {
+            status: 200,
+          });
+        }
+        if (url.includes('/api/assistant/chat')) {
+          callIdx += 1;
+          return new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                conversationId: 'conv-cmp-1',
+                routeUsed: 'HYBRID_SOLVE',
+                llmCallsCount: 0,
+                stepsExecuted: 1,
+                loopAborted: false,
+                replyText: 'Đã cập nhật cấu hình.',
+                proposals: [],
+                warnings: [],
+                build: callIdx === 1 ? prevBuild : currBuild,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+      }),
+    );
+
+    renderWithQuery(<ConfiguratorPage />);
+
+    const input = await screen.findByLabelText(/Nhập yêu cầu tư vấn cấu hình/i);
+    // Before 2 builds exist, "So sánh" button should not appear
+    expect(screen.queryByRole('button', { name: 'So sánh' })).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'Gaming 2K 25 triệu' } });
+    fireEvent.click(screen.getByRole('button', { name: /Gửi yêu cầu/i }));
+    await waitFor(() => expect(callIdx).toBe(1));
+
+    fireEvent.change(input, { target: { value: 'Nâng tản nhiệt và thêm chuột' } });
+    fireEvent.click(screen.getByRole('button', { name: /Gửi yêu cầu/i }));
+    await waitFor(() => expect(callIdx).toBe(2));
+
+    // Open Compare Dialog
+    const cmpBtn = await screen.findByRole('button', { name: 'So sánh' });
+    fireEvent.click(cmpBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('So sánh cấu hình hiện tại và bản tạm trước đó')).toBeInTheDocument();
+    // Default filter shows only changed items (COOLER changed, MOUSE added; CPU hidden)
+    expect(within(dialog).getByText('Thermalright Peerless Assassin 120 SE')).toBeInTheDocument();
+    expect(within(dialog).getByText('Logitech G102 Lightsync')).toBeInTheDocument();
+    expect(within(dialog).getByText('Đổi')).toBeInTheDocument();
+    expect(within(dialog).getByText('Mới')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Intel Core i5-12400F')).not.toBeInTheDocument();
+    expect(within(dialog).getAllByText(/\+890\.000/).length).toBeGreaterThanOrEqual(1);
+
+    // Toggle "Xem tất cả" -> CPU appears as "Giữ nguyên"
+    fireEvent.click(within(dialog).getByRole('button', { name: /Xem tất cả \(3\)/i }));
+    expect(within(dialog).getAllByText('Intel Core i5-12400F')).toHaveLength(2);
+    expect(within(dialog).getByText('Giữ nguyên')).toBeInTheDocument();
+
+    // Footer restore/keep buttons removed
+    expect(within(dialog).queryByRole('button', { name: 'Khôi phục bản trước' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Giữ cấu hình hiện tại' })).not.toBeInTheDocument();
   });
 
   it('HomePage renders 2-column showcase, 3 editorial pillars, and live storefront preview without hardcoded SKU counts', async () => {

@@ -337,7 +337,7 @@ export class ScoringEngine {
       const pcBudgetVnd = Math.max(1_000_000, targetBudgetVnd - peripheralsTotalPriceVnd);
       const util = pcTotalPriceVnd / pcBudgetVnd;
       const utilScore =
-        util >= 0.85 && util <= 1.0 ? 100 : util >= 0.7 ? 84 : util >= 0.55 ? 68 : 55;
+        util >= 0.85 ? 100 : clamp(25 + (util / 0.85) * 75, 25, 100);
       sValue = round2(clamp(0.75 * baseValue + 0.25 * utilScore, 0, 100));
     }
 

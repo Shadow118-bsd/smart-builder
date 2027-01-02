@@ -154,6 +154,15 @@ export interface ParsedIntentResult {
   needsMonitor?: boolean;
   includeAddons?: Array<'HDD' | 'CASE_FAN' | 'EXPANSION_CARD'>;
   includePeripherals?: Array<'MONITOR' | 'KEYBOARD' | 'MOUSE' | 'AUDIO'>;
+  experienceFilters?: {
+    minMonitorResolution?: 'FHD' | '2K' | '4K';
+    minMonitorRefreshHz?: number;
+    minMonitorSrgb?: number;
+    preferIps?: boolean;
+    preferOled?: boolean;
+    preferErgonomicMouse?: boolean;
+    preferQuiet?: boolean;
+  };
   preferredBrand?: string;
   colorTheme?: 'BLACK' | 'WHITE' | 'SILVER' | 'ANY';
 }
@@ -168,6 +177,17 @@ const ParsedIntentSchema = z.object({
   needsMonitor: z.boolean().optional(),
   includeAddons: z.array(z.enum(['HDD', 'CASE_FAN', 'EXPANSION_CARD'])).optional(),
   includePeripherals: z.array(z.enum(['MONITOR', 'KEYBOARD', 'MOUSE', 'AUDIO'])).optional(),
+  experienceFilters: z
+    .object({
+      minMonitorResolution: z.enum(['FHD', '2K', '4K']).optional(),
+      minMonitorRefreshHz: z.number().int().positive().optional(),
+      minMonitorSrgb: z.number().int().min(50).max(100).optional(),
+      preferIps: z.boolean().optional(),
+      preferOled: z.boolean().optional(),
+      preferErgonomicMouse: z.boolean().optional(),
+      preferQuiet: z.boolean().optional(),
+    })
+    .optional(),
   preferredBrand: z.string().trim().min(2).max(40).optional(),
   colorTheme: z.enum(['BLACK', 'WHITE', 'SILVER', 'ANY']).optional(),
 });
@@ -480,6 +500,12 @@ export class GeminiLlmAdapter implements LlmPlannerPort {
   async parseIntentFallback(input: {
     userMessage: string;
     workloads: Array<{ id: string; name: string; description: string }>;
+    currentState?: {
+      workloadId?: string;
+      budgetVnd?: number;
+      needsMonitor?: boolean;
+      objectivePolicy?: string;
+    };
   }): Promise<ParsedIntentResult | null> {
     if (!this.apiKey && !this.generateContentFn) {
       return null;
@@ -493,12 +519,16 @@ export class GeminiLlmAdapter implements LlmPlannerPort {
     const workloadsDoc = input.workloads
       .map((w) => `- "${w.id}": ${w.name} (${w.description})`)
       .join('\n');
+    const stateDoc = input.currentState
+      ? `Trạng thái hiện tại: ${JSON.stringify(input.currentState)}`
+      : 'Trạng thái hiện tại: chưa có.';
 
     const prompt = [
       'Bạn là bộ trích xuất yêu cầu cấu hình PC sang JSON.',
-      'Chỉ điền những trường ĐƯỢC NÊU RÕ hoặc SUY RA CHẮC CHẮN từ câu của người dùng. KHÔNG tự bịa giá trị mặc định.',
+      'Chỉ điền những trường ĐƯỢC NÊU RÕ hoặc SUY RA CHẮC CHẮN từ câu của người dùng. KHÔNG tự bịa giá trị mặc định. KHÔNG đổi workloadId nếu người dùng chỉ nhắc tới độ phân giải màn hình hoặc linh kiện lẻ.',
       `Danh sách workloadId hợp lệ:\n${workloadsDoc}`,
-      'Các trường JSON tùy chọn: budgetVnd (số nguyên VND, 5000000–200000000), workloadId, objectivePolicy (BEST_BALANCED|BEST_PERFORMANCE|BEST_VALUE|MIN_NOISE|MAX_UPGRADEABILITY), useIgpu (boolean), needsMonitor (boolean), includeAddons (HDD|CASE_FAN|EXPANSION_CARD)[], includePeripherals (MONITOR|KEYBOARD|MOUSE|AUDIO)[], preferredBrand (Intel|AMD|...), colorTheme (BLACK|WHITE|SILVER|ANY).',
+      stateDoc,
+      'Các trường JSON tùy chọn: budgetVnd (số nguyên VND, 5000000–200000000), workloadId, objectivePolicy (BEST_BALANCED|BEST_PERFORMANCE|BEST_VALUE|MIN_NOISE|MAX_UPGRADEABILITY), useIgpu (boolean), needsMonitor (boolean), includeAddons (HDD|CASE_FAN|EXPANSION_CARD)[], includePeripherals (MONITOR|KEYBOARD|MOUSE|AUDIO)[], experienceFilters { minMonitorResolution (FHD|2K|4K), minMonitorRefreshHz, minMonitorSrgb, preferIps, preferOled, preferErgonomicMouse, preferQuiet }, preferredBrand (Intel|AMD|...), colorTheme (BLACK|WHITE|SILVER|ANY).',
       `Câu người dùng: """${sanitizedMessage}"""`,
     ].join('\n\n');
 

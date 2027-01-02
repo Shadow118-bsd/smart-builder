@@ -83,10 +83,8 @@ export function CartCheckoutPage() {
   const { user, cartTab, setCartTab, setAuthModalOpen, setActivePage, showToast } = useAppStore();
 
   const [recipientName, setRecipientName] = useState(user?.fullName || '');
-  const [shippingAddress, setShippingAddress] = useState(
-    user?.defaultAddress || '268 Lý Thường Kiệt, Quận 10, TP.HCM',
-  );
-  const [phone, setPhone] = useState(user?.phone || '0909123456');
+  const [shippingAddress, setShippingAddress] = useState(user?.defaultAddress || '');
+  const [phone, setPhone] = useState(user?.phone || '');
   const [note, setNote] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'COD' | 'BANK_TRANSFER_SEPAY'>('BANK_TRANSFER_SEPAY');
   const [activeQrOrder, setActiveQrOrder] = useState<OrderView | null>(null);
@@ -742,6 +740,11 @@ export function CartCheckoutPage() {
                                   <span className="truncate text-foreground">
                                     {item.component?.name ?? item.componentId}
                                   </span>
+                                  {item.quantity > 1 && (
+                                    <span className="mono ml-1.5 inline-flex items-center rounded bg-card px-1.5 py-0.5 text-[10.5px] font-semibold text-foreground">
+                                      ×{item.quantity}
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                               <span className="mono shrink-0 text-muted-foreground">

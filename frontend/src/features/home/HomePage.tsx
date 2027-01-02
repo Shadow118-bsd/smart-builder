@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, CheckCircle2, Layers, Sparkles, Wrench } from 'lucide-react';
+import { ArrowRight, Layers, Sparkles, Wrench } from 'lucide-react';
 import { apiRequest, ApiClientError } from '../../lib/api-client';
 import { formatVnd, getSlotGroup, partSpecLine, resolvePartImageUrl } from '../../lib/format';
 import type { ComponentItem, ObjectivePolicy, SlotGroup, WorkloadItem } from '../../lib/types';
@@ -16,10 +16,8 @@ const FALLBACK_PROMPTS = [
 interface ShowcasePreset {
   id: string;
   tabLabel: string;
-  badge: string;
   title: string;
   summary: string;
-  highlights: string[];
   promptText: string;
   budget: number;
   workloadId: string;
@@ -32,11 +30,8 @@ const SHOWCASE_PRESETS: ShowcasePreset[] = [
   {
     id: 'gaming',
     tabLabel: 'Gaming 2K',
-    badge: 'Hiệu năng / Giá tốt',
     title: 'Cấu hình Gaming 2K cân bằng',
-    summary:
-      'Ưu tiên card đồ họa VRAM rộng, nguồn dư biên an toàn và luồng gió mát để giữ khung hình ổn định.',
-    highlights: ['Kiểm chứng tương thích 3 tầng', 'Cân bằng CPU ↔ GPU', 'Tối ưu theo kho thực tế'],
+    summary: 'Card đồ họa VRAM rộng, nguồn dư biên an toàn và luồng gió mát để giữ khung hình ổn định.',
     promptText: 'Tư vấn bộ Gaming 2K cân bằng trong tầm 25 triệu',
     budget: 25_000_000,
     workloadId: 'gaming_2k_aaa',
@@ -47,11 +42,8 @@ const SHOWCASE_PRESETS: ShowcasePreset[] = [
   {
     id: 'creator',
     tabLabel: 'Đồ họa & Dựng phim',
-    badge: 'Chuẩn màu · Đa nhân',
     title: 'Cấu hình Đồ họa & Dựng phim 4K',
-    summary:
-      'Phân bổ hợp lý giữa CPU đa nhân, RAM dung lượng lớn và màn hình chuẩn màu cho công việc sáng tạo.',
-    highlights: ['Tự tách ngân sách PC & Màn', 'Ưu tiên CUDA / VRAM lớn', 'Báo rõ điểm mạnh & giới hạn'],
+    summary: 'Cân đối CPU đa nhân, RAM dung lượng lớn và màn hình chuẩn màu cho công việc sáng tạo.',
     promptText: 'Tư vấn bộ đồ họa dựng phim 4K kèm màn chuẩn màu khoảng 32 triệu',
     budget: 32_000_000,
     workloadId: 'video_editing_4k',
@@ -62,11 +54,8 @@ const SHOWCASE_PRESETS: ShowcasePreset[] = [
   {
     id: 'office',
     tabLabel: 'Văn phòng êm ái',
-    badge: 'Tiết kiệm · Ít ồn',
     title: 'Cấu hình Văn phòng đồ họa tích hợp',
-    summary:
-      'Tận dụng CPU có đồ họa tích hợp sẵn, vận hành êm ái, mát mẻ và dễ gắn thêm card rời khi cần nâng cấp.',
-    highlights: ['Chặn lãng phí ngân sách dư', 'Vận hành yên tĩnh', 'Sẵn sàng nâng cấp card rời'],
+    summary: 'Vận hành êm ái, mát mẻ, tối ưu chi phí và sẵn sàng gắn thêm card rời khi cần.',
     promptText: 'Tư vấn bộ văn phòng học tập dùng đồ họa tích hợp êm ái khoảng 12 triệu',
     budget: 12_000_000,
     workloadId: 'office_igpu',
@@ -320,10 +309,10 @@ export function HomePage() {
               <button
                 type="submit"
                 aria-label="Gửi yêu cầu tư vấn"
-                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border-0 bg-primary px-5 text-[13px] font-medium text-primary-foreground transition-opacity hover:opacity-85"
+                title="Tư vấn ngay"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 bg-primary text-primary-foreground transition-opacity hover:opacity-85"
               >
-                <span>Tư vấn</span>
-                <ArrowRight size={14} aria-hidden="true" />
+                <ArrowRight size={16} aria-hidden="true" />
               </button>
             </form>
 
@@ -349,28 +338,25 @@ export function HomePage() {
             </div>
           </div>
 
-          {/* Right Column: Flat Visual Showcase with Real Studio Image & 3 Interactive Tabs */}
+          {/* Right Column: Minimal Flat Showcase with Clean Studio Image & Underline Tabs */}
           <div
             aria-label="Cấu hình gợi ý tiêu biểu"
-            className="overflow-hidden rounded-[20px] border border-border bg-card shadow-[var(--shadow-md)]"
+            className="overflow-hidden rounded-2xl border border-border/80 bg-card"
           >
-            <div className="relative aspect-[16/9] w-full overflow-hidden bg-[var(--img-backdrop)]">
+            <div className="aspect-[16/9] w-full overflow-hidden bg-[var(--img-backdrop)]">
               <img
                 src="/assets/parts/case-studio.jpg"
                 alt="Không gian cấu hình máy tính SPC Hardware Studio"
                 className="block h-full w-full object-cover object-center"
               />
-              <span className="absolute top-3 right-3 rounded-full border border-white/15 bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm">
-                {activePreset.badge}
-              </span>
             </div>
 
             <div className="p-5">
-              {/* Interactive Scenario Tabs */}
+              {/* Minimal Underline Tabs */}
               <div
                 role="tablist"
                 aria-label="Chọn kịch bản cấu hình mẫu"
-                className="mb-4 flex items-center gap-1 rounded-full bg-secondary p-1"
+                className="mb-4 flex items-center gap-5 border-b border-border"
               >
                 {SHOWCASE_PRESETS.map((preset) => {
                   const active = preset.id === activePreset.id;
@@ -381,10 +367,10 @@ export function HomePage() {
                       role="tab"
                       aria-selected={active}
                       onClick={() => setActivePresetId(preset.id)}
-                      className={`flex-1 rounded-full border-0 px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                      className={`-mb-px border-0 border-b-[1.5px] bg-transparent px-0 pt-0 pb-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
                         active
-                          ? 'bg-card text-foreground shadow-[var(--shadow-sm)]'
-                          : 'bg-transparent text-muted-foreground hover:text-foreground'
+                          ? 'border-b-foreground text-foreground'
+                          : 'border-b-transparent text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       {preset.tabLabel}
@@ -393,27 +379,18 @@ export function HomePage() {
                 })}
               </div>
 
-              <h2 className="m-0 text-[18px] font-semibold tracking-tight text-foreground">
+              <h2 className="m-0 min-h-[24px] truncate text-[17px] leading-snug font-semibold tracking-tight text-foreground">
                 {activePreset.title}
               </h2>
-              <p className="mt-1.5 mb-4 text-[13px] leading-relaxed text-muted-foreground">
+              <p className="mt-1.5 mb-5 min-h-[44px] line-clamp-2 text-[13px] leading-[1.65] text-muted-foreground">
                 {activePreset.summary}
               </p>
 
-              <div className="mb-5 flex flex-wrap gap-x-4 gap-y-1.5 text-[12px] text-[var(--fg-2)]">
-                {activePreset.highlights.map((hl) => (
-                  <span key={hl} className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 size={13} className="shrink-0 text-[var(--ok)]" aria-hidden="true" />
-                    <span>{hl}</span>
-                  </span>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="flex flex-wrap items-center gap-4">
                 <button
                   type="button"
                   onClick={() => handleApplyShowcasePreset(activePreset)}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border-0 bg-primary px-4 text-[12.5px] font-semibold text-primary-foreground transition-opacity hover:opacity-85"
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full border-0 bg-primary px-4 text-[12.5px] font-semibold text-primary-foreground transition-opacity hover:opacity-85"
                 >
                   <span>Tư vấn cấu hình này</span>
                   <ArrowRight size={13} aria-hidden="true" />
@@ -421,9 +398,9 @@ export function HomePage() {
                 <button
                   type="button"
                   onClick={() => setActivePage('workbench')}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-input bg-secondary px-4 text-[12.5px] font-medium text-foreground transition-colors hover:border-foreground"
+                  className="border-0 bg-transparent p-0 text-[12.5px] font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
                 >
-                  <span>Tự lắp thủ công</span>
+                  Tự lắp thủ công
                 </button>
               </div>
             </div>
@@ -556,7 +533,7 @@ export function HomePage() {
         </div>
 
         {catalogPreviewQuery.isLoading ? (
-          <div className="mt-6 grid grid-cols-1 gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-6 grid min-h-[300px] grid-cols-1 gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
               <div key={i} className="space-y-3">
                 <div className="aspect-[4/3] w-full animate-pulse rounded-xl bg-secondary" />
@@ -566,11 +543,11 @@ export function HomePage() {
             ))}
           </div>
         ) : previewItems.length === 0 ? (
-          <div className="mt-6 rounded-xl border border-border bg-card px-6 py-10 text-center text-[13px] text-muted-foreground">
+          <div className="mt-6 flex min-h-[300px] items-center justify-center rounded-xl border border-border bg-card px-6 py-10 text-center text-[13px] text-muted-foreground">
             Chưa có linh kiện khả dụng ở tầng này. Vui lòng mở Gian hàng để xem thêm.
           </div>
         ) : (
-          <div className="mt-6 grid grid-cols-1 gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-6 grid min-h-[300px] grid-cols-1 gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
             {previewItems.map((part) => {
               const added = recentlyAddedId === part.id;
               return (
@@ -591,7 +568,7 @@ export function HomePage() {
                   <button
                     type="button"
                     onClick={() => setDetailPart(part)}
-                    className="line-clamp-2 border-0 bg-transparent p-0 text-left text-[13.5px] font-medium leading-snug text-foreground hover:underline"
+                    className="min-h-[38px] line-clamp-2 border-0 bg-transparent p-0 text-left text-[13.5px] font-medium leading-snug text-foreground hover:underline"
                   >
                     {part.name}
                   </button>

@@ -22,14 +22,363 @@ export const DEFAULT_BUDGET_VND = 25_000_000;
 export const DEFAULT_WORKLOAD_ID = 'gaming_2k_aaa';
 
 export const WORKLOAD_DISPLAY_LABELS: Record<string, string> = {
-  gaming_1080p: 'Gaming Full HD 1080p',
-  gaming_2k_aaa: 'Gaming 2K AAA',
-  video_editing_4k: 'Đồ họa & Dựng phim 4K',
-  web_dev_docker: 'Lập trình & Đa nhiệm',
-  office_igpu: 'Văn phòng & Học tập (đồ họa tích hợp)',
-  graphic_design_2d: 'Thiết kế Đồ họa 2D (Ps / Ai / Figma)',
-  '3d_render_ai': '3D Kiến trúc & AI Local',
+  gaming_1080p: 'Gaming eSports / Full HD',
+  gaming_2k_aaa: 'Gaming 2K / Đồ họa nặng',
+  video_editing_4k: 'Dựng phim & Hậu kỳ Video',
+  web_dev_docker: 'Lập trình, CNTT & Đa nhiệm',
+  office_igpu: 'Văn phòng & Học tập cơ bản',
+  graphic_design_2d: 'Thiết kế 2D & Sáng tạo nội dung',
+  '3d_render_ai': 'Kỹ thuật 3D, Kiến trúc & AI',
 };
+
+interface DomainTaxonomyRule {
+  workloadId: string;
+  forceIgpu?: boolean;
+  terms: Array<{ pattern: string; label: string }>;
+}
+
+const DOMAIN_TAXONOMY: DomainTaxonomyRule[] = [
+  {
+    workloadId: '3d_render_ai',
+    forceIgpu: false,
+    terms: [
+      { pattern: 'kiến trúc', label: 'kiến trúc' },
+      { pattern: 'nội thất', label: 'nội thất' },
+      { pattern: 'xây dựng', label: 'xây dựng' },
+      { pattern: 'kết cấu', label: 'kết cấu' },
+      { pattern: 'cơ khí', label: 'cơ khí' },
+      { pattern: 'kỹ thuật 3d', label: 'kỹ thuật 3D' },
+      { pattern: 'mô phỏng 3d', label: 'mô phỏng 3D' },
+      { pattern: 'autocad', label: 'AutoCAD' },
+      { pattern: 'revit', label: 'Revit' },
+      { pattern: 'sketchup', label: 'SketchUp' },
+      { pattern: 'lumion', label: 'Lumion' },
+      { pattern: 'v-ray', label: 'V-Ray' },
+      { pattern: 'vray', label: 'V-Ray' },
+      { pattern: 'enscape', label: 'Enscape' },
+      { pattern: 'corona', label: 'Corona Render' },
+      { pattern: 'solidworks', label: 'SolidWorks' },
+      { pattern: 'catia', label: 'CATIA' },
+      { pattern: 'inventor', label: 'Inventor' },
+      { pattern: 'ansys', label: 'Ansys' },
+      { pattern: 'blender', label: 'Blender' },
+      { pattern: '3ds max', label: '3ds Max' },
+      { pattern: '3dsmax', label: '3ds Max' },
+      { pattern: 'maya', label: 'Maya' },
+      { pattern: 'cinema 4d', label: 'Cinema 4D' },
+      { pattern: 'c4d', label: 'Cinema 4D' },
+      { pattern: 'houdini', label: 'Houdini' },
+      { pattern: 'zbrush', label: 'ZBrush' },
+      { pattern: 'unreal engine', label: 'Unreal Engine' },
+      { pattern: 'ue5', label: 'UE5' },
+      { pattern: 'ai local', label: 'AI local' },
+      { pattern: 'stable diffusion', label: 'Stable Diffusion' },
+      { pattern: 'comfyui', label: 'ComfyUI' },
+      { pattern: 'ollama', label: 'Ollama' },
+      { pattern: 'llm local', label: 'LLM local' },
+      { pattern: 'machine learning', label: 'Machine Learning' },
+      { pattern: 'deep learning', label: 'Deep Learning' },
+      { pattern: 'pytorch', label: 'PyTorch' },
+      { pattern: 'tensorflow', label: 'TensorFlow' },
+      { pattern: 'train ai', label: 'train AI' },
+      { pattern: 'khoa học dữ liệu', label: 'khoa học dữ liệu' },
+      { pattern: 'data science', label: 'Data Science' },
+    ],
+  },
+  {
+    workloadId: 'video_editing_4k',
+    forceIgpu: false,
+    terms: [
+      { pattern: 'premiere', label: 'Premiere' },
+      { pattern: 'davinci', label: 'DaVinci Resolve' },
+      { pattern: 'after effects', label: 'After Effects' },
+      { pattern: 'after effect', label: 'After Effects' },
+      { pattern: 'adobe ae', label: 'After Effects' },
+      { pattern: 'dùng ae', label: 'After Effects' },
+      { pattern: 'chạy ae', label: 'After Effects' },
+      { pattern: 'làm ae', label: 'After Effects' },
+      { pattern: 'capcut', label: 'CapCut' },
+      { pattern: 'final cut', label: 'Final Cut' },
+      { pattern: 'sony vegas', label: 'Sony Vegas' },
+      { pattern: 'filmora', label: 'Filmora' },
+      { pattern: 'camtasia', label: 'Camtasia' },
+      { pattern: 'dựng phim', label: 'dựng phim' },
+      { pattern: 'hậu kỳ', label: 'hậu kỳ video' },
+      { pattern: 'edit video', label: 'edit video' },
+      { pattern: 'chỉnh sửa video', label: 'chỉnh sửa video' },
+      { pattern: 'làm video', label: 'làm video' },
+      { pattern: 'làm youtube', label: 'làm YouTube' },
+      { pattern: 'làm tiktok', label: 'làm TikTok' },
+      { pattern: 'motion graphic', label: 'motion graphic' },
+      { pattern: 'vfx', label: 'VFX' },
+      { pattern: 'kỹ xảo', label: 'kỹ xảo' },
+      { pattern: 'render video', label: 'render video' },
+      { pattern: 'render 4k', label: 'render 4K' },
+      { pattern: 'render', label: 'render' },
+      { pattern: 'quay dựng', label: 'quay dựng' },
+      { pattern: '4k', label: 'video 4K' },
+      { pattern: 'media', label: 'media' },
+    ],
+  },
+  {
+    workloadId: 'graphic_design_2d',
+    forceIgpu: false,
+    terms: [
+      { pattern: 'photoshop', label: 'Photoshop' },
+      { pattern: 'illustrator', label: 'Illustrator' },
+      { pattern: 'figma', label: 'Figma' },
+      { pattern: 'lightroom', label: 'Lightroom' },
+      { pattern: 'indesign', label: 'InDesign' },
+      { pattern: 'coreldraw', label: 'CorelDRAW' },
+      { pattern: 'corel', label: 'Corel' },
+      { pattern: 'canva', label: 'Canva' },
+      { pattern: 'affinity', label: 'Affinity' },
+      { pattern: 'clip studio', label: 'Clip Studio' },
+      { pattern: 'thiết kế đồ họa', label: 'thiết kế đồ họa' },
+      { pattern: 'đồ họa 2d', label: 'đồ họa 2D' },
+      { pattern: 'thiết kế 2d', label: 'thiết kế 2D' },
+      { pattern: 'đồ họa', label: 'đồ họa' },
+      { pattern: 'thiết kế', label: 'thiết kế' },
+      { pattern: 'chỉnh ảnh', label: 'chỉnh ảnh' },
+      { pattern: 'nhiếp ảnh', label: 'nhiếp ảnh' },
+      { pattern: 'studio ảnh', label: 'studio ảnh' },
+      { pattern: 'ui/ux', label: 'UI/UX' },
+      { pattern: 'marketing', label: 'marketing' },
+      { pattern: 'content creator', label: 'content creator' },
+      { pattern: 'sáng tạo nội dung', label: 'sáng tạo nội dung' },
+      { pattern: 'in ấn', label: 'in ấn' },
+      { pattern: 'quảng cáo', label: 'quảng cáo' },
+      { pattern: 'thiết kế thời trang', label: 'thiết kế thời trang' },
+      { pattern: 'vẽ minh họa', label: 'vẽ minh họa' },
+    ],
+  },
+  {
+    workloadId: 'web_dev_docker',
+    terms: [
+      { pattern: 'docker', label: 'Docker' },
+      { pattern: 'kubernetes', label: 'Kubernetes' },
+      { pattern: 'k8s', label: 'Kubernetes' },
+      { pattern: 'lập trình', label: 'lập trình' },
+      { pattern: 'lập trình web', label: 'lập trình web' },
+      { pattern: 'code web', label: 'code web' },
+      { pattern: 'học it', label: 'CNTT / IT' },
+      { pattern: 'ngành it', label: 'CNTT / IT' },
+      { pattern: 'sinh viên it', label: 'CNTT / IT' },
+      { pattern: 'cntt', label: 'CNTT' },
+      { pattern: 'công nghệ thông tin', label: 'CNTT' },
+      { pattern: 'khoa học máy tính', label: 'khoa học máy tính' },
+      { pattern: 'kỹ thuật phần mềm', label: 'kỹ thuật phần mềm' },
+      { pattern: 'an toàn thông tin', label: 'an toàn thông tin' },
+      { pattern: 'cybersecurity', label: 'cybersecurity' },
+      { pattern: 'coding', label: 'coding' },
+      { pattern: 'code', label: 'code' },
+      { pattern: 'developer', label: 'developer' },
+      { pattern: 'dev', label: 'dev' },
+      { pattern: 'backend', label: 'backend' },
+      { pattern: 'frontend', label: 'frontend' },
+      { pattern: 'fullstack', label: 'fullstack' },
+      { pattern: 'android studio', label: 'Android Studio' },
+      { pattern: 'flutter', label: 'Flutter' },
+      { pattern: 'react native', label: 'React Native' },
+      { pattern: 'unity', label: 'Unity' },
+      { pattern: 'vs code', label: 'VS Code' },
+      { pattern: 'visual studio', label: 'Visual Studio' },
+      { pattern: 'intellij', label: 'IntelliJ' },
+      { pattern: 'pycharm', label: 'PyCharm' },
+      { pattern: 'java', label: 'Java' },
+      { pattern: 'python', label: 'Python' },
+      { pattern: 'node.js', label: 'Node.js' },
+      { pattern: 'nodejs', label: 'Node.js' },
+      { pattern: 'c++', label: 'C++' },
+      { pattern: 'c#', label: 'C#' },
+      { pattern: 'sql', label: 'SQL' },
+      { pattern: 'máy ảo', label: 'máy ảo' },
+      { pattern: 'vmware', label: 'VMware' },
+      { pattern: 'virtualbox', label: 'VirtualBox' },
+      { pattern: 'wsl', label: 'WSL' },
+      { pattern: 'linux', label: 'Linux' },
+      { pattern: 'data analyst', label: 'Data Analyst' },
+      { pattern: 'phân tích dữ liệu', label: 'phân tích dữ liệu' },
+      { pattern: 'power bi', label: 'Power BI' },
+      { pattern: 'tableau', label: 'Tableau' },
+      { pattern: 'chứng khoán', label: 'chứng khoán' },
+      { pattern: 'trading', label: 'trading' },
+      { pattern: 'forex', label: 'forex' },
+      { pattern: 'nhiều màn hình', label: 'nhiều màn hình' },
+      { pattern: 'đa nhiệm nặng', label: 'đa nhiệm nặng' },
+      { pattern: 'làm nhạc', label: 'làm nhạc' },
+      { pattern: 'fl studio', label: 'FL Studio' },
+      { pattern: 'ableton', label: 'Ableton' },
+      { pattern: 'cubase', label: 'Cubase' },
+      { pattern: 'thu âm', label: 'thu âm' },
+    ],
+  },
+  {
+    workloadId: 'gaming_1080p',
+    forceIgpu: false,
+    terms: [
+      { pattern: '1080p', label: '1080p' },
+      { pattern: 'full hd', label: 'Full HD' },
+      { pattern: 'fhd', label: 'Full HD' },
+      { pattern: 'esports', label: 'eSports' },
+      { pattern: 'esport', label: 'eSports' },
+      { pattern: 'valorant', label: 'Valorant' },
+      { pattern: 'cs2', label: 'CS2' },
+      { pattern: 'csgo', label: 'CS:GO' },
+      { pattern: 'liên minh', label: 'Liên Minh' },
+      { pattern: 'lmht', label: 'LMHT' },
+      { pattern: 'lol', label: 'LoL' },
+      { pattern: 'fc online', label: 'FC Online' },
+      { pattern: 'fifa', label: 'FIFA' },
+      { pattern: 'dota', label: 'Dota' },
+      { pattern: 'pubg', label: 'PUBG' },
+      { pattern: 'apex', label: 'Apex Legends' },
+      { pattern: 'overwatch', label: 'Overwatch' },
+      { pattern: 'genshin', label: 'Genshin Impact' },
+      { pattern: 'naraka', label: 'Naraka' },
+      { pattern: 'minecraft', label: 'Minecraft' },
+      { pattern: 'roblox', label: 'Roblox' },
+      { pattern: 'đột kích', label: 'Đột Kích' },
+      { pattern: 'game online', label: 'game online' },
+      { pattern: 'game nhẹ', label: 'game nhẹ' },
+    ],
+  },
+  {
+    workloadId: 'gaming_2k_aaa',
+    forceIgpu: false,
+    terms: [
+      { pattern: 'gaming', label: 'gaming' },
+      { pattern: 'chơi game', label: 'chơi game' },
+      { pattern: 'aaa', label: 'game AAA' },
+      { pattern: '1440p', label: '1440p' },
+      { pattern: 'wukong', label: 'Black Myth: Wukong' },
+      { pattern: 'black myth', label: 'Black Myth: Wukong' },
+      { pattern: 'cyberpunk', label: 'Cyberpunk 2077' },
+      { pattern: 'gta', label: 'GTA' },
+      { pattern: 'elden ring', label: 'Elden Ring' },
+      { pattern: 'red dead', label: 'Red Dead Redemption' },
+      { pattern: 'rdr2', label: 'RDR2' },
+      { pattern: 'god of war', label: 'God of War' },
+      { pattern: 'hogwarts', label: 'Hogwarts Legacy' },
+      { pattern: 'witcher', label: 'The Witcher' },
+      { pattern: 'call of duty', label: 'Call of Duty' },
+      { pattern: 'warzone', label: 'Warzone' },
+      { pattern: 'livestream', label: 'livestream' },
+      { pattern: 'stream game', label: 'stream game' },
+      { pattern: 'obs', label: 'OBS' },
+      { pattern: 'vtuber', label: 'VTuber' },
+    ],
+  },
+  {
+    workloadId: 'office_igpu',
+    forceIgpu: true,
+    terms: [
+      { pattern: 'văn phòng', label: 'văn phòng' },
+      { pattern: 'office', label: 'Office' },
+      { pattern: 'học tập', label: 'học tập' },
+      { pattern: 'học online', label: 'học online' },
+      { pattern: 'học sinh', label: 'học sinh' },
+      { pattern: 'kế toán', label: 'kế toán' },
+      { pattern: 'kiểm toán', label: 'kiểm toán' },
+      { pattern: 'tài chính', label: 'tài chính' },
+      { pattern: 'ngân hàng', label: 'ngân hàng' },
+      { pattern: 'kinh tế', label: 'kinh tế' },
+      { pattern: 'quản trị kinh doanh', label: 'quản trị kinh doanh' },
+      { pattern: 'luật', label: 'luật' },
+      { pattern: 'nhân sự', label: 'nhân sự' },
+      { pattern: 'hành chính', label: 'hành chính' },
+      { pattern: 'giáo viên', label: 'giáo viên' },
+      { pattern: 'giảng dạy', label: 'giảng dạy' },
+      { pattern: 'bán hàng', label: 'bán hàng' },
+      { pattern: 'kiotviet', label: 'KiotViet' },
+      { pattern: 'sapo', label: 'Sapo' },
+      { pattern: 'misa', label: 'MISA' },
+      { pattern: 'excel', label: 'Excel' },
+      { pattern: 'word', label: 'Word' },
+      { pattern: 'powerpoint', label: 'PowerPoint' },
+      { pattern: 'nhập liệu', label: 'nhập liệu' },
+      { pattern: 'soạn thảo', label: 'soạn thảo' },
+      { pattern: 'lướt web', label: 'lướt web' },
+      { pattern: 'xem phim', label: 'xem phim' },
+      { pattern: 'y khoa', label: 'y khoa' },
+      { pattern: 'dược', label: 'dược' },
+      { pattern: 'ngoại ngữ', label: 'ngoại ngữ' },
+      { pattern: 'sư phạm', label: 'sư phạm' },
+      { pattern: 'báo chí', label: 'báo chí' },
+      { pattern: 'du lịch', label: 'du lịch' },
+      { pattern: 'logistics', label: 'logistics' },
+    ],
+  },
+];
+
+const BUILTIN_WORKLOAD_IDS = new Set(Object.keys(WORKLOAD_DISPLAY_LABELS));
+
+function escapeDomainRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stripVietnameseAccents(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D');
+}
+
+function matchDomainTerm(lowerText: string, pattern: string): boolean {
+  const escaped = escapeDomainRegex(pattern);
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(lowerText);
+}
+
+function parseVietnameseMillions(intStr?: string, fracStr?: string): number {
+  if (!intStr) return NaN;
+  const normalized = intStr.replace(',', '.');
+  const base = Number(normalized);
+  if (!Number.isFinite(base)) return NaN;
+  if (fracStr && fracStr.length > 0 && !intStr.includes('.') && !intStr.includes(',')) {
+    return base + Number(`0.${fracStr}`);
+  }
+  return base;
+}
+
+function findMatchedCustomWorkload(
+  lowerText: string,
+  availableWorkloads?: Array<{ id: string; name: string; description: string }>,
+): { id: string; name: string; matchedTerms: string[] } | null {
+  if (!availableWorkloads || availableWorkloads.length === 0) return null;
+  const stopWords = new Set(['cho', 'của', 'với', 'các', 'và', 'một', 'trong', 'theo', 'nhu', 'cầu', 'tối', 'ưu', 'máy', 'tính', 'bộ', 'pc', 'nhiều', 'cao', 'tốt', 'để', 'làm', 'dùng', 'hỗ', 'trợ']);
+
+  let best: { id: string; name: string; matchedTerms: string[]; score: number } | null = null;
+  for (const w of availableWorkloads) {
+    if (BUILTIN_WORKLOAD_IDS.has(w.id)) continue;
+    const matchedTerms: string[] = [];
+    let score = 0;
+    const parts = [w.name, w.description]
+      .flatMap((s) => s.toLowerCase().split(/[,.;:/()|–—-]+/))
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 3);
+    for (const phrase of parts) {
+      if (matchDomainTerm(lowerText, phrase)) {
+        if (!matchedTerms.includes(phrase)) matchedTerms.push(phrase);
+        score += 4;
+      } else {
+        const words = phrase.split(/\s+/).filter((t) => t.length >= 2 && !stopWords.has(t));
+        let wordHits = 0;
+        for (const word of words) {
+          if (matchDomainTerm(lowerText, word) && !matchedTerms.includes(word)) {
+            wordHits += 1;
+            matchedTerms.push(word);
+          }
+        }
+        if (wordHits >= 2) score += wordHits * 2;
+      }
+    }
+    if (score >= 4 && (!best || score > best.score)) {
+      best = { id: w.id, name: w.name, matchedTerms: matchedTerms.slice(0, 3), score };
+    }
+  }
+  return best ? { id: best.id, name: best.name, matchedTerms: best.matchedTerms } : null;
+}
 
 export function createDefaultRequirementState(): RequirementState {
   return {
@@ -81,15 +430,20 @@ export interface MultiSlotExtractionResult {
 export function extractMultiSlotRequirements(
   rawMessage: string,
   currentState: RequirementState,
+  availableWorkloads?: Array<{ id: string; name: string; description: string }>,
 ): MultiSlotExtractionResult {
   const text = rawMessage.trim();
   const lower = text.toLowerCase();
+  const asciiLower = stripVietnameseAccents(lower);
 
   const isReset =
     lower.includes('làm mới') ||
+    asciiLower.includes('lam moi') ||
     lower.includes('bắt đầu lại') ||
+    asciiLower.includes('bat dau lai') ||
     lower.includes('reset cuộc hội thoại') ||
-    lower.includes('cấu hình mới hoàn toàn');
+    lower.includes('cấu hình mới hoàn toàn') ||
+    asciiLower.includes('cau hinh moi hoan toan');
 
   const nextState: RequirementState = isReset
     ? createDefaultRequirementState()
@@ -109,221 +463,397 @@ export function extractMultiSlotRequirements(
     return { nextState, extractedFields, changeNotes, isReset };
   }
 
-  // 1. Budget (relative delta or absolute VND/triệu)
-  const deltaDown = lower.match(
-    /(?:hạ|giảm|bớt)(?:\s+(?:ngân sách|tầm giá|giá|xuống|đi|bớt|khoảng))*\s+(\d{1,2})\s*(?:tr|triệu|trieu|củ)?/,
+  // 1. Budget (strictly require currency unit OR explicit budget keyword; never match hardware qty/capacity like "3 quạt", "2TB HDD", "32GB RAM", "1 màn hình")
+  const NON_BUDGET_UNIT_LOOKAHEAD =
+    '(?!\\s*(?:gb|tb|mb|hz|inch|mm|w\\b|ram|ssd|hdd|cpu|gpu|fan|quat|man|thanh|o\\b|khe|cai|pc\\b|card))';
+  const targetBudgetWithUnit = asciiLower.match(
+    new RegExp(
+      `(?:tang|nang|doi|dat|chinh|ha|giam)\\s+(?:(?:ngan\\s+sach|tam\\s+gia|gia|tien)\\s+)?(?:len|xuong|thanh|ve)(?:\\s+(?:tam|khoang|muc))?\\s+(?:(\\d{1,3})\\s*(?:tr|trieu|cu)\\s*(\\d)(?![a-z0-9])|(\\d{1,3}(?:[.,]\\d)?)\\s*(?:tr|trieu|cu|m(?![a-z0-9])))`,
+      'i',
+    ),
   );
-  const deltaUp = lower.match(
-    /(?:tăng|thêm|nâng)(?:\s+(?:ngân sách|tầm giá|giá|lên|thêm|khoảng))*\s+(\d{1,2})\s*(?:tr|triệu|trieu|củ)?/,
+  const targetBudgetExplicitKeyword = asciiLower.match(
+    new RegExp(
+      `(?:tang|nang|doi|dat|chinh|ha|giam)\\s+(?:ngan\\s+sach|tam\\s+gia|gia|tien)\\s+(?:len|xuong|thanh|ve)(?:\\s+(?:tam|khoang|muc))?\\s+(\\d{1,3}(?:[.,]\\d)?)(?![a-z0-9.])${NON_BUDGET_UNIT_LOOKAHEAD}`,
+      'i',
+    ),
   );
-  const absBudget = lower.match(/(\d{1,3}(?:[.,]\d)?)\s*(?:tr|triệu|trieu|củ|m\b)/);
+  const deltaDown = asciiLower.match(
+    /(?:ha|giam|bot)(?:\s+(?:ngan\s+sach|tam\s+gia|gia|di|bot|khoang))*\s+(?:(\d{1,2})\s*(?:tr|trieu|cu)\s*(\d)(?![a-z0-9])|(\d{1,2}(?:[.,]\d)?)\s*(?:tr|trieu|cu|m(?![a-z0-9])))/i,
+  );
+  const deltaUp = asciiLower.match(
+    /(?:tang|them|nang)(?:\s+(?:ngan\s+sach|tam\s+gia|gia|them|khoang))*\s+(?:(\d{1,2})\s*(?:tr|trieu|cu)\s*(\d)(?![a-z0-9])|(\d{1,2}(?:[.,]\d)?)\s*(?:tr|trieu|cu|m(?![a-z0-9])))/i,
+  );
+  const absBudget = asciiLower.match(
+    /(?:(\d{1,3})\s*(?:tr|trieu|cu)\s*(\d)(?![a-z0-9])|(\d{1,3}(?:[.,]\d)?)\s*(?:tr|trieu|cu|m(?![a-z0-9])))/i,
+  );
 
   const baseBudget = nextState.budgetVnd ?? DEFAULT_BUDGET_VND;
-  if (deltaDown) {
-    const diff = Number(deltaDown[1]) * 1_000_000;
-    nextState.budgetVnd = Math.max(8_000_000, baseBudget - diff);
-    extractedFields.push('budgetVnd');
-    changeNotes.push(`hạ ngân sách xuống khoảng ${Math.round(nextState.budgetVnd / 1_000_000)} triệu`);
-  } else if (deltaUp) {
-    const diff = Number(deltaUp[1]) * 1_000_000;
-    nextState.budgetVnd = Math.min(150_000_000, baseBudget + diff);
-    extractedFields.push('budgetVnd');
-    changeNotes.push(`tăng ngân sách lên khoảng ${Math.round(nextState.budgetVnd / 1_000_000)} triệu`);
-  } else if (absBudget) {
-    const millions = Number(absBudget[1]!.replace(',', '.'));
+  const formatMil = (vnd: number) => `${(vnd / 1_000_000).toFixed(1).replace(/\.0$/, '')}`;
+  if (targetBudgetWithUnit) {
+    const millions = parseVietnameseMillions(
+      targetBudgetWithUnit[1] ?? targetBudgetWithUnit[3],
+      targetBudgetWithUnit[2],
+    );
     if (millions >= 5 && millions <= 200) {
       nextState.budgetVnd = Math.round(millions * 1_000_000);
       extractedFields.push('budgetVnd');
-      changeNotes.push(`đặt ngân sách ${millions} triệu`);
+      changeNotes.push(`đặt ngân sách ${formatMil(nextState.budgetVnd)} triệu`);
+    }
+  } else if (targetBudgetExplicitKeyword) {
+    const millions = parseVietnameseMillions(targetBudgetExplicitKeyword[1]);
+    if (millions >= 5 && millions <= 200) {
+      nextState.budgetVnd = Math.round(millions * 1_000_000);
+      extractedFields.push('budgetVnd');
+      changeNotes.push(`đặt ngân sách ${formatMil(nextState.budgetVnd)} triệu`);
+    }
+  } else if (deltaDown) {
+    const diffMil = parseVietnameseMillions(deltaDown[1] ?? deltaDown[3], deltaDown[2]);
+    if (Number.isFinite(diffMil) && diffMil > 0) {
+      const diff = Math.round(diffMil * 1_000_000);
+      nextState.budgetVnd = Math.max(8_000_000, baseBudget - diff);
+      extractedFields.push('budgetVnd');
+      changeNotes.push(`hạ ngân sách xuống khoảng ${formatMil(nextState.budgetVnd)} triệu`);
+    }
+  } else if (deltaUp) {
+    const diffMil = parseVietnameseMillions(deltaUp[1] ?? deltaUp[3], deltaUp[2]);
+    if (Number.isFinite(diffMil) && diffMil > 0) {
+      const diff = Math.round(diffMil * 1_000_000);
+      nextState.budgetVnd = Math.min(150_000_000, baseBudget + diff);
+      extractedFields.push('budgetVnd');
+      changeNotes.push(`tăng ngân sách lên khoảng ${formatMil(nextState.budgetVnd)} triệu`);
+    }
+  } else if (absBudget) {
+    const millions = parseVietnameseMillions(absBudget[1] ?? absBudget[3], absBudget[2]);
+    if (millions >= 5 && millions <= 200) {
+      nextState.budgetVnd = Math.round(millions * 1_000_000);
+      extractedFields.push('budgetVnd');
+      changeNotes.push(`đặt ngân sách ${formatMil(nextState.budgetVnd)} triệu`);
     }
   }
 
-  // 2. iGPU vs Dedicated GPU
-  const wantsIgpu =
+  // 2. Explicit iGPU vs Dedicated GPU intent
+  const explicitWantsIgpu =
     lower.includes('igpu') ||
     lower.includes('đồ họa tích hợp') ||
+    asciiLower.includes('do hoa tich hop') ||
     lower.includes('không card rời') ||
+    asciiLower.includes('khong card roi') ||
     lower.includes('bỏ card rời') ||
+    asciiLower.includes('bo card roi') ||
     lower.includes('không cần card') ||
-    lower.includes('văn phòng') ||
-    lower.includes('học tập');
+    asciiLower.includes('khong can card');
 
   const wantsDedicatedGpu =
-    !wantsIgpu &&
+    !explicitWantsIgpu &&
     (lower.includes('card rời') ||
+      asciiLower.includes('card roi') ||
       lower.includes('card đồ họa rời') ||
-      lower.includes('rtx') ||
+      asciiLower.includes('card do hoa roi') ||
+      matchDomainTerm(lower, 'rtx') ||
       lower.includes('rx ') ||
-      lower.includes('chơi game nặng'));
+      lower.includes('chơi game nặng') ||
+      asciiLower.includes('choi game nang'));
 
-  if (wantsIgpu) {
+  // Disambiguation context flags to prevent workload drift on monitor/GPU follow-up turns
+  const mentionsMonitorContext =
+    matchDomainTerm(lower, 'màn') ||
+    matchDomainTerm(lower, 'monitor') ||
+    matchDomainTerm(lower, 'oled') ||
+    lower.includes('màn hình') ||
+    asciiLower.includes('man hinh') ||
+    /(?:them|kem|doi|bo|mua|lay)\s+man(?![a-z0-9])/i.test(asciiLower);
+  const hasVideoContext =
+    /dựng|render|edit|premiere|davinci|video|phim|hậu kỳ|capcut|dung phim|hau ky/i.test(
+      `${lower} ${asciiLower}`,
+    );
+  const hasGameContext =
+    /game|chơi|choi|fps|esport|valorant|cs2|lol|lmht|liên minh|lien minh|pubg|wukong|aaa/i.test(
+      `${lower} ${asciiLower}`,
+    );
+  // Strip GPU component phrases before taxonomy matching so "card đồ họa" never triggers graphic_design_2d
+  const domainLower = lower
+    .replace(/card\s+đồ\s+họa(?:\s+rời)?/gi, ' ')
+    .replace(/đồ\s+họa\s+tích\s+hợp/gi, ' ');
+  const domainAscii = asciiLower
+    .replace(/card\s+do\s+hoa(?:\s+roi)?/gi, ' ')
+    .replace(/do\s+hoa\s+tich\s+hop/gi, ' ');
+
+  // 3. Domain & Software Taxonomy detection (specialized domains BEFORE office_igpu so
+  //    "Sinh viên học tập ngành kiến trúc" routes to 3d_render_ai, NOT office_igpu!)
+  let matchedWorkloadId: string | null = null;
+  let matchedDomainTerms: string[] = [];
+
+  if (explicitWantsIgpu) {
     nextState.useIgpu = true;
     nextState.workloadId = 'office_igpu';
+    matchedWorkloadId = 'office_igpu';
     extractedFields.push('useIgpu', 'workloadId');
     changeNotes.push('chuyển sang đồ họa tích hợp sẵn trên CPU (không cần card rời)');
-  } else if (wantsDedicatedGpu) {
-    nextState.useIgpu = false;
-    if (!nextState.workloadId || nextState.workloadId === 'office_igpu') {
-      nextState.workloadId = 'gaming_2k_aaa';
+  } else {
+    // Check dynamic custom Admin workloads first if specifically mentioned
+    const customMatch = findMatchedCustomWorkload(domainLower, availableWorkloads);
+    if (customMatch) {
+      matchedWorkloadId = customMatch.id;
+      matchedDomainTerms = customMatch.matchedTerms;
+      nextState.workloadId = customMatch.id;
+      extractedFields.push('workloadId');
+      const termsSuffix = matchedDomainTerms.length > 0 ? ` (phù hợp ${matchedDomainTerms.join(', ')})` : '';
+      changeNotes.push(`chọn nhóm ${customMatch.name}${termsSuffix}`);
+    } else {
+      for (const rule of DOMAIN_TAXONOMY) {
+        if (rule.workloadId === 'office_igpu' && wantsDedicatedGpu) continue;
+        const hits: string[] = [];
+        for (const term of rule.terms) {
+          // Prevent monitor resolution requests from hijacking workloadId
+          if (term.pattern === '4k' && mentionsMonitorContext && !hasVideoContext) continue;
+          if (
+            (term.pattern === '1080p' || term.pattern === 'full hd' || term.pattern === 'fhd') &&
+            mentionsMonitorContext &&
+            !hasGameContext
+          ) {
+            continue;
+          }
+          const matchedExact = matchDomainTerm(domainLower, term.pattern);
+          const isMultiWordVi = term.pattern.includes(' ') && term.pattern.length >= 5;
+          const matchedAscii =
+            !matchedExact && isMultiWordVi
+              ? matchDomainTerm(domainAscii, stripVietnameseAccents(term.pattern))
+              : false;
+          if ((matchedExact || matchedAscii) && !hits.includes(term.label)) {
+            hits.push(term.label);
+          }
+          if (hits.length >= 3) break;
+        }
+        // Special handling: "2k" only triggers gaming_2k_aaa if not talking about a monitor alone
+        if (
+          hits.length === 0 &&
+          rule.workloadId === 'gaming_2k_aaa' &&
+          matchDomainTerm(domainLower, '2k') &&
+          !mentionsMonitorContext
+        ) {
+          hits.push('2K');
+        }
+        if (hits.length > 0) {
+          matchedWorkloadId = rule.workloadId;
+          matchedDomainTerms = hits;
+          nextState.workloadId = rule.workloadId;
+          if (rule.forceIgpu !== undefined) {
+            nextState.useIgpu = rule.forceIgpu;
+            if (rule.forceIgpu) extractedFields.push('useIgpu');
+          }
+          extractedFields.push('workloadId');
+          const wlLabel =
+            availableWorkloads?.find((w) => w.id === rule.workloadId)?.name ??
+            WORKLOAD_DISPLAY_LABELS[rule.workloadId] ??
+            rule.workloadId;
+          changeNotes.push(`chọn nhóm ${wlLabel} (phù hợp ${hits.join(', ')})`);
+          break;
+        }
+      }
     }
-    extractedFields.push('useIgpu');
-    changeNotes.push('bổ sung card đồ họa rời');
-  }
 
-  // 3. Workload detection
-  if (
-    !wantsIgpu &&
-    (lower.includes('blender') ||
-      lower.includes('3ds max') ||
-      lower.includes('lumion') ||
-      lower.includes('kiến trúc') ||
-      lower.includes('ai local') ||
-      lower.includes('stable diffusion') ||
-      lower.includes('llm local'))
-  ) {
-    nextState.workloadId = '3d_render_ai';
-    nextState.useIgpu = false;
-    extractedFields.push('workloadId');
-    changeNotes.push('tối ưu cho 3D kiến trúc & AI cục bộ (ưu tiên GPU CUDA VRAM lớn)');
-  } else if (
-    !wantsIgpu &&
-    (lower.includes('photoshop') ||
-      lower.includes('illustrator') ||
-      lower.includes('figma') ||
-      lower.includes('thiết kế đồ họa') ||
-      lower.includes('đồ họa 2d'))
-  ) {
-    nextState.workloadId = 'graphic_design_2d';
-    nextState.useIgpu = false;
-    extractedFields.push('workloadId');
-    changeNotes.push('tối ưu cho thiết kế đồ họa 2D & màn hình chuẩn màu');
-  } else if (
-    !wantsIgpu &&
-    (lower.includes('đồ họa') ||
-      lower.includes('render') ||
-      lower.includes('premiere') ||
-      lower.includes('thiết kế') ||
-      lower.includes('dựng phim') ||
-      lower.includes('4k'))
-  ) {
-    nextState.workloadId = 'video_editing_4k';
-    nextState.useIgpu = false;
-    extractedFields.push('workloadId');
-    changeNotes.push('tối ưu cho đồ họa & dựng phim 4K');
-  } else if (
-    lower.includes('docker') ||
-    lower.includes('lập trình') ||
-    lower.includes('code') ||
-    lower.includes('dev')
-  ) {
-    nextState.workloadId = 'web_dev_docker';
-    extractedFields.push('workloadId');
-    changeNotes.push('tối ưu cho lập trình & đa nhiệm');
-  } else if (lower.includes('1080') || lower.includes('esport') || lower.includes('valorant') || lower.includes('cs2')) {
-    nextState.workloadId = 'gaming_1080p';
-    nextState.useIgpu = false;
-    extractedFields.push('workloadId');
-    changeNotes.push('tối ưu cho Gaming Full HD 1080p');
-  } else if ((lower.includes('2k') && !lower.includes('màn')) || lower.includes('aaa') || lower.includes('chơi game')) {
-    nextState.workloadId = 'gaming_2k_aaa';
-    nextState.useIgpu = false;
-    extractedFields.push('workloadId');
-    changeNotes.push('tối ưu cho Gaming 2K AAA');
+    if (wantsDedicatedGpu) {
+      nextState.useIgpu = false;
+      if (!matchedWorkloadId && (!nextState.workloadId || nextState.workloadId === 'office_igpu')) {
+        nextState.workloadId = 'gaming_2k_aaa';
+      }
+      extractedFields.push('useIgpu');
+      changeNotes.push('bổ sung card đồ họa rời');
+    }
   }
+  void matchedDomainTerms;
 
   // 4. Monitor & Tier 3 peripherals
   const peripherals = new Set<PeripheralComponentCategory>(nextState.includePeripherals);
-  if (lower.includes('bỏ màn') || lower.includes('không cần màn') || lower.includes('chỉ thùng')) {
+  const negatesMonitor =
+    /bỏ\s+màn|không\s+(?:cần\s+|lấy\s+)?màn|chỉ\s+(?:lấy\s+)?thùng/iu.test(lower) ||
+    /bo\s+man|khong\s+(?:can\s+|lay\s+)?man|chi\s+(?:lay\s+)?thung/i.test(asciiLower);
+  let monitorTriggered = false;
+  if (negatesMonitor) {
     nextState.needsMonitor = false;
     peripherals.delete('MONITOR');
+    if (nextState.experienceFilters) {
+      const cleanedExp = { ...nextState.experienceFilters };
+      delete cleanedExp.preferOled;
+      delete cleanedExp.preferIps;
+      delete cleanedExp.minMonitorResolution;
+      delete cleanedExp.minMonitorRefreshHz;
+      delete cleanedExp.minMonitorSrgb;
+      nextState.experienceFilters = Object.keys(cleanedExp).length > 0 ? cleanedExp : undefined;
+    }
     extractedFields.push('needsMonitor');
     changeNotes.push('bỏ màn hình để dồn toàn bộ ngân sách cho thùng PC');
   } else if (
-    lower.includes('màn hình') ||
-    lower.includes('màn 2k') ||
-    lower.includes('kèm màn') ||
-    lower.includes('trọn bộ')
+    mentionsMonitorContext ||
+    lower.includes('trọn bộ') ||
+    asciiLower.includes('tron bo')
   ) {
     nextState.needsMonitor = true;
     peripherals.add('MONITOR');
+    monitorTriggered = true;
     extractedFields.push('needsMonitor');
-    changeNotes.push('kèm màn hình phù hợp và cân đối ngân sách tự động');
   }
-  if (/bỏ\s+(?:bàn\s+)?phím|không\s+cần\s+(?:bàn\s+)?phím/i.test(lower)) {
+  if (
+    /bỏ\s+(?:bàn\s+)?phím|không\s+cần\s+(?:bàn\s+)?phím/iu.test(lower) ||
+    /bo\s+(?:ban\s+)?phim|khong\s+can\s+(?:ban\s+)?phim/i.test(asciiLower)
+  ) {
     peripherals.delete('KEYBOARD');
     extractedFields.push('includePeripherals');
     changeNotes.push('bỏ bàn phím');
-  } else if (lower.includes('bàn phím')) {
+  } else if (
+    matchDomainTerm(lower, 'bàn phím') ||
+    matchDomainTerm(asciiLower, 'ban phim') ||
+    matchDomainTerm(lower, 'phím cơ') ||
+    matchDomainTerm(asciiLower, 'phim co') ||
+    /(?:thêm|kèm|lấy|mua)\s+phím(?![\p{L}\p{N}])/iu.test(lower) ||
+    /(?:them|kem|lay|mua)\s+phim(?![a-z0-9])/i.test(asciiLower)
+  ) {
     peripherals.add('KEYBOARD');
     extractedFields.push('includePeripherals');
     changeNotes.push('thêm bàn phím');
   }
-  if (/bỏ\s+chuột|không\s+cần\s+chuột/i.test(lower)) {
+  if (
+    /bỏ\s+chuột|không\s+cần\s+chuột/iu.test(lower) ||
+    /bo\s+chuot|khong\s+can\s+chuot/i.test(asciiLower)
+  ) {
     peripherals.delete('MOUSE');
     extractedFields.push('includePeripherals');
     changeNotes.push('bỏ chuột');
-  } else if (lower.includes('chuột')) {
+  } else if (matchDomainTerm(lower, 'chuột') || matchDomainTerm(asciiLower, 'chuot')) {
     peripherals.add('MOUSE');
     extractedFields.push('includePeripherals');
     changeNotes.push('thêm chuột');
   }
-  if (/bỏ\s+(?:tai\s+nghe|loa)|không\s+cần\s+(?:tai\s+nghe|loa)/i.test(lower)) {
+  if (
+    /(?:bỏ|không\s+cần)\s+(?:tai\s+nghe|loa(?![\p{L}\p{N}]))/iu.test(lower) ||
+    /(?:bo|khong\s+can)\s+(?:tai\s+nghe|loa(?![a-z0-9]))/i.test(asciiLower)
+  ) {
     peripherals.delete('AUDIO');
     extractedFields.push('includePeripherals');
     changeNotes.push('bỏ tai nghe / loa');
-  } else if (lower.includes('tai nghe') || lower.includes('loa')) {
+  } else if (
+    lower.includes('tai nghe') ||
+    asciiLower.includes('tai nghe') ||
+    matchDomainTerm(lower, 'loa')
+  ) {
     peripherals.add('AUDIO');
     extractedFields.push('includePeripherals');
     changeNotes.push('thêm tai nghe / loa');
   }
   nextState.includePeripherals = [...peripherals];
 
-  // 4B. Tier 2 internal expansion (HDD, CASE_FAN, EXPANSION_CARD)
+  // 4B. Tier 2 internal expansion (HDD, CASE_FAN, EXPANSION_CARD) + addonSpecs
   const addons = new Set<ExpansionComponentCategory>(nextState.includeAddons ?? []);
-  if (/bỏ\s+(?:ổ\s+)?hdd|không\s+cần\s+(?:ổ\s+)?hdd/i.test(lower)) {
+  const addonSpecs = [...(nextState.addonSpecs ?? [])];
+  const upsertExpansionKeyword = (keyword: string) => {
+    const idx = addonSpecs.findIndex((s) => s.category === 'EXPANSION_CARD');
+    if (idx >= 0) addonSpecs[idx] = { ...addonSpecs[idx]!, keyword, quantity: 1 };
+    else addonSpecs.push({ category: 'EXPANSION_CARD', keyword, quantity: 1 });
+    nextState.addonSpecs = addonSpecs;
+    extractedFields.push('addonSpecs');
+  };
+
+  if (
+    /bỏ\s+(?:ổ\s+)?hdd|không\s+cần\s+(?:ổ\s+)?hdd/i.test(lower) ||
+    /bo\s+(?:o\s+)?hdd|khong\s+can\s+(?:o\s+)?hdd/i.test(asciiLower)
+  ) {
     addons.delete('HDD');
     extractedFields.push('includeAddons');
     changeNotes.push('bỏ ổ cứng HDD');
-  } else if (/\bhdd\b|ổ\s+cứng\s+lưu\s+trữ|ổ\s+lưu\s+trữ/i.test(lower)) {
+  } else if (/\bhdd\b|ổ\s+cứng\s+lưu\s+trữ|ổ\s+lưu\s+trữ|o\s+cung\s+luu\s+tru|o\s+luu\s+tru/i.test(`${lower} ${asciiLower}`)) {
     addons.add('HDD');
     extractedFields.push('includeAddons');
     changeNotes.push('thêm ổ cứng HDD lưu trữ');
   }
-  if (/bỏ\s+quạt|không\s+cần\s+quạt/i.test(lower)) {
+  if (
+    /bỏ\s+quạt|không\s+cần\s+quạt/i.test(lower) ||
+    /bo\s+quat|khong\s+can\s+quat/i.test(asciiLower)
+  ) {
     addons.delete('CASE_FAN');
     extractedFields.push('includeAddons');
     changeNotes.push('bỏ quạt thùng máy');
-  } else if (/quạt\s+case|quạt\s+thùng|thêm\s+quạt/i.test(lower)) {
+  } else if (/quạt\s+case|quạt\s+thùng|thêm\s+quạt|quat\s+case|quat\s+thung|them\s+quat|\d+\s+quat\b/i.test(`${lower} ${asciiLower}`)) {
     addons.add('CASE_FAN');
     extractedFields.push('includeAddons');
     changeNotes.push('thêm quạt thùng máy');
   }
-  if (/bỏ\s+card\s+(?:wi-?fi|mở\s+rộng)/i.test(lower)) {
+  if (
+    /bỏ\s+card\s+(?:wi-?fi|mở\s+rộng|capture|âm\s+thanh|mạng)|không\s+cần\s+card\s+(?:wi-?fi|mở\s+rộng|capture)/i.test(lower) ||
+    /bo\s+card\s+(?:wi-?fi|mo\s+rong|capture|am\s+thanh|mang)|khong\s+can\s+card\s+(?:wi-?fi|mo\s+rong|capture)/i.test(asciiLower)
+  ) {
     addons.delete('EXPANSION_CARD');
+    nextState.addonSpecs = addonSpecs.filter((s) => s.category !== 'EXPANSION_CARD');
     extractedFields.push('includeAddons');
     changeNotes.push('bỏ card mở rộng');
-  } else if (/card\s+wi-?fi|thêm\s+wi-?fi|card\s+mở\s+rộng|capture\s+card|card\s+thu\s+hình/i.test(lower)) {
+  } else if (/capture\s*card|card\s+thu\s+hinh|elgato|avermedia/i.test(asciiLower)) {
     addons.add('EXPANSION_CARD');
+    upsertExpansionKeyword('capture');
     extractedFields.push('includeAddons');
-    changeNotes.push('thêm card mở rộng / Wi-Fi');
+    changeNotes.push('thêm capture card thu hình');
+  } else if (/sound\s*card|card\s+am\s+thanh|sound\s+blaster|xonar/i.test(asciiLower)) {
+    addons.add('EXPANSION_CARD');
+    upsertExpansionKeyword('sound');
+    extractedFields.push('includeAddons');
+    changeNotes.push('thêm card âm thanh rời');
+  } else if (/card\s+(?:mang|lan)|10gbe|2\.5g/i.test(asciiLower)) {
+    addons.add('EXPANSION_CARD');
+    upsertExpansionKeyword('network');
+    extractedFields.push('includeAddons');
+    changeNotes.push('thêm card mạng LAN PCIe');
+  } else if (/card\s+usb|card\s+m\.?2/i.test(asciiLower)) {
+    addons.add('EXPANSION_CARD');
+    upsertExpansionKeyword(asciiLower.includes('usb') ? 'usb' : 'm.2');
+    extractedFields.push('includeAddons');
+    changeNotes.push('thêm card mở rộng PCIe');
+  } else if (/card\s+wi-?fi|thêm\s+wi-?fi|them\s+wi-?fi|card\s+mo\s+rong/i.test(`${lower} ${asciiLower}`)) {
+    addons.add('EXPANSION_CARD');
+    upsertExpansionKeyword('wifi');
+    extractedFields.push('includeAddons');
+    changeNotes.push('thêm card Wi-Fi rời');
   }
   nextState.includeAddons = [...addons];
 
-  // 5. Objective policy
+  // 5. Objective policy (accent-free checks use safe multi-word phrases so "them" never triggers "em")
   let nextObjective: ObjectivePolicy | undefined;
-  if (lower.includes('êm') || lower.includes('im lặng') || lower.includes('ít ồn')) {
+  if (
+    matchDomainTerm(lower, 'êm') ||
+    lower.includes('êm ái') ||
+    asciiLower.includes('em ai') ||
+    lower.includes('chạy êm') ||
+    asciiLower.includes('chay em') ||
+    lower.includes('im lặng') ||
+    asciiLower.includes('im lang') ||
+    lower.includes('ít ồn') ||
+    asciiLower.includes('it on') ||
+    lower.includes('yên tĩnh') ||
+    asciiLower.includes('yen tinh') ||
+    lower.includes('giảm ồn') ||
+    asciiLower.includes('giam on')
+  ) {
     nextObjective = 'MIN_NOISE';
     changeNotes.push('ưu tiên máy chạy êm ái');
-  } else if (lower.includes('nâng cấp')) {
+  } else if (lower.includes('nâng cấp') || asciiLower.includes('nang cap')) {
     nextObjective = 'MAX_UPGRADEABILITY';
     changeNotes.push('ưu tiên nền tảng dễ nâng cấp về sau');
-  } else if (lower.includes('mạnh nhất') || lower.includes('hiệu năng tối đa')) {
+  } else if (
+    lower.includes('mạnh nhất') ||
+    asciiLower.includes('manh nhat') ||
+    lower.includes('hiệu năng tối đa') ||
+    asciiLower.includes('hieu nang toi da')
+  ) {
     nextObjective = 'BEST_PERFORMANCE';
     changeNotes.push('ưu tiên hiệu năng tối đa');
-  } else if (lower.includes('tiết kiệm') || lower.includes('đáng tiền') || lower.includes('p/p')) {
+  } else if (
+    lower.includes('tiết kiệm') ||
+    asciiLower.includes('tiet kiem') ||
+    lower.includes('đáng tiền') ||
+    asciiLower.includes('dang tien') ||
+    matchDomainTerm(lower, 'p/p')
+  ) {
     nextObjective = 'BEST_VALUE';
     changeNotes.push('ưu tiên tối ưu chi phí');
-  } else if (lower.includes('cân bằng')) {
+  } else if (lower.includes('cân bằng') || asciiLower.includes('can bang')) {
     nextObjective = 'BEST_BALANCED';
     changeNotes.push('ưu tiên cấu hình cân bằng toàn diện');
   }
@@ -333,17 +863,29 @@ export function extractMultiSlotRequirements(
   }
 
   // 6. Soft preferences (brand, color theme)
-  if (lower.includes('intel')) {
+  if (matchDomainTerm(lower, 'intel')) {
     nextState.softPreferences.preferredBrand = 'Intel';
     extractedFields.push('preferredBrand');
-  } else if (lower.includes('amd') || lower.includes('ryzen')) {
+  } else if (matchDomainTerm(lower, 'amd') || matchDomainTerm(lower, 'ryzen')) {
     nextState.softPreferences.preferredBrand = 'AMD';
     extractedFields.push('preferredBrand');
   }
-  if (lower.includes('màu trắng') || lower.includes('full trắng') || lower.includes('case trắng')) {
+  if (
+    lower.includes('màu trắng') ||
+    asciiLower.includes('mau trang') ||
+    lower.includes('full trắng') ||
+    asciiLower.includes('full trang') ||
+    lower.includes('case trắng') ||
+    asciiLower.includes('case trang')
+  ) {
     nextState.softPreferences.colorTheme = 'WHITE';
     extractedFields.push('colorTheme');
-  } else if (lower.includes('màu đen') || lower.includes('full đen')) {
+  } else if (
+    lower.includes('màu đen') ||
+    asciiLower.includes('mau den') ||
+    lower.includes('full đen') ||
+    asciiLower.includes('full den')
+  ) {
     nextState.softPreferences.colorTheme = 'BLACK';
     extractedFields.push('colorTheme');
   }
@@ -351,28 +893,73 @@ export function extractMultiSlotRequirements(
   // 7. Experience-to-Spec mapping (zero-tech natural language desires)
   const expFilters = { ...(nextState.experienceFilters ?? {}) };
   let expChanged = false;
+  let specificMonitorNoteAdded = false;
+  if (
+    !negatesMonitor &&
+    (matchDomainTerm(lower, 'oled') || lower.includes('qd-oled') || lower.includes('woled'))
+  ) {
+    expFilters.preferOled = true;
+    delete expFilters.preferIps;
+    expChanged = true;
+    peripherals.add('MONITOR');
+    nextState.includePeripherals = [...peripherals];
+    nextState.needsMonitor = true;
+    changeNotes.push('thêm màn hình tấm nền OLED');
+    specificMonitorNoteAdded = true;
+  } else if (!negatesMonitor && matchDomainTerm(lower, 'ips')) {
+    expFilters.preferIps = true;
+    delete expFilters.preferOled;
+    expChanged = true;
+    peripherals.add('MONITOR');
+    nextState.includePeripherals = [...peripherals];
+    nextState.needsMonitor = true;
+    changeNotes.push('ưu tiên màn hình tấm nền IPS');
+    specificMonitorNoteAdded = true;
+  }
+  if (!negatesMonitor && monitorTriggered) {
+    if (matchDomainTerm(lower, '4k') || matchDomainTerm(lower, 'uhd')) {
+      expFilters.minMonitorResolution = '4K';
+      expChanged = true;
+    } else if (matchDomainTerm(lower, '2k') || matchDomainTerm(lower, 'qhd')) {
+      expFilters.minMonitorResolution = '2K';
+      expChanged = true;
+    }
+  }
   if (/màn\s+(?:hình\s+)?(?:sắc\s+nét|chuẩn\s+màu|đẹp|chuyên\s+thiết\s+kế|làm\s+màu)|chuẩn\s+màu|srgb/i.test(lower)) {
     expFilters.minMonitorResolution = /4k/i.test(lower) ? '4K' : '2K';
     expFilters.minMonitorSrgb = 99;
-    expFilters.preferIps = true;
+    if (!expFilters.preferOled) {
+      expFilters.preferIps = true;
+    }
     expChanged = true;
-    if (!/bỏ\s+màn|không\s+cần\s+màn/i.test(lower)) {
+    if (!negatesMonitor) {
       peripherals.add('MONITOR');
       nextState.includePeripherals = [...peripherals];
       nextState.needsMonitor = true;
     }
-    changeNotes.push('ưu tiên màn hình sắc nét chuẩn màu (IPS, >=99% sRGB)');
+    changeNotes.push(
+      expFilters.preferOled
+        ? 'ưu tiên màn hình sắc nét chuẩn màu (>=99% sRGB)'
+        : 'ưu tiên màn hình sắc nét chuẩn màu (IPS, >=99% sRGB)',
+    );
+    specificMonitorNoteAdded = true;
   }
   if (/màn\s+(?:hình\s+)?(?:mượt|chơi\s+game|tần\s+số\s+quét\s+cao)|144hz|165hz|180hz|240hz/i.test(lower)) {
     expFilters.minMonitorRefreshHz = 144;
-    expFilters.preferIps = true;
+    if (!expFilters.preferOled) {
+      expFilters.preferIps = true;
+    }
     expChanged = true;
-    if (!/bỏ\s+màn|không\s+cần\s+màn/i.test(lower)) {
+    if (!negatesMonitor) {
       peripherals.add('MONITOR');
       nextState.includePeripherals = [...peripherals];
       nextState.needsMonitor = true;
     }
     changeNotes.push('ưu tiên màn hình tần số quét cao mượt mà (>=144Hz)');
+    specificMonitorNoteAdded = true;
+  }
+  if (monitorTriggered && !specificMonitorNoteAdded) {
+    changeNotes.push('kèm màn hình phù hợp và cân đối ngân sách tự động');
   }
   if (/chuột\s+(?:mượt|nhẹ|không\s+dây|công\s+thái|dễ\s+dùng|đỡ\s+mỏi)/i.test(lower)) {
     expFilters.preferErgonomicMouse = true;
@@ -397,9 +984,12 @@ export function extractMultiSlotRequirements(
     extractedFields.push('experienceFilters');
   }
 
-  // 8. Structured Tier 2 Addon quantities/capacities (e.g. "HDD 2TB", "3 quạt case")
-  const addonSpecs = [...(nextState.addonSpecs ?? [])];
-  const hddCapMatch = lower.match(/(?:hdd|ổ\s+(?:lưu|cứng)\s+(?:lưu\s+trữ\s+)?)\s*(\d+)\s*tb/i);
+  // 8. Structured Tier 2 Addon quantities/capacities (e.g. "HDD 2TB", "2TB HDD", "3 quạt case")
+  const hddCapMatch =
+    lower.match(/(?:hdd|ổ\s+(?:lưu|cứng)\s+(?:lưu\s+trữ\s+)?)\s*(\d+)\s*tb/i) ??
+    lower.match(/(\d+)\s*tb\s*(?:hdd|ổ\s+(?:lưu|cứng))/i) ??
+    asciiLower.match(/(?:hdd|o\s+(?:luu|cung)\s+(?:luu\s+tru\s+)?)\s*(\d+)\s*tb/i) ??
+    asciiLower.match(/(\d+)\s*tb\s*(?:hdd|o\s+(?:luu|cung))/i);
   if (hddCapMatch) {
     const capGb = Number(hddCapMatch[1]) * 1000;
     const idx = addonSpecs.findIndex((s) => s.category === 'HDD');
@@ -411,7 +1001,9 @@ export function extractMultiSlotRequirements(
     extractedFields.push('addonSpecs');
     changeNotes.push(`yêu cầu ổ lưu trữ HDD tối thiểu ${hddCapMatch[1]}TB`);
   }
-  const fanQtyMatch = lower.match(/(\d)\s*(?:cái\s+)?quạt(?:\s+(?:case|thùng|tản))?/i);
+  const fanQtyMatch =
+    lower.match(/(\d)\s*(?:cái\s+)?quạt(?:\s+(?:case|thùng|tản))?/i) ??
+    asciiLower.match(/(\d)\s*(?:cai\s+)?quat(?:\s+(?:case|thung|tan))?/i);
   if (fanQtyMatch) {
     const qty = Math.min(6, Math.max(1, Number(fanQtyMatch[1])));
     const idx = addonSpecs.findIndex((s) => s.category === 'CASE_FAN');
@@ -802,6 +1394,7 @@ export function buildSuggestedActions(params: {
     needsMonitor: currentPeriphs.has('MONITOR'),
     includeAddons: [...currentAddons],
     includePeripherals: [...currentPeriphs],
+    clearPinnedSlots: true,
   });
 
   const findPart = (cat: string): ComponentRecord | undefined => {

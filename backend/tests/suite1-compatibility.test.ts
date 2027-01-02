@@ -939,4 +939,23 @@ describe('Group 6: POST /api/compatibility/check HTTP Integration Tests', () => 
     expect(badQtyRes.status).toBe(400);
     expect(badQtyRes.body.error.code).toBe('VALIDATION_ERROR');
   });
+
+  it('Regression: R5 rejects a 3x8-pin 12VHPWR GPU on a 2x8-pin non-12VHPWR PSU', () => {
+    const build = validIntelBuild();
+    build.gpu = makePart('GPU-NV-4070S-12G', {
+      has12vhpwr: true,
+      pcie8PinCount: 3,
+      tdpWatts: 320,
+    });
+    build.psu = {
+      ...build.psu!,
+      psuWattage: 750,
+      has12vhpwr: false,
+      pcie8PinCount: 2,
+      eps8PinCount: 1,
+    };
+    const res = new CompatibilityEngine().evaluate(build);
+    expect(res.isCompatible).toBe(false);
+    expect(res.issues.some((i) => i.ruleId === 'R5')).toBe(true);
+  });
 });

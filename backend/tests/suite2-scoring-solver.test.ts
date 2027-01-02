@@ -509,4 +509,116 @@ describe('Suite 2: ScoringEngine & OptimizationSolver (Full, Partial, iGPU, Two-
       }
     }
   });
+
+  it('handles broad softPreferences (colorTheme: BLACK + preferredBrand: AMD) on 225-SKU catalog without pool explosion', () => {
+    const wl = SEED_WORKLOADS.find((w) => w.id === 'video_editing_4k')!;
+    const started = performance.now();
+    const [build] = solver.solve({
+      components,
+      workload: wl,
+      budgetVnd: 45_000_000,
+      objectivePolicy: 'BEST_BALANCED',
+      softPreferences: { preferredBrand: 'AMD', colorTheme: 'BLACK' },
+      topK: 1,
+    });
+    const elapsedMs = performance.now() - started;
+    expect(build).toBeDefined();
+    expect(build!.compatibility.isCompatible).toBe(true);
+    expect(build!.totalPriceVnd).toBeLessThanOrEqual(45_000_000);
+    expect(elapsedMs).toBeLessThan(2000);
+  });
+
+  it('maintains budget monotonicity and avoids BEST_VALUE price cliffs across 15M–100M', () => {
+    const wlIds = ['gaming_1080p', 'gaming_2k_aaa', 'graphic_design_2d', 'web_dev_docker', 'office_igpu'];
+    const budgets = [15_000_000, 25_000_000, 30_000_000, 35_000_000, 50_000_000, 75_000_000, 100_000_000];
+    const cache = new Map<string, { sPerf: number; totalPriceVnd: number }>();
+
+    for (const id of wlIds) {
+      const wl = SEED_WORKLOADS.find((w) => w.id === id)!;
+      for (const policy of ['BEST_BALANCED', 'BEST_VALUE'] as const) {
+        let prev: { budget: number; sPerf: number; total: number } | null = null;
+        for (const budget of budgets) {
+          let build;
+          try {
+            [build] = solver.solve({
+              components,
+              workload: wl,
+              budgetVnd: budget,
+              objectivePolicy: policy,
+              topK: 1,
+            });
+          } catch {
+            continue;
+          }
+          if (!build) continue;
+          cache.set(`${id}|${policy}|${budget}`, {
+            sPerf: build.scores.sPerf,
+            totalPriceVnd: build.totalPriceVnd,
+          });
+          if (prev) {
+            expect(
+              prev.sPerf - build.scores.sPerf,
+              `${id}/${policy}: ${prev.budget / 1e6}M (${prev.sPerf}) -> ${budget / 1e6}M (${build.scores.sPerf})`,
+            ).toBeLessThanOrEqual(3.0);
+          }
+          prev = { budget, sPerf: build.scores.sPerf, total: build.totalPriceVnd };
+        }
+      }
+
+      if (id !== 'office_igpu') {
+        for (const budget of budgets) {
+          const bal = cache.get(`${id}|BEST_BALANCED|${budget}`);
+          const val = cache.get(`${id}|BEST_VALUE|${budget}`);
+          if (bal && val) {
+            const isCliff =
+              val.totalPriceVnd < bal.totalPriceVnd * 0.75 &&
+              val.sPerf < bal.sPerf - 10;
+            expect(
+              isCliff,
+              `${id}/${budget / 1e6}M cliff: BAL=${bal.totalPriceVnd} (${bal.sPerf}) vs VAL=${val.totalPriceVnd} (${val.sPerf})`,
+            ).toBe(false);
+          }
+        }
+      }
+    }
+  }, 15_000);
+
+  it('generates verified counterfactual surplus upgrades without FHD monitor mismatch for gaming_2k_aaa and preserves PC on apply', () => {
+    const wl = SEED_WORKLOADS.find((w) => w.id === 'gaming_2k_aaa')!;
+    const [prevBuild] = solver.solve({
+      components,
+      workload: wl,
+      budgetVnd: 25_000_000,
+      objectivePolicy: 'BEST_VALUE',
+      topK: 1,
+    });
+    expect(prevBuild).toBeDefined();
+    const advice = prevBuild!.surplusAdvice;
+    expect(advice).toBeDefined();
+    expect(advice!.recommendedUpgrades.length).toBeGreaterThanOrEqual(1);
+
+    // Must never suggest an FHD monitor for gaming_2k_aaa
+    const monUpgrade = advice!.recommendedUpgrades.find((u) => u.id === 'ADD_MONITOR');
+    if (monUpgrade) {
+      expect(/2k|4k|1440|2160|qhd|uhd/i.test(monUpgrade.label)).toBe(true);
+    }
+
+    const first = advice!.recommendedUpgrades[0]!;
+    expect(first.action.pinnedSlots).toBeDefined();
+
+    const [nextBuild] = solver.solve({
+      components,
+      workload: wl,
+      budgetVnd: 25_000_000,
+      objectivePolicy: 'BEST_VALUE',
+      pinnedSlots: first.action.pinnedSlots,
+      includeAddons: first.action.includeAddons,
+      includePeripherals: first.action.includePeripherals,
+      topK: 1,
+    });
+    expect(nextBuild!.totalPriceVnd).toBe(prevBuild!.totalPriceVnd + first.estimatedDeltaVnd);
+    expect(nextBuild!.totalPriceVnd).toBeLessThanOrEqual(25_000_000);
+    expect(nextBuild!.compatibility.isCompatible).toBe(true);
+    expect(nextBuild!.scores.sPerf).toBeGreaterThanOrEqual(prevBuild!.scores.sPerf);
+  });
 });

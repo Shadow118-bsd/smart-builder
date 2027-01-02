@@ -386,9 +386,12 @@ export interface SurplusAdviceView {
     id: string;
     label: string;
     estimatedDeltaVnd: number;
+    benefitTag?: string;
     action: {
       includePeripherals?: PeripheralComponentCategory[];
       includeAddons?: ExpansionComponentCategory[];
+      pinnedSlots?: Partial<Record<ComponentCategory, string>>;
+      clearPinnedSlots?: boolean;
       upgradeHint?: string;
     };
   }>;

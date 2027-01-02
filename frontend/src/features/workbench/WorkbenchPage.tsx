@@ -1729,25 +1729,27 @@ export function WorkbenchPage() {
                 <div>
                   <div className="text-[11px] text-muted-foreground">Game 1080p</div>
                   <div className="mono mt-0.5 text-[17px] font-semibold tracking-[-0.02em] text-foreground">
-                    {metrics ? `~${Math.round(metrics.fps1080p)} FPS` : '—'}
+                    {filledCoreCount > 0 && metrics ? `~${Math.round(metrics.fps1080p)} FPS` : '—'}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-muted-foreground">Game AAA 2K</div>
                   <div className="mono mt-0.5 text-[17px] font-semibold tracking-[-0.02em] text-foreground">
-                    {metrics ? `~${Math.round(metrics.fps2k)} FPS` : '—'}
+                    {filledCoreCount > 0 && metrics ? `~${Math.round(metrics.fps2k)} FPS` : '—'}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-muted-foreground">Làm việc / 4K</div>
                   <div className="mono mt-0.5 text-[17px] font-semibold tracking-[-0.02em] text-foreground">
-                    {metrics ? `${Math.round(metrics.render4kScore)}/100` : '—'}
+                    {filledCoreCount > 0 && metrics ? `${Math.round(metrics.render4kScore)}/100` : '—'}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-muted-foreground">Công suất &amp; Độ ồn</div>
                   <div className="mono mt-0.5 text-[17px] font-semibold tracking-[-0.02em] text-foreground">
-                    {metrics ? `${Math.round(metrics.estimatedWatts)}W · ${Math.round(metrics.noiseDb)} dB` : '—'}
+                    {filledCoreCount > 0 && metrics
+                      ? `${Math.round(metrics.estimatedWatts)}W · ${Math.round(metrics.noiseDb)} dB`
+                      : '—'}
                   </div>
                 </div>
               </div>
@@ -1911,6 +1913,18 @@ export function WorkbenchPage() {
                       </td>
                     ))}
                   </tr>
+                  {selectedCategory === 'CPU' && (
+                    <tr>
+                      <td className="p-3 text-muted-foreground">Đồ họa tích hợp</td>
+                      {comparedParts.map((p) => (
+                        <td key={p.id} className="p-3 font-medium text-foreground">
+                          {p.hasIntegratedGpu
+                            ? 'Có sẵn iGPU (xuất hình không cần card rời)'
+                            : 'Không (cần card đồ họa rời)'}
+                        </td>
+                      ))}
+                    </tr>
+                  )}
                   {selectedCategory === 'MAINBOARD' && (
                     <tr>
                       <td className="p-3 text-muted-foreground">Wi-Fi tích hợp</td>

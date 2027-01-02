@@ -87,6 +87,96 @@ function computeTopsisCloseness(build: CandidateBuild, workload: WorkloadRecord)
   return denom > 0 ? (dMinus / denom) * 100 : 0;
 }
 
+function rankByParetoKnee(
+  pool: CandidateBuild[],
+  budgetVnd: number,
+  workload: WorkloadRecord,
+): CandidateBuild[] {
+  if (pool.length <= 1) return pool;
+
+  const byObjective = (a: CandidateBuild, b: CandidateBuild) => {
+    const diff =
+      getObjectiveScore(b, 'BEST_VALUE', workload) -
+      getObjectiveScore(a, 'BEST_VALUE', workload);
+    if (Math.abs(diff) > 0.01) return diff;
+    return a.totalPriceVnd - b.totalPriceVnd;
+  };
+
+  // Step 1: Extract exact 2D Pareto Frontier (Price asc, Performance desc)
+  const sorted = [...pool].sort((a, b) => {
+    if (a.totalPriceVnd !== b.totalPriceVnd) return a.totalPriceVnd - b.totalPriceVnd;
+    const perfDiff = b.scores.sPerf - a.scores.sPerf;
+    if (Math.abs(perfDiff) > 0.01) return perfDiff;
+    return (b.scores.sBalance ?? b.scores.sFit) - (a.scores.sBalance ?? a.scores.sFit);
+  });
+
+  const frontier: CandidateBuild[] = [];
+  let bestPerf = -Infinity;
+  for (const b of sorted) {
+    if (frontier.length === 0 || b.scores.sPerf > bestPerf + 0.05) {
+      frontier.push(b);
+      bestPerf = b.scores.sPerf;
+    }
+  }
+
+  const maxPerf = frontier[frontier.length - 1]!.scores.sPerf;
+  const effectiveCeiling = Math.min(budgetVnd, frontier[frontier.length - 1]!.totalPriceVnd);
+
+  // Step 2: Focus Kneedle on the tier-relevant frontier segment to avoid distorting chord slope
+  let tierFrontier = frontier.filter(
+    (b) => b.scores.sPerf >= maxPerf * 0.85 && b.totalPriceVnd >= effectiveCeiling * 0.6,
+  );
+  if (tierFrontier.length === 0) {
+    tierFrontier = frontier.filter((b) => b.scores.sPerf >= maxPerf * 0.85);
+  }
+  if (tierFrontier.length === 0) {
+    tierFrontier = frontier;
+  }
+
+  let orderedTier: CandidateBuild[];
+  if (tierFrontier.length >= 3) {
+    const pMin = tierFrontier[0]!.totalPriceVnd;
+    const pMax = tierFrontier[tierFrontier.length - 1]!.totalPriceVnd;
+    const perfMin = tierFrontier[0]!.scores.sPerf;
+    const perfMax = tierFrontier[tierFrontier.length - 1]!.scores.sPerf;
+
+    const scored = tierFrontier.map((b) => {
+      const x = pMax > pMin ? (b.totalPriceVnd - pMin) / (pMax - pMin) : 0;
+      const y = perfMax > perfMin ? (b.scores.sPerf - perfMin) / (perfMax - perfMin) : 1;
+      return { b, knee: y - x };
+    });
+
+    const bestKnee = Math.max(...scored.map((s) => s.knee));
+    if (bestKnee > 0.08) {
+      scored.sort((a, b) => {
+        if (Math.abs(b.knee - a.knee) > 0.005) return b.knee - a.knee;
+        return byObjective(a.b, b.b);
+      });
+      orderedTier = scored.map((s) => s.b);
+    } else {
+      // Convex / linear frontier: no diminishing returns yet, prefer the rightmost high-perf point
+      orderedTier = [...tierFrontier].reverse();
+    }
+  } else if (tierFrontier.length === 2) {
+    const [b0, b1] = tierFrontier as [CandidateBuild, CandidateBuild];
+    const baseRatio = b0.scores.sPerf / Math.max(0.1, b0.totalPriceVnd / 1_000_000);
+    const marginalRatio =
+      (b1.scores.sPerf - b0.scores.sPerf) /
+      Math.max(0.1, (b1.totalPriceVnd - b0.totalPriceVnd) / 1_000_000);
+    orderedTier =
+      marginalRatio >= 0.6 * baseRatio ||
+      (b1.scores.sPerf - b0.scores.sPerf >= 8 && b1.totalPriceVnd <= budgetVnd * 0.85)
+        ? [b1, b0]
+        : [b0, b1];
+  } else {
+    orderedTier = [...tierFrontier].sort(byObjective);
+  }
+
+  const orderedSet = new Set(orderedTier);
+  const remaining = pool.filter((b) => !orderedSet.has(b)).sort(byObjective);
+  return [...orderedTier, ...remaining];
+}
+
 function getObjectiveScore(
   build: CandidateBuild,
   policy: ObjectivePolicy,
@@ -174,7 +264,7 @@ function pruneSkylineByGroup(
   };
 
   for (const p of list) {
-    if (protectedIds.has(p.id) || isSoftPreferred(p, soft)) {
+    if (protectedIds.has(p.id)) {
       keep(p);
       continue;
     }
@@ -196,6 +286,13 @@ function pruneSkylineByGroup(
       keep(frontier[0]!);
       if (maxPerGroup >= 3) keep(frontier[Math.floor(frontier.length / 2)]!);
       keep(frontier[frontier.length - 1]!);
+    }
+    // Preserve at most 1 cheapest soft-preferred item per group so broad themes (e.g. BLACK) never explode
+    if (soft) {
+      const preferred = group
+        .filter((p) => isSoftPreferred(p, soft))
+        .sort((a, b) => a.priceVnd - b.priceVnd)[0];
+      if (preferred) keep(preferred);
     }
   }
 
@@ -220,15 +317,27 @@ function selectCompactPool(
     }
   };
 
-  // Always retain pinned & soft-preferred items
-  for (const p of sorted) {
-    if (p.id === pinnedId || isSoftPreferred(p, soft)) add(p);
+  // Always retain pinned item first (never bypass limit with uncapped soft-preferred items)
+  if (pinnedId) {
+    const pinned = sorted.find((p) => p.id === pinnedId);
+    if (pinned) add(pinned);
   }
 
-  // Stratified representation: pick cheapest representative from distinct feature strata first
-  // so large catalogs never drop 32/48/64GB RAM, AIO coolers, Wi-Fi boards, etc.
+  // Stratified representation: prioritize soft-preferred representatives per distinct feature stratum,
+  // then remaining strata, strictly bounded by limit.
   if (strataKey) {
     const seenStrata = new Set<string>();
+    if (soft) {
+      for (const p of sorted) {
+        if (out.length >= limit) break;
+        if (!isSoftPreferred(p, soft)) continue;
+        const k = strataKey(p);
+        if (!seenStrata.has(k)) {
+          seenStrata.add(k);
+          add(p);
+        }
+      }
+    }
     for (const p of sorted) {
       if (out.length >= limit) break;
       const k = strataKey(p);
@@ -239,6 +348,12 @@ function selectCompactPool(
     }
   }
 
+  if (soft) {
+    for (const p of sorted) {
+      if (out.length >= limit) break;
+      if (isSoftPreferred(p, soft)) add(p);
+    }
+  }
   for (const p of sorted) {
     if (out.length >= limit) break;
     add(p);
@@ -387,6 +502,10 @@ function pruneCategory(
   }
 }
 
+function isOledMonitor(m: ComponentRecord): boolean {
+  return /oled/i.test(m.panelType ?? '') || /\boled\b/i.test(m.name);
+}
+
 function matchesMonitorExperience(m: ComponentRecord, exp?: ExperienceFilterSpecs): boolean {
   if (!exp) return true;
   const res = (m.resolution ?? '').toUpperCase();
@@ -408,7 +527,10 @@ function matchesMonitorExperience(m: ComponentRecord, exp?: ExperienceFilterSpec
   if (exp.minMonitorSrgb && (m.srgbCoverage ?? 90) < exp.minMonitorSrgb) {
     return false;
   }
-  if (exp.preferIps && !(m.panelType ?? '').toUpperCase().includes('IPS')) {
+  if (exp.preferOled && !isOledMonitor(m)) {
+    return false;
+  }
+  if (exp.preferIps && !exp.preferOled && !(m.panelType ?? '').toUpperCase().includes('IPS')) {
     return false;
   }
   return true;
@@ -426,6 +548,11 @@ function rankMonitorsForWorkload(
     const hz = m.refreshRateHz ?? 60;
     const srgb = m.srgbCoverage ?? 90;
     const isIps = (m.panelType ?? '').toUpperCase().includes('IPS');
+    const isOled = isOledMonitor(m);
+
+    if (experienceFilters?.preferOled && isOled) {
+      score += 120;
+    }
 
     if (matchesMonitorExperience(m, experienceFilters)) {
       score += 35;
@@ -447,6 +574,11 @@ function rankMonitorsForWorkload(
       if (hz >= 144) score += 30;
       if (isIps) score += 20;
       if (srgb >= 99) score += 15;
+    }
+
+    // When the user explicitly requests OLED, do not penalize OLED monitors for exceeding targetMonitorBudgetVnd
+    if (experienceFilters?.preferOled && isOled) {
+      return score;
     }
 
     if (m.priceVnd <= targetMonitorBudgetVnd) {
@@ -758,47 +890,134 @@ export class OptimizationSolver {
       ramsByType.set(r.ramType, arr);
     }
 
-    const minPlatformBySocket = new Map<string, number>();
+    // Pre-compute per-socket realistic platform lower bounds (strict & engineering-clean)
+    interface SocketMeta {
+      minBoardRamStrict: number;
+      minBoardRamClean: number;
+      minCoolerStrict: number;
+      coolersSorted: ComponentRecord[];
+      formFactors: Set<string>;
+    }
+    const socketMeta = new Map<string, SocketMeta>();
     for (const [sock, sockBoards] of boardsBySocket.entries()) {
       const sockCoolers = coolersBySocket.get(sock);
       if (!sockCoolers || sockCoolers.length === 0) continue;
-      const minCoolerPrice = Math.min(...sockCoolers.map((c) => c.priceVnd));
-      let minCombo = Infinity;
+      const coolersSorted = [...sockCoolers].sort((a, b) => a.priceVnd - b.priceVnd);
+      const minCoolerStrict = coolersSorted[0]!.priceVnd;
+      let minBoardRamStrict = Infinity;
+      let minBoardRamClean = Infinity;
+      const formFactors = new Set<string>();
       for (const mb of sockBoards) {
         const compatRams = mb.ramType
           ? (ramsByType.get(mb.ramType) ?? []).filter((r) => (r.ramSticks ?? 99) <= (mb.ramSlots ?? 0))
           : [];
         if (compatRams.length === 0) continue;
         const minRamPrice = Math.min(...compatRams.map((r) => r.priceVnd));
-        const sum = mb.priceVnd + minRamPrice + minCoolerPrice + minCasePrice + minPsuPrice + minSsdPrice;
-        if (sum < minCombo) minCombo = sum;
+        const sum = mb.priceVnd + minRamPrice;
+        if (sum < minBoardRamStrict) minBoardRamStrict = sum;
+        if (getBoardVrmTier(mb) !== 'ENTRY' && sum < minBoardRamClean) {
+          minBoardRamClean = sum;
+        }
+        if (mb.formFactor) formFactors.add(mb.formFactor);
       }
-      if (Number.isFinite(minCombo)) minPlatformBySocket.set(sock, minCombo);
+      if (!Number.isFinite(minBoardRamStrict)) continue;
+      socketMeta.set(sock, {
+        minBoardRamStrict,
+        minBoardRamClean: Number.isFinite(minBoardRamClean) ? minBoardRamClean : minBoardRamStrict,
+        minCoolerStrict,
+        coolersSorted,
+        formFactors,
+      });
     }
 
-    // Stage 3A: Generate & beam-rank (CPU, GPU) pairs
+    const psusSorted = [...psus].sort((a, b) => a.priceVnd - b.priceVnd);
+    const casesSorted = [...cases].sort((a, b) => a.priceVnd - b.priceVnd);
+
+    // Stage 3A: Generate & beam-rank (CPU, GPU) pairs with Realistic Lower Bounds
     interface CpuGpuPair {
       cpu: ComponentRecord;
       gpu: ComponentRecord | null;
       quickPerf: number;
       minEstTotal: number;
+      cleanEstTotal: number;
     }
 
     const allPairs: CpuGpuPair[] = [];
     for (const cpu of cpus) {
       if (!cpu.socket) continue;
-      const minPlat = minPlatformBySocket.get(cpu.socket);
-      if (minPlat === undefined) continue;
+      const meta = socketMeta.get(cpu.socket);
+      if (!meta) continue;
+      const cpuTdp = cpu.tdpWatts ?? 0;
+      const cleanBoardRam = cpuTdp >= 105 ? meta.minBoardRamClean : meta.minBoardRamStrict;
+      const cleanCoolerPart =
+        cpuTdp >= 105
+          ? meta.coolersSorted.find((cl) => estimateCoolerTdpWatts(cl) >= cpuTdp)
+          : meta.coolersSorted[0];
+      const cleanCoolerPrice = cleanCoolerPart ? cleanCoolerPart.priceVnd : meta.minCoolerStrict;
 
       for (const gpu of gpus) {
-        const minEstTotal =
+        const reqWatts = cpuTdp + (gpu ? (gpu.tdpWatts ?? 0) : 0) + 70;
+        const safeWatts = Math.ceil(reqWatts * 1.25);
+
+        let minPsuStrict = Infinity;
+        let minPsuClean = Infinity;
+        for (const p of psusSorted) {
+          if (p.psuWattage !== null && p.psuWattage < reqWatts) continue;
+          if (p.eps8PinCount !== null && p.eps8PinCount < 1) continue;
+          if (!useIgpuMode && gpu) {
+            if (gpu.has12vhpwr && p.has12vhpwr !== null && p.pcie8PinCount !== null) {
+              if (!p.has12vhpwr && p.pcie8PinCount < 2) continue;
+            } else if (
+              gpu.has12vhpwr === false &&
+              gpu.pcie8PinCount !== null &&
+              p.pcie8PinCount !== null &&
+              p.pcie8PinCount < gpu.pcie8PinCount
+            ) {
+              continue;
+            }
+          }
+          if (minPsuStrict === Infinity) minPsuStrict = p.priceVnd;
+          if (p.psuWattage === null || p.psuWattage >= safeWatts) {
+            minPsuClean = p.priceVnd;
+            break;
+          }
+        }
+        if (!Number.isFinite(minPsuStrict)) continue;
+        if (!Number.isFinite(minPsuClean)) minPsuClean = minPsuStrict;
+
+        let minCaseStrict = Infinity;
+        for (const c of casesSorted) {
+          if (
+            meta.formFactors.size > 0 &&
+            !c.supportedFormFactors.some((ff) => meta.formFactors.has(ff))
+          ) {
+            continue;
+          }
+          if (
+            gpu !== null &&
+            gpu.gpuLengthMm !== null &&
+            c.maxGpuLengthMm !== null &&
+            gpu.gpuLengthMm > c.maxGpuLengthMm
+          ) {
+            continue;
+          }
+          minCaseStrict = c.priceVnd;
+          break;
+        }
+        if (!Number.isFinite(minCaseStrict)) continue;
+
+        const baseFixed =
           cpu.priceVnd +
           (gpu ? gpu.priceVnd : 0) +
-          minPlat +
+          minCaseStrict +
+          minSsdPrice +
           addonsPriceVnd +
           peripheralsTotalPriceVnd;
+        const minEstTotal =
+          baseFixed + meta.minBoardRamStrict + meta.minCoolerStrict + minPsuStrict;
+        const cleanEstTotal = baseFixed + cleanBoardRam + cleanCoolerPrice + minPsuClean;
         const quickPerf = estimateQuickPerf(cpu, gpu, workload.id, useIgpuMode);
-        allPairs.push({ cpu, gpu, quickPerf, minEstTotal });
+        allPairs.push({ cpu, gpu, quickPerf, minEstTotal, cleanEstTotal });
       }
     }
 
@@ -812,29 +1031,67 @@ export class OptimizationSolver {
       );
     }
 
-    // Keep top beam pairs within budget + always keep cheapest feasible pairs for exact BUDGET_EXCEEDED reporting
+    // Keep top beam pairs within realistic clean budget + always keep cheapest feasible pairs for exact BUDGET_EXCEEDED reporting
     const withinBudgetPairs = budgetVnd
       ? allPairs.filter((p) => p.minEstTotal <= budgetVnd)
       : allPairs;
-    const activePairSource = withinBudgetPairs.length > 0 ? withinBudgetPairs : allPairs;
-
-    activePairSource.sort((a, b) => {
-      if (withinBudgetPairs.length === 0) return a.minEstTotal - b.minEstTotal;
-      if (objectivePolicy === 'BEST_VALUE') {
-        const ratioA = a.quickPerf / Math.max(1, a.minEstTotal / 1_000_000);
-        const ratioB = b.quickPerf / Math.max(1, b.minEstTotal / 1_000_000);
-        if (Math.abs(ratioB - ratioA) > 0.05) return ratioB - ratioA;
-      }
-      if (Math.abs(b.quickPerf - a.quickPerf) > 0.5) return b.quickPerf - a.quickPerf;
-      return a.minEstTotal - b.minEstTotal;
-    });
+    const cleanWithinPairs = budgetVnd
+      ? withinBudgetPairs.filter((p) => p.cleanEstTotal <= budgetVnd)
+      : withinBudgetPairs;
 
     const pruneByBudget = Boolean(budgetVnd && withinBudgetPairs.length > 0);
     const budgetCap = pruneByBudget ? (budgetVnd ?? Infinity) : Infinity;
     const isOverBudgetSearch = Boolean(budgetVnd && !pruneByBudget);
-    const selectedPairs = isOverBudgetSearch
-      ? activePairSource.slice(0, 8)
-      : activePairSource.slice(0, MAX_CPU_GPU_PAIRS);
+    let selectedPairs: CpuGpuPair[];
+    if (isOverBudgetSearch) {
+      selectedPairs = [...allPairs].sort((a, b) => a.minEstTotal - b.minEstTotal).slice(0, 8);
+    } else {
+      const pairPool = cleanWithinPairs.length > 0 ? cleanWithinPairs : withinBudgetPairs;
+      const topPerfPairs = [...pairPool].sort((a, b) => {
+        if (Math.abs(b.quickPerf - a.quickPerf) > 0.5) return b.quickPerf - a.quickPerf;
+        return a.cleanEstTotal - b.cleanEstTotal;
+      });
+      selectedPairs = topPerfPairs.slice(0, MAX_CPU_GPU_PAIRS);
+      if (selectedPairs.length < MAX_CPU_GPU_PAIRS && pairPool !== withinBudgetPairs) {
+        const extra = [...withinBudgetPairs]
+          .filter((p) => !selectedPairs.includes(p))
+          .sort((a, b) => {
+            if (Math.abs(b.quickPerf - a.quickPerf) > 0.5) return b.quickPerf - a.quickPerf;
+            return a.minEstTotal - b.minEstTotal;
+          });
+        for (const p of extra) {
+          if (selectedPairs.length >= MAX_CPU_GPU_PAIRS) break;
+          selectedPairs.push(p);
+        }
+      }
+      if (objectivePolicy === 'BEST_VALUE') {
+        const valueSorted = [...pairPool]
+          .filter((p) => !selectedPairs.includes(p))
+          .sort((a, b) => {
+            const ratioA = a.quickPerf / Math.max(1, a.cleanEstTotal / 1_000_000);
+            const ratioB = b.quickPerf / Math.max(1, b.cleanEstTotal / 1_000_000);
+            if (Math.abs(ratioB - ratioA) > 0.05) return ratioB - ratioA;
+            if (Math.abs(b.quickPerf - a.quickPerf) > 0.5) return b.quickPerf - a.quickPerf;
+            return a.cleanEstTotal - b.cleanEstTotal;
+          });
+        const seenGpus = new Set<string>();
+        const valueExtra: CpuGpuPair[] = [];
+        for (const p of valueSorted) {
+          if (valueExtra.length >= 10) break;
+          const gpuKey = p.gpu?.id ?? 'IGPU';
+          if (seenGpus.has(gpuKey)) continue;
+          seenGpus.add(gpuKey);
+          valueExtra.push(p);
+        }
+        if (valueExtra.length < 8) {
+          for (const p of valueSorted) {
+            if (valueExtra.length >= 8) break;
+            if (!valueExtra.includes(p)) valueExtra.push(p);
+          }
+        }
+        selectedPairs.push(...valueExtra);
+      }
+    }
     // Ensure global cheapest pair is always included for accurate minFeasiblePrice reporting
     const cheapestGlobal = [...allPairs].sort((a, b) => a.minEstTotal - b.minEstTotal)[0];
     if (cheapestGlobal && !selectedPairs.includes(cheapestGlobal)) {
@@ -865,6 +1122,31 @@ export class OptimizationSolver {
       (c) => `${[...c.supportedFormFactors].sort().join(',')}|${c.driveBays35 ?? 0}`,
     ).sort((a, b) => a.priceVnd - b.priceVnd);
     const minSsdChoicePrice = ssdChoices[0]?.priceVnd ?? 0;
+
+    // Cap scoring target budget at the catalog's realistic achievable ceiling so budgets above ceiling
+    // (e.g. 75M vs 100M) evaluate identically without distorting utilization scores.
+    const maxOf = (arr: ComponentRecord[]) =>
+      arr.reduce((m, x) => (x.priceVnd > m ? x.priceVnd : m), 0);
+    const maxPairPrice = selectedPairs.reduce((m, p) => {
+      const pr = p.cpu.priceVnd + (p.gpu ? p.gpu.priceVnd : 0);
+      return pr > m ? pr : m;
+    }, 0);
+    const maxBoardPrice = Math.max(0, ...Array.from(boardsBySocket.values(), maxOf));
+    const maxRamPrice = Math.max(0, ...Array.from(ramsByType.values(), maxOf));
+    const maxCoolerPrice = Math.max(0, ...Array.from(coolersBySocket.values(), maxOf));
+    const maxAchievableCeiling =
+      maxPairPrice +
+      maxBoardPrice +
+      maxRamPrice +
+      maxCoolerPrice +
+      maxOf(caseChoices) +
+      maxOf(psuChoices) +
+      maxOf(ssdChoices) +
+      peripheralsTotalPriceVnd;
+    const scoringTargetBudget = budgetVnd
+      ? Math.min(budgetVnd, Math.max(1_000_000, maxAchievableCeiling))
+      : undefined;
+
     let effectiveCap = budgetCap;
 
     const feasibleAll: CandidateBuild[] = [];
@@ -1038,13 +1320,13 @@ export class OptimizationSolver {
           return true;
         });
         if (compatCasesAll.length === 0) continue;
-        // Post-compatibility smart cap (<= 3): preserve pinned/preferred, cheapest, best upgradeability
+        // Post-compatibility smart cap (<= 4): preserve pinned, cheapest, best upgradeability, and at most 1 soft-preferred
         const compatCases: ComponentRecord[] = [];
         const addCase = (c: ComponentRecord | undefined) => {
           if (c && !compatCases.some((x) => x.id === c.id)) compatCases.push(c);
         };
-        for (const c of compatCasesAll) {
-          if (c.id === pinnedSlots?.CASE || isSoftPreferred(c, softPreferences)) addCase(c);
+        if (pinnedSlots?.CASE) {
+          addCase(compatCasesAll.find((c) => c.id === pinnedSlots.CASE));
         }
         addCase(compatCasesAll[0]);
         addCase(
@@ -1055,12 +1337,15 @@ export class OptimizationSolver {
               ((a.driveBays35 ?? 0) * 100 + (a.maxGpuLengthMm ?? 0)),
           )[0],
         );
+        if (softPreferences) {
+          addCase(compatCasesAll.find((c) => isSoftPreferred(c, softPreferences)));
+        }
         for (const c of compatCasesAll) {
           if (compatCases.length >= 3) break;
           addCase(c);
         }
-        compatCases.sort((a, b) => a.priceVnd - b.priceVnd);
-        const minCasePriceLocal = compatCases[0]!.priceVnd;
+        const cappedCases = compatCases.slice(0, 4).sort((a, b) => a.priceVnd - b.priceVnd);
+        const minCasePriceLocal = cappedCases[0]!.priceVnd;
 
         const boardLowerBound =
           pairAndAddonsPrice +
@@ -1082,7 +1367,7 @@ export class OptimizationSolver {
             break;
           }
 
-          for (const casePart of compatCases) {
+          for (const casePart of cappedCases) {
             const compatCoolersAll = sockCoolers.filter((cl) => {
               if (!cl.coolerType) return true;
               if (cl.coolerType === 'AIO') {
@@ -1099,13 +1384,13 @@ export class OptimizationSolver {
               );
             });
             if (compatCoolersAll.length === 0) continue;
-            // Post-compatibility smart cap (<= 3): preserve pinned/preferred, adequate TDP, quietest
+            // Post-compatibility smart cap (<= 4): preserve pinned, adequate TDP, cheapest, quietest, and at most 1 soft-preferred
             const compatCoolers: ComponentRecord[] = [];
             const addCooler = (cl: ComponentRecord | undefined) => {
               if (cl && !compatCoolers.some((x) => x.id === cl.id)) compatCoolers.push(cl);
             };
-            for (const cl of compatCoolersAll) {
-              if (cl.id === pinnedSlots?.COOLER || isSoftPreferred(cl, softPreferences)) addCooler(cl);
+            if (pinnedSlots?.COOLER) {
+              addCooler(compatCoolersAll.find((cl) => cl.id === pinnedSlots.COOLER));
             }
             if ((cpu.tdpWatts ?? 0) >= 105) {
               addCooler(
@@ -1121,21 +1406,32 @@ export class OptimizationSolver {
                 (cl) => cl.coolerType === 'DUAL_TOWER' || cl.coolerType === 'AIO',
               ),
             );
+            if (softPreferences) {
+              const prefCooler =
+                (cpu.tdpWatts ?? 0) >= 105
+                  ? compatCoolersAll.find(
+                      (cl) =>
+                        isSoftPreferred(cl, softPreferences) &&
+                        estimateCoolerTdpWatts(cl) >= (cpu.tdpWatts ?? 105),
+                    ) ?? compatCoolersAll.find((cl) => isSoftPreferred(cl, softPreferences))
+                  : compatCoolersAll.find((cl) => isSoftPreferred(cl, softPreferences));
+              addCooler(prefCooler);
+            }
             for (const cl of compatCoolersAll) {
               if (compatCoolers.length >= 3) break;
               addCooler(cl);
             }
-            compatCoolers.sort((a, b) => a.priceVnd - b.priceVnd);
+            const cappedCoolers = compatCoolers.slice(0, 4).sort((a, b) => a.priceVnd - b.priceVnd);
 
             const caseBase = ramBase + casePart.priceVnd;
             if (
               effectiveCap < Infinity &&
-              caseBase + compatCoolers[0]!.priceVnd + minCompatPsuPrice + minSsdChoicePrice > effectiveCap
+              caseBase + cappedCoolers[0]!.priceVnd + minCompatPsuPrice + minSsdChoicePrice > effectiveCap
             ) {
               continue;
             }
 
-            for (const cooler of compatCoolers) {
+            for (const cooler of cappedCoolers) {
               const coolerBase = caseBase + cooler.priceVnd;
               if (effectiveCap < Infinity && coolerBase + minCompatPsuPrice + minSsdChoicePrice > effectiveCap) {
                 break;
@@ -1185,7 +1481,7 @@ export class OptimizationSolver {
                     peripherals,
                     workload,
                     softPreferences,
-                    targetBudgetVnd: budgetVnd,
+                    targetBudgetVnd: scoringTargetBudget,
                   });
 
                   const candidate: CandidateBuild = {
@@ -1328,6 +1624,7 @@ export class OptimizationSolver {
     budgetVnd: number;
     objectivePolicy: ObjectivePolicy;
     pinnedSlots?: Partial<Record<ComponentCategory, string>>;
+    pinnedPeripheralIds?: string[];
     softPreferences?: SoftPreferences;
     experienceFilters?: ExperienceFilterSpecs;
   }): CandidateBuild {
@@ -1337,6 +1634,7 @@ export class OptimizationSolver {
       budgetVnd,
       objectivePolicy,
       pinnedSlots,
+      pinnedPeripheralIds,
       softPreferences,
       experienceFilters,
     } = params;
@@ -1411,17 +1709,30 @@ export class OptimizationSolver {
       return true;
     };
 
-    // 1. Upgrade Monitor (if included & not pinned)
+    // 1. Upgrade Monitor (if included & not pinned via pinnedSlots or pinnedPeripheralIds)
     const curMonitor = current.peripherals.find((p) => p.category === 'MONITOR');
-    if (curMonitor && !pinnedSlots?.MONITOR && surplus >= 1_500_000) {
+    const monitorIsPinned =
+      Boolean(pinnedSlots?.MONITOR) ||
+      Boolean(curMonitor && pinnedPeripheralIds?.includes(curMonitor.id));
+    if (curMonitor && !monitorIsPinned && surplus >= 1_500_000) {
       const betterMonitors = rankMonitorsForWorkload(
-        activeComponents.filter(
-          (c) =>
-            c.category === 'MONITOR' &&
-            c.id !== curMonitor.id &&
-            c.priceVnd > curMonitor.priceVnd &&
-            c.priceVnd - curMonitor.priceVnd <= surplus,
-        ),
+        activeComponents.filter((c) => {
+          if (
+            c.category !== 'MONITOR' ||
+            c.id === curMonitor.id ||
+            c.priceVnd <= curMonitor.priceVnd ||
+            c.priceVnd - curMonitor.priceVnd > surplus
+          ) {
+            return false;
+          }
+          if (
+            (experienceFilters?.preferOled || experienceFilters?.preferIps) &&
+            !matchesMonitorExperience(c, experienceFilters)
+          ) {
+            return false;
+          }
+          return true;
+        }),
         workload,
         curMonitor.priceVnd + surplus,
         experienceFilters,
@@ -1432,7 +1743,7 @@ export class OptimizationSolver {
         tryCandidate({
           slots: current.slots,
           peripherals: nextPeriphs,
-          note: `Tận dụng ngân sách dư để nâng màn hình lên ${bestMon.name} (+${(bestMon.priceVnd - curMonitor.priceVnd).toLocaleString('vi-VN')} ₫).`,
+          note: `Đã tự tận dụng ngân sách dư để nâng sẵn màn hình lên ${bestMon.name} (+${(bestMon.priceVnd - curMonitor.priceVnd).toLocaleString('vi-VN')}\u00A0₫).`,
         });
       }
     }
@@ -1455,7 +1766,7 @@ export class OptimizationSolver {
         tryCandidate({
           slots: { ...current.slots, ssd: ssdUpgrades[0] },
           peripherals: current.peripherals,
-          note: `Nâng cấp SSD lên ${ssdUpgrades[0].name} (+${delta.toLocaleString('vi-VN')} ₫) để thêm không gian lưu trữ.`,
+          note: `Đã tự nâng sẵn SSD lên ${ssdUpgrades[0].name} (+${delta.toLocaleString('vi-VN')}\u00A0₫) để thêm không gian lưu trữ.`,
         });
       }
     }
@@ -1480,7 +1791,7 @@ export class OptimizationSolver {
         tryCandidate({
           slots: { ...current.slots, ram: ramUpgrades[0] },
           peripherals: current.peripherals,
-          note: `Nâng cấp RAM lên ${ramUpgrades[0].name} (+${delta.toLocaleString('vi-VN')} ₫) cho đa nhiệm mượt hơn.`,
+          note: `Đã tự nâng sẵn RAM lên ${ramUpgrades[0].name} (+${delta.toLocaleString('vi-VN')}\u00A0₫) cho đa nhiệm mượt hơn.`,
         });
       }
     }
@@ -1505,7 +1816,7 @@ export class OptimizationSolver {
           tryCandidate({
             slots: { ...current.slots, psu: psuUpgrades[0] },
             peripherals: current.peripherals,
-            note: `Nâng nguồn lên ${psuUpgrades[0].name} (${psuUpgrades[0].psuEfficiency}) (+${delta.toLocaleString('vi-VN')} ₫) để máy bền và tiết kiệm điện hơn.`,
+            note: `Đã tự nâng sẵn nguồn lên ${psuUpgrades[0].name} (${psuUpgrades[0].psuEfficiency}) (+${delta.toLocaleString('vi-VN')}\u00A0₫) để máy bền và tiết kiệm điện hơn.`,
           });
         }
       }
@@ -1519,52 +1830,573 @@ export class OptimizationSolver {
     budgetVnd: number;
     workload: WorkloadRecord;
     activeComponents: ComponentRecord[];
+    objectivePolicy: ObjectivePolicy;
+    softPreferences?: SoftPreferences;
   }): SurplusAdvice | null {
-    const { build, budgetVnd, workload, activeComponents } = params;
+    const { build, budgetVnd, workload, activeComponents, objectivePolicy, softPreferences } = params;
     const surplusVnd = budgetVnd - build.totalPriceVnd;
     if (surplusVnd <= 0) return null;
     const surplusRatioPct = Math.round((surplusVnd / Math.max(1, budgetVnd)) * 100);
     if (surplusVnd < 3_000_000 && surplusRatioPct < 12) return null;
 
-    const recommendedUpgrades: SurplusUpgradeSuggestion[] = [];
-    const hasMonitor = build.peripherals.some((p) => p.category === 'MONITOR');
-    if (!hasMonitor) {
-      const wp = getWorkloadProfile(workload.id);
-      const bestMon = rankMonitorsForWorkload(
-        activeComponents.filter((c) => c.category === 'MONITOR' && c.priceVnd <= surplusVnd),
+    const caps = getDiminishingReturnsCaps(workload.id);
+    const inStock = activeComponents.filter((c) => c.isActive && c.stockQuantity > 0 && c.priceVnd > 0);
+    const baseMetrics = build.scores.metrics;
+    const basePerf = build.scores.sPerf;
+    const baseQuiet = build.scores.sQuiet;
+    const baseNoiseDb = baseMetrics?.noiseDb ?? 38;
+
+    const basePinned: Partial<Record<ComponentCategory, string>> = {
+      CPU: build.slots.cpu.id,
+      MAINBOARD: build.slots.mainboard.id,
+      RAM: build.slots.ram.id,
+      ...(build.slots.gpu ? { GPU: build.slots.gpu.id } : {}),
+      PSU: build.slots.psu.id,
+      CASE: build.slots.casePart.id,
+      COOLER: build.slots.cooler.id,
+      SSD: build.slots.ssd.id,
+    };
+    const baseIncludeAddons: ExpansionComponentCategory[] = [];
+    for (const a of build.addons) {
+      if (!basePinned[a.component.category]) {
+        basePinned[a.component.category] = a.component.id;
+      }
+      if (!baseIncludeAddons.includes(a.component.category as ExpansionComponentCategory)) {
+        baseIncludeAddons.push(a.component.category as ExpansionComponentCategory);
+      }
+    }
+    const baseIncludePeripherals: PeripheralComponentCategory[] = [];
+    for (const p of build.peripherals) {
+      if (!basePinned[p.category]) {
+        basePinned[p.category] = p.id;
+      }
+      if (!baseIncludePeripherals.includes(p.category as PeripheralComponentCategory)) {
+        baseIncludePeripherals.push(p.category as PeripheralComponentCategory);
+      }
+    }
+
+    const evalMove = (
+      nextSlots: CandidateBuild['slots'],
+      nextAddons: BuildAddonInput[],
+      nextPeriphs: ComponentRecord[],
+    ) => {
+      const coreTotal =
+        nextSlots.cpu.priceVnd +
+        nextSlots.mainboard.priceVnd +
+        nextSlots.ram.priceVnd +
+        (nextSlots.gpu ? nextSlots.gpu.priceVnd : 0) +
+        nextSlots.psu.priceVnd +
+        nextSlots.casePart.priceVnd +
+        nextSlots.cooler.priceVnd +
+        nextSlots.ssd.priceVnd;
+      const addonsTotal = nextAddons.reduce(
+        (s, a) => s + a.component.priceVnd * Math.max(1, a.quantity),
+        0,
+      );
+      const periphsTotal = nextPeriphs.reduce((s, p) => s + p.priceVnd, 0);
+      const nextTotal = coreTotal + addonsTotal + periphsTotal;
+      const deltaVnd = nextTotal - build.totalPriceVnd;
+      if (deltaVnd <= 0 || deltaVnd > surplusVnd) return null;
+
+      const compat = this.compatibility.evaluate({
+        ...nextSlots,
+        useIgpu: build.useIgpu,
+        addons: nextAddons,
+        peripherals: nextPeriphs,
+      });
+      if (
+        !compat.isCompatible ||
+        compat.verificationStatus !== 'VERIFIED' ||
+        compat.warnings.some((w) => ENGINEERING_WARN_CODES.has(w.code))
+      ) {
+        return null;
+      }
+
+      const scores = this.scoring.score({
+        ...nextSlots,
+        useIgpu: build.useIgpu,
+        addons: nextAddons,
+        peripherals: nextPeriphs,
         workload,
-        Math.min(surplusVnd, wp.monitorCapVnd),
-      )[0];
-      if (bestMon) {
-        recommendedUpgrades.push({
-          id: 'ADD_MONITOR',
-          label: `Thêm màn hình ${bestMon.name}`,
-          estimatedDeltaVnd: bestMon.priceVnd,
-          action: { includePeripherals: ['MONITOR'] },
+        softPreferences,
+        targetBudgetVnd: budgetVnd,
+      });
+      if ((scores.sBalance ?? scores.sFit) < 78) return null;
+
+      const nextMetrics = scores.metrics;
+      return {
+        deltaVnd,
+        scores,
+        deltaPerf: scores.sPerf - basePerf,
+        deltaFps1080: (nextMetrics?.fps1080p ?? 0) - (baseMetrics?.fps1080p ?? 0),
+        deltaFps2k: (nextMetrics?.fps2k ?? 0) - (baseMetrics?.fps2k ?? 0),
+        deltaRender: (nextMetrics?.render4kScore ?? 0) - (baseMetrics?.render4kScore ?? 0),
+        deltaQuiet: scores.sQuiet - baseQuiet,
+        deltaNoiseDb: (nextMetrics?.noiseDb ?? baseNoiseDb) - baseNoiseDb,
+        deltaUpgrade: scores.sUpgrade - build.scores.sUpgrade,
+      };
+    };
+
+    const formatPerfTag = (ev: NonNullable<ReturnType<typeof evalMove>>): string | undefined => {
+      if (workload.id === 'gaming_2k_aaa' && ev.deltaFps2k >= 1) {
+        return `+${Math.round(ev.deltaFps2k)} FPS 2K`;
+      }
+      if (workload.id === 'gaming_1080p' && ev.deltaFps1080 >= 1) {
+        return `+${Math.round(ev.deltaFps1080)} FPS`;
+      }
+      if (ev.deltaRender >= 1) {
+        return `+${Math.round(ev.deltaRender)} điểm`;
+      }
+      if (ev.deltaPerf >= 1) {
+        return `+${ev.deltaPerf.toFixed(1).replace('.0', '')} điểm`;
+      }
+      return undefined;
+    };
+
+    interface ScoredUpgrade {
+      bucket: 'PERF_CORE' | 'PLATFORM_STORAGE' | 'PERIPHERAL_ADDON';
+      score: number;
+      suggestion: SurplusUpgradeSuggestion;
+    }
+    const candidates: ScoredUpgrade[] = [];
+    const pushCandidate = (
+      bucket: ScoredUpgrade['bucket'],
+      utility: number,
+      suggestion: SurplusUpgradeSuggestion,
+    ) => {
+      const score = utility / Math.max(0.5, suggestion.estimatedDeltaVnd / 1_000_000);
+      candidates.push({ bucket, score, suggestion });
+    };
+
+    // --- Group A: Core Single-Slot Counterfactual Upgrades (+ GPU+PSU pair when needed) ---
+    // A1. GPU (if discrete GPU mode)
+    if (!build.useIgpu && build.slots.gpu) {
+      const curGpu = build.slots.gpu;
+      let bestGpuMove: { gpu: ComponentRecord; psu?: ComponentRecord; ev: NonNullable<ReturnType<typeof evalMove>> } | null = null;
+      const psuPool = inStock
+        .filter((c) => c.category === 'PSU' && c.id !== build.slots.psu.id && c.priceVnd > build.slots.psu.priceVnd)
+        .sort((a, b) => a.priceVnd - b.priceVnd);
+
+      for (const gpu of inStock.filter(
+        (c) =>
+          c.category === 'GPU' &&
+          c.id !== curGpu.id &&
+          c.priceVnd > curGpu.priceVnd &&
+          c.priceVnd - curGpu.priceVnd <= surplusVnd,
+      )) {
+        const directEv = evalMove({ ...build.slots, gpu }, build.addons, build.peripherals);
+        if (directEv && directEv.deltaPerf >= 1.5) {
+          if (!bestGpuMove || directEv.deltaPerf / Math.max(0.5, directEv.deltaVnd / 1e6) > bestGpuMove.ev.deltaPerf / Math.max(0.5, bestGpuMove.ev.deltaVnd / 1e6)) {
+            bestGpuMove = { gpu, ev: directEv };
+          }
+          continue;
+        }
+        // Try pairing with cheapest compatible PSU upgrade within surplusVnd
+        const remainingForPsu = surplusVnd - (gpu.priceVnd - curGpu.priceVnd);
+        if (remainingForPsu <= 0) continue;
+        for (const psu of psuPool) {
+          if (psu.priceVnd - build.slots.psu.priceVnd > remainingForPsu) break;
+          const pairEv = evalMove({ ...build.slots, gpu, psu }, build.addons, build.peripherals);
+          if (pairEv && pairEv.deltaPerf >= 1.5) {
+            if (!bestGpuMove || pairEv.deltaPerf / Math.max(0.5, pairEv.deltaVnd / 1e6) > bestGpuMove.ev.deltaPerf / Math.max(0.5, bestGpuMove.ev.deltaVnd / 1e6)) {
+              bestGpuMove = { gpu, psu, ev: pairEv };
+            }
+            break;
+          }
+        }
+      }
+      if (bestGpuMove) {
+        const label = bestGpuMove.psu
+          ? `Nâng GPU lên ${bestGpuMove.gpu.name} + nguồn ${bestGpuMove.psu.name}`
+          : `Nâng GPU lên ${bestGpuMove.gpu.name}`;
+        pushCandidate('PERF_CORE', 14 + bestGpuMove.ev.deltaPerf * 2.2, {
+          id: 'UPGRADE_GPU',
+          label,
+          estimatedDeltaVnd: bestGpuMove.ev.deltaVnd,
+          benefitTag: formatPerfTag(bestGpuMove.ev),
+          action: {
+            clearPinnedSlots: true,
+            pinnedSlots: {
+              ...basePinned,
+              GPU: bestGpuMove.gpu.id,
+              ...(bestGpuMove.psu ? { PSU: bestGpuMove.psu.id } : {}),
+            },
+            ...(baseIncludeAddons.length > 0 ? { includeAddons: baseIncludeAddons } : {}),
+            ...(baseIncludePeripherals.length > 0 ? { includePeripherals: baseIncludePeripherals } : {}),
+          },
         });
       }
     }
 
-    const hasHdd = build.addons.some((a) => a.component.category === 'HDD');
-    if (!hasHdd) {
-      const hdd = pickAddonCandidate('HDD', activeComponents);
-      if (hdd && hdd.component.priceVnd <= surplusVnd) {
-        recommendedUpgrades.push({
-          id: 'ADD_HDD',
-          label: `Thêm ổ lưu trữ ${hdd.component.name}`,
-          estimatedDeltaVnd: hdd.component.priceVnd,
-          action: { includeAddons: ['HDD'] },
-        });
+    // A2. CPU (same socket; require iGPU when in iGPU mode)
+    const curCpu = build.slots.cpu;
+    let bestCpuMove: { cpu: ComponentRecord; ev: NonNullable<ReturnType<typeof evalMove>> } | null = null;
+    for (const cpu of inStock.filter(
+      (c) =>
+        c.category === 'CPU' &&
+        c.id !== curCpu.id &&
+        c.socket === curCpu.socket &&
+        (!build.useIgpu || c.hasIntegratedGpu) &&
+        c.priceVnd > curCpu.priceVnd &&
+        c.priceVnd - curCpu.priceVnd <= surplusVnd,
+    )) {
+      const ev = evalMove({ ...build.slots, cpu }, build.addons, build.peripherals);
+      if (ev && ev.deltaPerf >= 1.5) {
+        if (!bestCpuMove || ev.deltaPerf > bestCpuMove.ev.deltaPerf) {
+          bestCpuMove = { cpu, ev };
+        }
       }
     }
+    if (bestCpuMove) {
+      pushCandidate('PERF_CORE', 11 + bestCpuMove.ev.deltaPerf * 2.0, {
+        id: 'UPGRADE_CPU',
+        label: `Nâng CPU lên ${bestCpuMove.cpu.name}`,
+        estimatedDeltaVnd: bestCpuMove.ev.deltaVnd,
+        benefitTag: formatPerfTag(bestCpuMove.ev),
+        action: {
+          clearPinnedSlots: true,
+          pinnedSlots: { ...basePinned, CPU: bestCpuMove.cpu.id },
+          ...(baseIncludeAddons.length > 0 ? { includeAddons: baseIncludeAddons } : {}),
+          ...(baseIncludePeripherals.length > 0 ? { includePeripherals: baseIncludePeripherals } : {}),
+        },
+      });
+    }
+
+    // A3. SSD upgrade within diminishing-returns cap
+    const curSsdCap = build.slots.ssd.ssdCapacityGb ?? 0;
+    if (curSsdCap < caps.maxSsdGb) {
+      const ssdUpgrades = inStock
+        .filter(
+          (c) =>
+            c.category === 'SSD' &&
+            c.id !== build.slots.ssd.id &&
+            (c.ssdCapacityGb ?? 0) > curSsdCap &&
+            (c.ssdCapacityGb ?? 0) <= caps.maxSsdGb &&
+            c.priceVnd > build.slots.ssd.priceVnd &&
+            c.priceVnd - build.slots.ssd.priceVnd <= surplusVnd,
+        )
+        .sort((a, b) => (b.ssdCapacityGb ?? 0) - (a.ssdCapacityGb ?? 0) || a.priceVnd - b.priceVnd);
+      for (const ssd of ssdUpgrades) {
+        const ev = evalMove({ ...build.slots, ssd }, build.addons, build.peripherals);
+        if (ev) {
+          const cap = ssd.ssdCapacityGb ?? 0;
+          pushCandidate('PLATFORM_STORAGE', 14 + (cap - curSsdCap) / 250, {
+            id: 'UPGRADE_SSD',
+            label: `Nâng SSD lên ${ssd.name}`,
+            estimatedDeltaVnd: ev.deltaVnd,
+            benefitTag: cap >= 1000 ? `${cap / 1000}TB NVMe` : `${cap}GB NVMe`,
+            action: {
+              clearPinnedSlots: true,
+              pinnedSlots: { ...basePinned, SSD: ssd.id },
+              ...(baseIncludeAddons.length > 0 ? { includeAddons: baseIncludeAddons } : {}),
+              ...(baseIncludePeripherals.length > 0 ? { includePeripherals: baseIncludePeripherals } : {}),
+            },
+          });
+          break;
+        }
+      }
+    }
+
+    // A4. RAM upgrade within diminishing-returns cap
+    const curRamCap = build.slots.ram.ramCapacityGb ?? 0;
+    if (curRamCap < caps.maxRamGb) {
+      const ramUpgrades = inStock
+        .filter(
+          (c) =>
+            c.category === 'RAM' &&
+            c.id !== build.slots.ram.id &&
+            c.ramType === build.slots.mainboard.ramType &&
+            (c.ramSticks ?? 99) <= (build.slots.mainboard.ramSlots ?? 0) &&
+            (c.ramCapacityGb ?? 0) > curRamCap &&
+            (c.ramCapacityGb ?? 0) <= caps.maxRamGb &&
+            c.priceVnd > build.slots.ram.priceVnd &&
+            c.priceVnd - build.slots.ram.priceVnd <= surplusVnd,
+        )
+        .sort((a, b) => (b.ramCapacityGb ?? 0) - (a.ramCapacityGb ?? 0) || a.priceVnd - b.priceVnd);
+      for (const ram of ramUpgrades) {
+        const ev = evalMove({ ...build.slots, ram }, build.addons, build.peripherals);
+        if (ev) {
+          pushCandidate('PLATFORM_STORAGE', 15 + (ram.ramCapacityGb ?? curRamCap) - curRamCap, {
+            id: 'UPGRADE_RAM',
+            label: `Nâng RAM lên ${ram.name}`,
+            estimatedDeltaVnd: ev.deltaVnd,
+            benefitTag: `${ram.ramCapacityGb ?? ''}GB`,
+            action: {
+              clearPinnedSlots: true,
+              pinnedSlots: { ...basePinned, RAM: ram.id },
+              ...(baseIncludeAddons.length > 0 ? { includeAddons: baseIncludeAddons } : {}),
+              ...(baseIncludePeripherals.length > 0 ? { includePeripherals: baseIncludePeripherals } : {}),
+            },
+          });
+          break;
+        }
+      }
+    }
+
+    // A5. PSU Gold/Platinum upgrade
+    if (!/gold|platinum/i.test(build.slots.psu.psuEfficiency ?? '')) {
+      const psuUpgrades = inStock
+        .filter(
+          (c) =>
+            c.category === 'PSU' &&
+            c.id !== build.slots.psu.id &&
+            /gold|platinum/i.test(c.psuEfficiency ?? '') &&
+            (c.psuWattage ?? 0) >= (build.slots.psu.psuWattage ?? 0) &&
+            c.priceVnd > build.slots.psu.priceVnd &&
+            c.priceVnd - build.slots.psu.priceVnd <= surplusVnd,
+        )
+        .sort((a, b) => a.priceVnd - b.priceVnd);
+      for (const psu of psuUpgrades) {
+        const ev = evalMove({ ...build.slots, psu }, build.addons, build.peripherals);
+        if (ev) {
+          pushCandidate('PLATFORM_STORAGE', 10 + Math.max(0, ev.deltaUpgrade * 0.2), {
+            id: 'UPGRADE_PSU',
+            label: `Nâng nguồn lên ${psu.name}`,
+            estimatedDeltaVnd: ev.deltaVnd,
+            benefitTag: `80+ ${psu.psuEfficiency}`,
+            action: {
+              clearPinnedSlots: true,
+              pinnedSlots: { ...basePinned, PSU: psu.id },
+              ...(baseIncludeAddons.length > 0 ? { includeAddons: baseIncludeAddons } : {}),
+              ...(baseIncludePeripherals.length > 0 ? { includePeripherals: baseIncludePeripherals } : {}),
+            },
+          });
+          break;
+        }
+      }
+    }
+
+    // A6. Cooler quieter / stronger upgrade
+    const curCooler = build.slots.cooler;
+    if (baseNoiseDb >= 38 || curCooler.coolerType === 'SINGLE_TOWER') {
+      const coolerUpgrades = inStock
+        .filter(
+          (c) =>
+            c.category === 'COOLER' &&
+            c.id !== curCooler.id &&
+            (c.coolerType === 'DUAL_TOWER' || c.coolerType === 'AIO') &&
+            c.supportedSockets.includes(build.slots.cpu.socket ?? '') &&
+            c.priceVnd > curCooler.priceVnd &&
+            c.priceVnd - curCooler.priceVnd <= surplusVnd,
+        )
+        .sort((a, b) => a.priceVnd - b.priceVnd);
+      for (const cooler of coolerUpgrades) {
+        const ev = evalMove({ ...build.slots, cooler }, build.addons, build.peripherals);
+        if (ev && (ev.deltaQuiet > 0 || ev.deltaNoiseDb <= -2)) {
+          const roundedDb = Math.round(ev.deltaNoiseDb);
+          pushCandidate('PLATFORM_STORAGE', 9 + Math.max(0, ev.deltaQuiet * 0.3), {
+            id: 'UPGRADE_COOLER',
+            label: `Nâng tản nhiệt lên ${cooler.name}`,
+            estimatedDeltaVnd: ev.deltaVnd,
+            benefitTag: roundedDb <= -1 ? `${roundedDb} dB` : 'Mát & êm hơn',
+            action: {
+              clearPinnedSlots: true,
+              pinnedSlots: { ...basePinned, COOLER: cooler.id },
+              ...(baseIncludeAddons.length > 0 ? { includeAddons: baseIncludeAddons } : {}),
+              ...(baseIncludePeripherals.length > 0 ? { includePeripherals: baseIncludePeripherals } : {}),
+            },
+          });
+          break;
+        }
+      }
+    }
+
+    // A7. Mainboard VRM / Wi-Fi upgrade
+    const curMb = build.slots.mainboard;
+    if (getBoardVrmTier(curMb) === 'ENTRY' || !curMb.hasIntegratedWifi) {
+      const mbUpgrades = inStock
+        .filter((c) => {
+          if (c.category !== 'MAINBOARD' || c.id === curMb.id) return false;
+          if (c.socket !== curMb.socket || c.ramType !== curMb.ramType) return false;
+          if (c.priceVnd <= curMb.priceVnd || c.priceVnd - curMb.priceVnd > surplusVnd) return false;
+          const betterVrm = getBoardVrmTier(curMb) === 'ENTRY' && getBoardVrmTier(c) !== 'ENTRY';
+          const addsWifi = !curMb.hasIntegratedWifi && Boolean(c.hasIntegratedWifi);
+          return betterVrm || addsWifi;
+        })
+        .sort((a, b) => a.priceVnd - b.priceVnd);
+      for (const mainboard of mbUpgrades) {
+        const ev = evalMove({ ...build.slots, mainboard }, build.addons, build.peripherals);
+        if (ev) {
+          const addsWifi = !curMb.hasIntegratedWifi && Boolean(mainboard.hasIntegratedWifi);
+          pushCandidate('PLATFORM_STORAGE', addsWifi ? 14 : 11, {
+            id: 'UPGRADE_MAINBOARD',
+            label: `Nâng Mainboard lên ${mainboard.name}`,
+            estimatedDeltaVnd: ev.deltaVnd,
+            benefitTag: addsWifi ? 'Có Wi-Fi' : 'VRM bền hơn',
+            action: {
+              clearPinnedSlots: true,
+              pinnedSlots: { ...basePinned, MAINBOARD: mainboard.id },
+              ...(baseIncludeAddons.length > 0 ? { includeAddons: baseIncludeAddons } : {}),
+              ...(baseIncludePeripherals.length > 0 ? { includePeripherals: baseIncludePeripherals } : {}),
+            },
+          });
+          break;
+        }
+      }
+    }
+
+    // --- Group B: Workload-Matched Peripheral Appends ---
+    const hasMonitor = build.peripherals.some((p) => p.category === 'MONITOR');
+    if (!hasMonitor) {
+      const is2kOrHigher = (m: ComponentRecord) =>
+        /2k|4k|1440|2160|qhd|uhd/i.test(`${m.resolution ?? ''} ${m.name}`);
+      const eligibleMonitors = inStock.filter((m) => {
+        if (m.category !== 'MONITOR' || m.priceVnd > surplusVnd) return false;
+        if (workload.id === 'gaming_2k_aaa') {
+          return is2kOrHigher(m) && (m.refreshRateHz ?? 0) >= 144;
+        }
+        if (
+          workload.id === 'graphic_design_2d' ||
+          workload.id === 'video_editing_4k' ||
+          workload.id === '3d_render_ai'
+        ) {
+          return (m.srgbCoverage ?? 0) >= 99 || is2kOrHigher(m);
+        }
+        if (workload.id === 'gaming_1080p') {
+          return (m.refreshRateHz ?? 0) >= 144;
+        }
+        return true;
+      });
+      const wp = getWorkloadProfile(workload.id);
+      const rankedMons = rankMonitorsForWorkload(
+        eligibleMonitors,
+        workload,
+        Math.min(surplusVnd, wp.monitorCapVnd),
+      );
+      for (const mon of rankedMons) {
+        const nextPeriphs = [...build.peripherals, mon];
+        const ev = evalMove(build.slots, build.addons, nextPeriphs);
+        if (ev) {
+          const specTag = [mon.resolution, mon.refreshRateHz ? `${mon.refreshRateHz}Hz` : '']
+            .filter(Boolean)
+            .join(' ');
+          pushCandidate('PERIPHERAL_ADDON', 24, {
+            id: 'ADD_MONITOR',
+            label: `Thêm màn hình ${mon.name}`,
+            estimatedDeltaVnd: ev.deltaVnd,
+            benefitTag: specTag || undefined,
+            action: {
+              clearPinnedSlots: true,
+              pinnedSlots: { ...basePinned, MONITOR: mon.id },
+              ...(baseIncludeAddons.length > 0 ? { includeAddons: baseIncludeAddons } : {}),
+              includePeripherals: [...baseIncludePeripherals, 'MONITOR'],
+            },
+          });
+          break;
+        }
+      }
+    }
+
+    const periphLabels: Array<{ cat: PeripheralComponentCategory; id: string; prefix: string; util: number }> = [
+      { cat: 'KEYBOARD', id: 'ADD_KEYBOARD', prefix: 'Thêm bàn phím', util: 7 },
+      { cat: 'MOUSE', id: 'ADD_MOUSE', prefix: 'Thêm chuột', util: 6 },
+      { cat: 'AUDIO', id: 'ADD_AUDIO', prefix: 'Thêm tai nghe', util: 5 },
+    ];
+    for (const meta of periphLabels) {
+      if (build.peripherals.some((p) => p.category === meta.cat)) continue;
+      const pool = inStock
+        .filter((c) => c.category === meta.cat && c.priceVnd <= surplusVnd)
+        .sort((a, b) => a.priceVnd - b.priceVnd);
+      for (const part of pool) {
+        const ev = evalMove(build.slots, build.addons, [...build.peripherals, part]);
+        if (ev) {
+          pushCandidate('PERIPHERAL_ADDON', meta.util, {
+            id: meta.id,
+            label: `${meta.prefix} ${part.name}`,
+            estimatedDeltaVnd: ev.deltaVnd,
+            action: {
+              clearPinnedSlots: true,
+              pinnedSlots: { ...basePinned, [meta.cat]: part.id },
+              ...(baseIncludeAddons.length > 0 ? { includeAddons: baseIncludeAddons } : {}),
+              includePeripherals: [...baseIncludePeripherals, meta.cat],
+            },
+          });
+          break;
+        }
+      }
+    }
+
+    // --- Group C: Compatible Expansion Addons ---
+    if (!build.addons.some((a) => a.component.category === 'HDD')) {
+      const hddPool = inStock
+        .filter((c) => c.category === 'HDD' && (c.ssdCapacityGb ?? c.hddCapacityGb ?? 1000) >= 1000 && c.priceVnd <= surplusVnd)
+        .sort((a, b) => a.priceVnd - b.priceVnd);
+      for (const hdd of hddPool) {
+        const ev = evalMove(build.slots, [...build.addons, { component: hdd, quantity: 1 }], build.peripherals);
+        if (ev) {
+          pushCandidate('PERIPHERAL_ADDON', 8, {
+            id: 'ADD_HDD',
+            label: `Thêm ổ lưu trữ ${hdd.name}`,
+            estimatedDeltaVnd: ev.deltaVnd,
+            action: {
+              clearPinnedSlots: true,
+              pinnedSlots: { ...basePinned, HDD: hdd.id },
+              includeAddons: [...baseIncludeAddons, 'HDD'],
+              ...(baseIncludePeripherals.length > 0 ? { includePeripherals: baseIncludePeripherals } : {}),
+            },
+          });
+          break;
+        }
+      }
+    }
+
+    if (
+      !build.slots.mainboard.hasIntegratedWifi &&
+      !build.addons.some((a) => a.component.category === 'EXPANSION_CARD')
+    ) {
+      const wifiCards = inStock
+        .filter(
+          (c) =>
+            c.category === 'EXPANSION_CARD' &&
+            c.priceVnd <= surplusVnd &&
+            /wi-?fi|wireless|ax2\d0|tx3000|tx55/i.test(c.name),
+        )
+        .sort((a, b) => a.priceVnd - b.priceVnd);
+      for (const card of wifiCards) {
+        const ev = evalMove(build.slots, [...build.addons, { component: card, quantity: 1 }], build.peripherals);
+        if (ev) {
+          pushCandidate('PERIPHERAL_ADDON', 11, {
+            id: 'ADD_WIFI',
+            label: `Thêm card Wi-Fi ${card.name}`,
+            estimatedDeltaVnd: ev.deltaVnd,
+            benefitTag: 'Kết nối không dây',
+            action: {
+              clearPinnedSlots: true,
+              pinnedSlots: { ...basePinned, EXPANSION_CARD: card.id },
+              includeAddons: [...baseIncludeAddons, 'EXPANSION_CARD'],
+              ...(baseIncludePeripherals.length > 0 ? { includePeripherals: baseIncludePeripherals } : {}),
+            },
+          });
+          break;
+        }
+      }
+    }
+
+    // --- Rank & Pick Top 3 Diverse Recommendations (max 1 per bucket) ---
+    const bestByBucket = new Map<ScoredUpgrade['bucket'], ScoredUpgrade>();
+    for (const cand of candidates) {
+      const prev = bestByBucket.get(cand.bucket);
+      if (!prev || cand.score > prev.score) {
+        bestByBucket.set(cand.bucket, cand);
+      }
+    }
+    const recommendedUpgrades = [...bestByBucket.values()]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
+      .map((c) => c.suggestion);
 
     const totalM = (build.totalPriceVnd / 1_000_000).toFixed(1).replace('.0', '');
     const savedM = (surplusVnd / 1_000_000).toFixed(1).replace('.0', '');
+    const message =
+      objectivePolicy === 'BEST_VALUE' && recommendedUpgrades.length > 0
+        ? `Cấu hình ${totalM} triệu tối ưu hiệu năng/giá cho nhu cầu "${workload.name}" — tiết kiệm được ${savedM} triệu (${surplusRatioPct}% ngân sách). Bạn có thể giữ khoản dư này hoặc chọn nâng cấp nhanh bên dưới:`
+        : `Cấu hình ${totalM} triệu đã đạt mức tối ưu hợp lý cho nhu cầu "${workload.name}" từ kho hiện tại — bạn tiết kiệm được ${savedM} triệu (${surplusRatioPct}% ngân sách). Không cần chi thêm vào phần cứng dư thừa.`;
+
     return {
       surplusVnd,
       surplusRatioPct,
-      message: `Cấu hình ${totalM} triệu đã đạt mức tối ưu hợp lý cho nhu cầu "${workload.name}" từ kho hiện tại — bạn tiết kiệm được ${savedM} triệu (${surplusRatioPct}% ngân sách). Không cần chi thêm vào phần cứng dư thừa.`,
-      recommendedUpgrades: recommendedUpgrades.slice(0, 2),
+      message,
+      recommendedUpgrades,
     };
   }
 
@@ -1647,8 +2479,8 @@ export class OptimizationSolver {
     const deficitVnd = minFeasiblePriceVnd - budgetVnd;
     options.push({
       id: 'INCREASE_BUDGET',
-      title: `Nâng ngân sách thêm ${deficitVnd.toLocaleString('vi-VN')} ₫`,
-      description: `Giữ nguyên cấu hình đạt chuẩn tối thiểu cho nhu cầu đã chọn ở mức ${minFeasiblePriceVnd.toLocaleString('vi-VN')} ₫.`,
+      title: `Nâng ngân sách thêm ${deficitVnd.toLocaleString('vi-VN')}\u00A0₫`,
+      description: `Giữ nguyên cấu hình đạt chuẩn tối thiểu cho nhu cầu đã chọn ở mức ${minFeasiblePriceVnd.toLocaleString('vi-VN')}\u00A0₫.`,
       estimatedPriceVnd: minFeasiblePriceVnd,
       deltaFromBudgetVnd: deficitVnd,
       recommendedAction: { updatedBudgetVnd: minFeasiblePriceVnd },
@@ -1791,7 +2623,7 @@ export class OptimizationSolver {
 
       throw new UnprocessableAppError(
         'BUDGET_EXCEEDED',
-        `Ngân sách hiện tại thấp hơn cấu hình đạt chuẩn tối thiểu. Cần bổ sung thêm ${deficitVnd.toLocaleString('vi-VN')} VND.`,
+        `Ngân sách hiện tại thấp hơn cấu hình đạt chuẩn tối thiểu. Cần bổ sung thêm ${deficitVnd.toLocaleString('vi-VN')}\u00A0₫.`,
         {
           budgetVnd,
           minFeasiblePriceVnd: minFeasiblePrice,
@@ -1828,16 +2660,17 @@ export class OptimizationSolver {
         const highFit = withinBudget.filter((b) => b.scores.sFit >= 85);
         if (highFit.length > 0) withinBudget = highFit;
       }
+      withinBudget = rankByParetoKnee(withinBudget, budgetVnd, workload);
+    } else {
+      // Stage 4 & 5: Rank & select topK (default 1 optimal build per spec)
+      withinBudget.sort((a, b) => {
+        const diff =
+          getObjectiveScore(b, objectivePolicy, workload) -
+          getObjectiveScore(a, objectivePolicy, workload);
+        if (Math.abs(diff) > 0.01) return diff;
+        return a.totalPriceVnd - b.totalPriceVnd;
+      });
     }
-
-    // Stage 4 & 5: Rank & select topK (default 1 optimal build per spec)
-    withinBudget.sort((a, b) => {
-      const diff =
-        getObjectiveScore(b, objectivePolicy, workload) -
-        getObjectiveScore(a, objectivePolicy, workload);
-      if (Math.abs(diff) > 0.01) return diff;
-      return a.totalPriceVnd - b.totalPriceVnd;
-    });
 
     const selected: CandidateBuild[] = [];
     const seenPairs = new Set<string>();
@@ -1866,6 +2699,7 @@ export class OptimizationSolver {
         budgetVnd,
         objectivePolicy,
         pinnedSlots,
+        pinnedPeripheralIds,
         softPreferences,
         experienceFilters,
       });
@@ -1874,9 +2708,27 @@ export class OptimizationSolver {
         budgetVnd,
         workload,
         activeComponents,
+        objectivePolicy,
+        softPreferences,
       });
+      let advisoryNotes = upgraded.advisoryNotes ? [...upgraded.advisoryNotes] : [];
+      if (experienceFilters?.preferOled) {
+        const chosenMonitor = upgraded.peripherals.find((p) => p.category === 'MONITOR');
+        if (chosenMonitor && !isOledMonitor(chosenMonitor)) {
+          const cheapestOled = activeComponents
+            .filter((c) => c.category === 'MONITOR' && isOledMonitor(c))
+            .sort((a, b) => a.priceVnd - b.priceVnd)[0];
+          const budgetMil = (budgetVnd / 1_000_000).toFixed(1).replace('.0', '');
+          advisoryNotes.push(
+            cheapestOled
+              ? `Màn hình OLED thấp nhất trong kho hiện là ${cheapestOled.name} (${cheapestOled.priceVnd.toLocaleString('vi-VN')} ₫), chưa đủ ngân sách ghép cùng thùng PC trong tầm ${budgetMil} triệu — hệ thống tạm chọn màn hình tốt nhất vừa tầm giá.`
+              : 'Kho hiện chưa có màn hình tấm nền OLED còn hàng — hệ thống tạm chọn màn hình tốt nhất phù hợp nhu cầu.',
+          );
+        }
+      }
       return {
         ...upgraded,
+        ...(advisoryNotes.length > 0 ? { advisoryNotes } : {}),
         ...(surplusAdvice ? { surplusAdvice } : {}),
       };
     });

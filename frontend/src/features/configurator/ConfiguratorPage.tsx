@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowUp,
   BookmarkCheck,
   BookmarkPlus,
@@ -24,6 +25,7 @@ import {
 import type {
   ActionableChatResponse,
   BuildSnapshot,
+  ComponentCategory,
   ComponentItem,
   ExpansionComponentCategory,
   GroundedBuildReview,
@@ -50,6 +52,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+
+interface DraftMetaSnapshot {
+  build: BuildSnapshot;
+  budget: number;
+  workloadId: string;
+  objectivePolicy: ObjectivePolicy;
+  useIgpu: boolean;
+  includeMonitor: boolean;
+  includeAddons: ExpansionComponentCategory[];
+  includePeripherals: PeripheralComponentCategory[];
+  suggestedActions: SuggestedActionView[];
+  surplusAdvice: SurplusAdviceView | null;
+  advisoryNotes: string[];
+}
 
 interface ChatMessage {
   id: string;
@@ -83,6 +99,14 @@ interface SolveFailureState {
   tradeoffOptions?: TradeoffOptionDto[];
 }
 
+const OBJECTIVE_SHORT_LABELS: Record<ObjectivePolicy, string> = {
+  BEST_BALANCED: 'Cân bằng',
+  BEST_PERFORMANCE: 'Hiệu năng tối đa',
+  BEST_VALUE: 'Hiệu năng / giá',
+  MIN_NOISE: 'Vận hành êm ái',
+  MAX_UPGRADEABILITY: 'Dễ nâng cấp',
+};
+
 export function ConfiguratorPage() {
   const queryClient = useQueryClient();
   const {
@@ -114,12 +138,15 @@ export function ConfiguratorPage() {
   const [serverQuestion, setServerQuestion] = useState<InterviewQuestionView | null>(null);
   const [canvasTab, setCanvasTab] = useState<'active' | 'previous'>('active');
   const [previousBuild, setPreviousBuild] = useState<BuildSnapshot | null>(null);
+  const [previousDraftMeta, setPreviousDraftMeta] = useState<DraftMetaSnapshot | null>(null);
   const [solveError, setSolveError] = useState<SolveFailureState | null>(null);
   const [salesAdvisory, setSalesAdvisory] = useState<SalesAdvisoryView | null>(null);
   const [surplusAdvice, setSurplusAdvice] = useState<SurplusAdviceView | null>(null);
   const [advisoryNotes, setAdvisoryNotes] = useState<string[]>([]);
   const [configTier, setConfigTier] = useState<'CORE' | 'EXPANSION' | 'PERIPHERAL'>('CORE');
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
+  const [compareDialogOpen, setCompareDialogOpen] = useState(false);
+  const [compareOnlyDiff, setCompareOnlyDiff] = useState(true);
 
   const [chatInput, setChatInput] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -168,6 +195,10 @@ export function ConfiguratorPage() {
       resetConversation?: boolean;
       requirementOverride?: RequirementOverrideView;
       userSummary?: string;
+      surplusApplied?: {
+        targetIds: string[];
+        prevSlotIds: string[];
+      };
     }) =>
       apiRequest<ActionableChatResponse>('/assistant/chat', {
         method: 'POST',
@@ -226,6 +257,19 @@ export function ConfiguratorPage() {
         const nextBest = res.build;
         if (activeBuild && activeBuild.id !== nextBest.id) {
           setPreviousBuild(activeBuild);
+          setPreviousDraftMeta({
+            build: activeBuild,
+            budget,
+            workloadId,
+            objectivePolicy,
+            useIgpu,
+            includeMonitor,
+            includeAddons,
+            includePeripherals,
+            suggestedActions,
+            surplusAdvice,
+            advisoryNotes,
+          });
         }
         const prevPrice = activeBuild?.totalPriceVnd;
         setSolveError(null);
@@ -239,12 +283,30 @@ export function ConfiguratorPage() {
           nextBest.slots.find((s) => s.category === 'GPU')?.name ??
           (nextBest.useIgpu ? 'Đồ họa tích hợp CPU' : '');
 
+        let replyMessage = vars?.userSummary ?? res.replyText;
+        if (vars?.surplusApplied) {
+          const prevSet = new Set(vars.surplusApplied.prevSlotIds);
+          const targetSet = new Set(vars.surplusApplied.targetIds);
+          const appliedNames = nextBest.slots
+            .filter((s) => targetSet.has(s.componentId) && !prevSet.has(s.componentId))
+            .map((s) => s.name);
+          if (appliedNames.length > 0) {
+            const actualDelta =
+              prevPrice !== undefined ? nextBest.totalPriceVnd - prevPrice : undefined;
+            const deltaText =
+              actualDelta !== undefined && actualDelta > 0
+                ? ` (+${formatVnd(actualDelta)})`
+                : '';
+            replyMessage = `Đã áp dụng ${appliedNames.join(' + ')}${deltaText} từ phần ngân sách dư, giữ nguyên các linh kiện còn lại.`;
+          }
+        }
+
         setMessages((prev) => [
           ...prev,
           {
             id: `ai-${Date.now()}`,
             role: 'assistant',
-            text: vars?.userSummary ?? res.replyText,
+            text: replyMessage,
             summary: {
               title: `${cpuName} + ${gpuName}`,
               priceVnd: nextBest.totalPriceVnd,
@@ -436,6 +498,8 @@ export function ConfiguratorPage() {
     setSurplusAdvice(null);
     setAdvisoryNotes([]);
     setPreviousBuild(null);
+    setPreviousDraftMeta(null);
+    setCompareDialogOpen(false);
     setRecentBuilds([]);
     setServerQuestion(null);
     setInterviewStep(0);
@@ -507,6 +571,7 @@ export function ConfiguratorPage() {
         needsMonitor: includePeripherals.includes('MONITOR'),
         includeAddons: nextAddons,
         includePeripherals,
+        ...(exists ? { clearPinnedSlots: true } : {}),
       },
       userSummary: exists
         ? `Đã bỏ ${label} và tối ưu lại cấu hình.`
@@ -534,12 +599,64 @@ export function ConfiguratorPage() {
         needsMonitor: nextMonitor,
         includeAddons,
         includePeripherals: nextPeriphs,
+        ...(exists ? { clearPinnedSlots: true } : {}),
       },
       userSummary: exists
         ? `Đã bỏ ${label} và dồn lại ngân sách cho thùng PC.`
         : `Đã thêm ${label} và cân đối lại ngân sách.`,
     });
   }
+
+  const COMPARE_CATEGORY_ORDER: ComponentCategory[] = [
+    'CPU',
+    'MAINBOARD',
+    'RAM',
+    'GPU',
+    'SSD',
+    'PSU',
+    'CASE',
+    'COOLER',
+    'HDD',
+    'CASE_FAN',
+    'EXPANSION_CARD',
+    'MONITOR',
+    'KEYBOARD',
+    'MOUSE',
+    'AUDIO',
+  ];
+  const compareRows =
+    activeBuild && previousBuild
+      ? COMPARE_CATEGORY_ORDER.map((cat) => {
+          const prevSlot = previousBuild.slots.find((s) => s.category === cat);
+          const currSlot = activeBuild.slots.find((s) => s.category === cat);
+          if (!prevSlot && !currSlot) return null;
+          const prevQty = prevSlot?.quantity ?? 1;
+          const currQty = currSlot?.quantity ?? 1;
+          const prevPrice = prevSlot ? prevSlot.priceVnd * prevQty : 0;
+          const currPrice = currSlot ? currSlot.priceVnd * currQty : 0;
+          const status: 'ADDED' | 'REMOVED' | 'CHANGED' | 'SAME' =
+            !prevSlot && currSlot
+              ? 'ADDED'
+              : prevSlot && !currSlot
+                ? 'REMOVED'
+                : prevSlot &&
+                    currSlot &&
+                    (prevSlot.componentId !== currSlot.componentId || prevQty !== currQty)
+                  ? 'CHANGED'
+                  : 'SAME';
+          return {
+            category: cat,
+            prevSlot,
+            currSlot,
+            prevQty,
+            currQty,
+            deltaPrice: currPrice - prevPrice,
+            status,
+          };
+        }).filter((row): row is NonNullable<typeof row> => row !== null)
+      : [];
+  const changedCompareRows = compareRows.filter((r) => r.status !== 'SAME');
+  const visibleCompareRows = compareOnlyDiff ? changedCompareRows : compareRows;
 
   const displayedBuild = canvasTab === 'previous' && previousBuild ? previousBuild : activeBuild;
 
@@ -623,8 +740,8 @@ export function ConfiguratorPage() {
           </button>
         </div>
 
-        {/* Single-Row Quick-Select Constraint Pills (.gpt-constraints) */}
-        <div className="no-scrollbar flex flex-none items-center gap-1.5 overflow-x-auto py-2 text-[11.5px]">
+        {/* Wrapped Quick-Select Constraint Pills (.gpt-constraints — never clips chips/close buttons) */}
+        <div className="flex flex-none flex-wrap items-center gap-1.5 py-2 text-[11.5px]">
           <select
             aria-label="Mục đích sử dụng"
             value={workloadId}
@@ -642,6 +759,7 @@ export function ConfiguratorPage() {
                 ]);
                 generateMutation.mutate({
                   requirementOverride: {
+                    clearPinnedSlots: true,
                     budgetVnd: budget,
                     workloadId: nextWl,
                     objectivePolicy,
@@ -654,7 +772,7 @@ export function ConfiguratorPage() {
                 });
               }
             }}
-            className="h-6 max-w-[180px] shrink-0 cursor-pointer rounded-[6px] border border-transparent bg-secondary px-2 font-medium text-[var(--fg-2)] outline-none transition-colors hover:border-primary focus:border-primary disabled:opacity-50"
+            className="h-6 max-w-[205px] shrink-0 cursor-pointer rounded-[6px] border border-transparent bg-secondary px-2 font-medium text-[var(--fg-2)] outline-none transition-colors hover:border-primary focus:border-primary disabled:opacity-50"
           >
             {(workloadsQuery.data?.items && workloadsQuery.data.items.length > 0
               ? workloadsQuery.data.items
@@ -684,6 +802,7 @@ export function ConfiguratorPage() {
                 ]);
                 generateMutation.mutate({
                   requirementOverride: {
+                    clearPinnedSlots: true,
                     budgetVnd: nextBudget,
                     workloadId,
                     objectivePolicy,
@@ -739,6 +858,7 @@ export function ConfiguratorPage() {
                 ]);
                 generateMutation.mutate({
                   requirementOverride: {
+                    clearPinnedSlots: true,
                     budgetVnd: budget,
                     workloadId,
                     objectivePolicy: nextPolicy,
@@ -751,7 +871,7 @@ export function ConfiguratorPage() {
                 });
               }
             }}
-            className="h-6 max-w-[175px] shrink-0 cursor-pointer rounded-[6px] border border-transparent bg-secondary px-2 text-[var(--fg-2)] outline-none transition-colors hover:border-primary focus:border-primary disabled:opacity-50"
+            className="h-6 max-w-[170px] shrink-0 cursor-pointer rounded-[6px] border border-transparent bg-secondary px-2 text-[var(--fg-2)] outline-none transition-colors hover:border-primary focus:border-primary disabled:opacity-50"
           >
             {(
               [
@@ -763,7 +883,7 @@ export function ConfiguratorPage() {
               ] as const
             ).map((policy) => (
               <option key={policy} value={policy}>
-                {OBJECTIVE_LABELS[policy]}
+                {OBJECTIVE_SHORT_LABELS[policy]}
               </option>
             ))}
           </select>
@@ -786,6 +906,7 @@ export function ConfiguratorPage() {
                     ]);
                     generateMutation.mutate({
                       requirementOverride: {
+                        clearPinnedSlots: true,
                         budgetVnd: budget,
                         workloadId,
                         objectivePolicy,
@@ -822,6 +943,7 @@ export function ConfiguratorPage() {
                     ]);
                     generateMutation.mutate({
                       requirementOverride: {
+                        clearPinnedSlots: true,
                         budgetVnd: budget,
                         workloadId: nextWl,
                         objectivePolicy,
@@ -1132,30 +1254,45 @@ export function ConfiguratorPage() {
       <section className="flex flex-col overflow-hidden bg-transparent lg:col-span-7 lg:min-h-[calc(100vh-57px)]">
         {/* Top Switch Bar */}
         <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-border px-8 py-3">
-          <div className="inline-flex gap-0.5 rounded-[8px] border border-border bg-secondary p-[3px]">
-            <button
-              type="button"
-              onClick={() => setCanvasTab('active')}
-              className={`h-[30px] rounded-[6px] px-3 text-[12.5px] transition-all ${
-                canvasTab === 'active'
-                  ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                  : 'font-medium text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              Cấu hình hiện tại
-            </button>
-            <button
-              type="button"
-              disabled={!previousBuild}
-              onClick={() => setCanvasTab('previous')}
-              className={`h-[30px] rounded-[6px] px-3 text-[12.5px] transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
-                canvasTab === 'previous'
-                  ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                  : 'font-medium text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {previousBuild ? 'Bản tạm trước đó' : 'Bản tạm trước đó (Trống)'}
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex gap-0.5 rounded-[8px] border border-border bg-secondary p-[3px]">
+              <button
+                type="button"
+                onClick={() => setCanvasTab('active')}
+                className={`h-[30px] rounded-[6px] px-3 text-[12.5px] transition-all ${
+                  canvasTab === 'active'
+                    ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                    : 'font-medium text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Cấu hình hiện tại
+              </button>
+              <button
+                type="button"
+                disabled={!previousBuild}
+                onClick={() => setCanvasTab('previous')}
+                className={`h-[30px] rounded-[6px] px-3 text-[12.5px] transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
+                  canvasTab === 'previous'
+                    ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                    : 'font-medium text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {previousBuild ? 'Bản tạm trước đó' : 'Bản tạm trước đó (Trống)'}
+              </button>
+            </div>
+            {activeBuild && previousBuild && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCompareOnlyDiff(true);
+                  setCompareDialogOpen(true);
+                }}
+                className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-input bg-card px-2.5 text-[12px] font-medium text-foreground transition-colors hover:border-primary"
+              >
+                <ArrowLeftRight size={13} aria-hidden="true" />
+                <span>So sánh</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -1163,10 +1300,83 @@ export function ConfiguratorPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setRecentBuilds([previousBuild, ...recentBuilds.filter((b) => b.id !== previousBuild.id)]);
-                  setActiveBuild(previousBuild.id);
+                  const restored = previousDraftMeta && previousDraftMeta.build.id === previousBuild.id
+                    ? previousDraftMeta
+                    : {
+                        build: previousBuild,
+                        budget: previousBuild.totalPriceVnd || budget,
+                        workloadId: previousBuild.workloadId || workloadId,
+                        objectivePolicy,
+                        useIgpu: Boolean(previousBuild.useIgpu),
+                        includeMonitor: previousBuild.slots.some((s) => s.category === 'MONITOR'),
+                        includeAddons: previousBuild.slots
+                          .map((s) => s.category)
+                          .filter(
+                            (c): c is ExpansionComponentCategory =>
+                              c === 'HDD' || c === 'CASE_FAN' || c === 'EXPANSION_CARD',
+                          ),
+                        includePeripherals: previousBuild.slots
+                          .map((s) => s.category)
+                          .filter(
+                            (c): c is PeripheralComponentCategory =>
+                              c === 'MONITOR' || c === 'KEYBOARD' || c === 'MOUSE' || c === 'AUDIO',
+                          ),
+                        suggestedActions,
+                        surplusAdvice: null,
+                        advisoryNotes: [],
+                      };
+                  const outgoingMeta: DraftMetaSnapshot | null = activeBuild
+                    ? {
+                        build: activeBuild,
+                        budget,
+                        workloadId,
+                        objectivePolicy,
+                        useIgpu,
+                        includeMonitor,
+                        includeAddons,
+                        includePeripherals,
+                        suggestedActions,
+                        surplusAdvice,
+                        advisoryNotes,
+                      }
+                    : null;
+
+                  setRecentBuilds([restored.build, ...recentBuilds.filter((b) => b.id !== restored.build.id)]);
+                  setActiveBuild(restored.build.id);
+                  setBudget(restored.budget);
+                  setWorkloadId(restored.workloadId);
+                  setObjectivePolicy(restored.objectivePolicy);
+                  setUseIgpu(restored.useIgpu);
+                  setIncludeMonitor(restored.includeMonitor);
+                  setIncludeAddons(restored.includeAddons);
+                  setIncludePeripherals(restored.includePeripherals);
+                  setSuggestedActions(restored.suggestedActions);
+                  setSurplusAdvice(restored.surplusAdvice);
+                  setAdvisoryNotes(restored.advisoryNotes);
+                  setPreviousBuild(outgoingMeta?.build ?? null);
+                  setPreviousDraftMeta(outgoingMeta);
                   setCanvasTab('active');
                   showToast('Đã khôi phục cấu hình tạm trước đó');
+
+                  if (conversationId) {
+                    void apiRequest('/api/assistant/chat', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        conversationId,
+                        restoreBuildId: restored.build.id,
+                        requirementOverride: {
+                          budgetVnd: restored.budget,
+                          workloadId: restored.workloadId,
+                          objectivePolicy: restored.objectivePolicy,
+                          useIgpu: restored.useIgpu,
+                          needsMonitor: restored.includeMonitor,
+                          includeAddons: restored.includeAddons,
+                          includePeripherals: restored.includePeripherals,
+                          clearPinnedSlots: true,
+                        },
+                      }),
+                    }).catch(() => undefined);
+                  }
                 }}
                 className="h-[30px] rounded-[6px] border border-input bg-secondary px-2.5 text-[12px] font-medium text-foreground transition-colors hover:border-primary"
               >
@@ -1303,6 +1513,8 @@ export function ConfiguratorPage() {
                         ]);
                         generateMutation.mutate({
                           requirementOverride: {
+                            clearPinnedSlots: up.action.clearPinnedSlots ?? true,
+                            ...(up.action.pinnedSlots ? { pinnedSlots: up.action.pinnedSlots } : {}),
                             budgetVnd: budget,
                             workloadId,
                             objectivePolicy,
@@ -1311,12 +1523,22 @@ export function ConfiguratorPage() {
                             includeAddons: nextAddons,
                             includePeripherals: nextPeriphs,
                           },
-                          userSummary: `Đã ${up.label.toLowerCase()} từ phần ngân sách dư.`,
+                          ...(up.action.pinnedSlots
+                            ? {
+                                surplusApplied: {
+                                  targetIds: Object.values(up.action.pinnedSlots).filter(
+                                    (id): id is string => Boolean(id),
+                                  ),
+                                  prevSlotIds: displayedBuild.slots.map((s) => s.componentId),
+                                },
+                              }
+                            : {}),
                         });
                       }}
                       className="rounded-full border border-border bg-card px-3 py-1 text-[11.5px] font-medium text-foreground transition-colors hover:border-primary"
                     >
-                      + {up.label} (~{formatVnd(up.estimatedDeltaVnd)})
+                      + {up.label} (+{formatVnd(up.estimatedDeltaVnd)}
+                      {up.benefitTag ? ` · ${up.benefitTag}` : ''})
                     </button>
                   ))}
                 </div>
@@ -1923,6 +2145,267 @@ export function ConfiguratorPage() {
               {saveMutation.isPending ? 'Đang lưu...' : 'Xác nhận lưu'}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Compare Active vs Previous Build Dialog */}
+      <Dialog
+        open={compareDialogOpen && Boolean(activeBuild && previousBuild)}
+        onOpenChange={setCompareDialogOpen}
+      >
+        <DialogContent className="max-h-[85vh] overflow-y-auto border-border bg-card text-card-foreground sm:max-w-[780px]">
+          <DialogHeader>
+            <DialogTitle>So sánh cấu hình hiện tại và bản tạm trước đó</DialogTitle>
+            {activeBuild && previousBuild && (
+              <DialogDescription className="text-xs text-muted-foreground">
+                {changedCompareRows.length} mục thay đổi · Tổng giá{' '}
+                <span className="mono font-semibold text-foreground">
+                  {activeBuild.totalPriceVnd - previousBuild.totalPriceVnd === 0
+                    ? '0 ₫'
+                    : `${activeBuild.totalPriceVnd > previousBuild.totalPriceVnd ? '+' : '-'}${formatVnd(Math.abs(activeBuild.totalPriceVnd - previousBuild.totalPriceVnd))}`}
+                </span>
+              </DialogDescription>
+            )}
+          </DialogHeader>
+
+          {activeBuild && previousBuild && (() => {
+            const pm = previousBuild.scores.metrics;
+            const cm = activeBuild.scores.metrics;
+            const priceDiff = activeBuild.totalPriceVnd - previousBuild.totalPriceVnd;
+            const fps1080Diff = (cm?.fps1080p ?? 0) - (pm?.fps1080p ?? 0);
+            const fps2kDiff = (cm?.fps2k ?? 0) - (pm?.fps2k ?? 0);
+            const renderDiff = (cm?.render4kScore ?? 0) - (pm?.render4kScore ?? 0);
+            const wattDiff = (cm?.estimatedWatts ?? 0) - (pm?.estimatedWatts ?? 0);
+            const noiseDiff = Math.round((cm?.noiseDb ?? 0) - (pm?.noiseDb ?? 0));
+            const prevBal = Math.round(previousBuild.scores.sBalance ?? previousBuild.scores.sFit);
+            const currBal = Math.round(activeBuild.scores.sBalance ?? activeBuild.scores.sFit);
+            const balDiff = currBal - prevBal;
+
+            const fmtDelta = (val: number, unit: string) =>
+              val === 0 ? 'Không đổi' : `${val > 0 ? '+' : ''}${val}${unit}`;
+
+            return (
+              <div className="space-y-4 py-1">
+                {/* KPI Delta Strip */}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                  <div className="rounded-xl border border-border bg-secondary/40 p-3">
+                    <div className="text-[11px] text-muted-foreground">Tổng giá</div>
+                    <div className="mono mt-0.5 text-[13.5px] font-semibold text-foreground">
+                      {formatVnd(activeBuild.totalPriceVnd)}
+                    </div>
+                    <div
+                      className={`mono mt-0.5 text-[11px] font-medium ${
+                        priceDiff < 0
+                          ? 'text-[var(--ok)]'
+                          : priceDiff > 0
+                            ? 'text-[var(--warn)]'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      {priceDiff === 0
+                        ? 'Không đổi'
+                        : `${priceDiff > 0 ? '+' : '-'}${formatVnd(Math.abs(priceDiff))}`}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border bg-secondary/40 p-3">
+                    <div className="text-[11px] text-muted-foreground">Game 1080p</div>
+                    <div className="mono mt-0.5 text-[13.5px] font-semibold text-foreground">
+                      ~{cm?.fps1080p ?? 0} FPS
+                    </div>
+                    <div
+                      className={`mono mt-0.5 text-[11px] font-medium ${
+                        fps1080Diff > 0
+                          ? 'text-[var(--ok)]'
+                          : fps1080Diff < 0
+                            ? 'text-[var(--err)]'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      {fmtDelta(fps1080Diff, ' FPS')}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border bg-secondary/40 p-3">
+                    <div className="text-[11px] text-muted-foreground">Game AAA 2K</div>
+                    <div className="mono mt-0.5 text-[13.5px] font-semibold text-foreground">
+                      ~{cm?.fps2k ?? 0} FPS
+                    </div>
+                    <div
+                      className={`mono mt-0.5 text-[11px] font-medium ${
+                        fps2kDiff > 0
+                          ? 'text-[var(--ok)]'
+                          : fps2kDiff < 0
+                            ? 'text-[var(--err)]'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      {fmtDelta(fps2kDiff, ' FPS')}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border bg-secondary/40 p-3">
+                    <div className="text-[11px] text-muted-foreground">Làm việc / 4K</div>
+                    <div className="mono mt-0.5 text-[13.5px] font-semibold text-foreground">
+                      {cm?.render4kScore ?? 0}/100
+                    </div>
+                    <div
+                      className={`mono mt-0.5 text-[11px] font-medium ${
+                        renderDiff > 0
+                          ? 'text-[var(--ok)]'
+                          : renderDiff < 0
+                            ? 'text-[var(--err)]'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      {fmtDelta(renderDiff, ' điểm')}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border bg-secondary/40 p-3">
+                    <div className="text-[11px] text-muted-foreground">Công suất &amp; Độ ồn</div>
+                    <div className="mono mt-0.5 text-[13.5px] font-semibold text-foreground">
+                      {cm?.estimatedWatts ?? 0}W · {Math.round(cm?.noiseDb ?? 0)} dB
+                    </div>
+                    <div
+                      className={`mono mt-0.5 text-[11px] font-medium ${
+                        noiseDiff < 0
+                          ? 'text-[var(--ok)]'
+                          : noiseDiff > 0
+                            ? 'text-[var(--err)]'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      {wattDiff === 0 && noiseDiff === 0
+                        ? 'Không đổi'
+                        : `${wattDiff > 0 ? '+' : ''}${wattDiff}W · ${noiseDiff > 0 ? '+' : ''}${noiseDiff} dB`}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border bg-secondary/40 p-3">
+                    <div className="text-[11px] text-muted-foreground">Cân bằng CPU–GPU</div>
+                    <div className="mono mt-0.5 text-[13.5px] font-semibold text-foreground">
+                      {currBal}/100
+                    </div>
+                    <div
+                      className={`mono mt-0.5 text-[11px] font-medium ${
+                        balDiff > 0
+                          ? 'text-[var(--ok)]'
+                          : balDiff < 0
+                            ? 'text-[var(--err)]'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      {fmtDelta(balDiff, ' điểm')}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Filter Toggle */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[12.5px] font-semibold text-foreground">
+                    Chi tiết thay đổi linh kiện
+                  </div>
+                  <div className="inline-flex gap-1 rounded-[8px] border border-border bg-secondary p-0.5 text-[11.5px]">
+                    <button
+                      type="button"
+                      onClick={() => setCompareOnlyDiff(true)}
+                      className={`h-6 rounded-[6px] px-2.5 transition-colors ${
+                        compareOnlyDiff
+                          ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                          : 'font-medium text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Chỉ xem mục thay đổi ({changedCompareRows.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCompareOnlyDiff(false)}
+                      className={`h-6 rounded-[6px] px-2.5 transition-colors ${
+                        !compareOnlyDiff
+                          ? 'bg-card font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                          : 'font-medium text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Xem tất cả ({compareRows.length})
+                    </button>
+                  </div>
+                </div>
+
+                {/* Diff Rows */}
+                {visibleCompareRows.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border py-6 text-center text-[12.5px] text-muted-foreground">
+                    Hai cấu hình có danh sách linh kiện giống nhau.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+                    <div className="hidden grid-cols-[120px_1fr_1fr_105px] gap-3 bg-secondary/60 px-3 py-2 text-[11px] font-semibold text-muted-foreground sm:grid">
+                      <span>Hạng mục</span>
+                      <span>Bản tạm trước đó</span>
+                      <span>Cấu hình hiện tại</span>
+                      <span className="text-right">Chênh giá</span>
+                    </div>
+                    {visibleCompareRows.map((row) => {
+                      const statusMeta =
+                        row.status === 'ADDED'
+                          ? { label: 'Mới', cls: 'bg-[var(--ok-soft)] text-[var(--ok)]' }
+                          : row.status === 'REMOVED'
+                            ? { label: 'Đã bỏ', cls: 'bg-[var(--err-soft)] text-[var(--err)]' }
+                            : row.status === 'CHANGED'
+                              ? { label: 'Đổi', cls: 'bg-[var(--accent-soft)] text-[var(--accent-text)]' }
+                              : { label: 'Giữ nguyên', cls: 'bg-secondary text-muted-foreground' };
+                      return (
+                        <div
+                          key={row.category}
+                          className="grid grid-cols-1 gap-2 px-3 py-2.5 text-[12px] sm:grid-cols-[120px_1fr_1fr_105px] sm:items-center sm:gap-3"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-foreground">
+                              {CATEGORY_SHORT[row.category]}
+                            </span>
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${statusMeta.cls}`}
+                            >
+                              {statusMeta.label}
+                            </span>
+                          </div>
+                          <div className="min-w-0 text-muted-foreground">
+                            {row.prevSlot ? (
+                              <span className={row.status === 'CHANGED' || row.status === 'REMOVED' ? 'line-through decoration-muted-foreground/60' : ''}>
+                                {row.prevSlot.name}
+                                {row.prevQty > 1 ? ` ×${row.prevQty}` : ''}
+                              </span>
+                            ) : (
+                              <span>—</span>
+                            )}
+                          </div>
+                          <div className="min-w-0 font-medium text-foreground">
+                            {row.currSlot ? (
+                              <span>
+                                {row.currSlot.name}
+                                {row.currQty > 1 ? ` ×${row.currQty}` : ''}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </div>
+                          <div
+                            className={`mono text-left font-semibold sm:text-right ${
+                              row.deltaPrice < 0
+                                ? 'text-[var(--ok)]'
+                                : row.deltaPrice > 0
+                                  ? 'text-foreground'
+                                  : 'text-muted-foreground'
+                            }`}
+                          >
+                            {row.deltaPrice === 0
+                              ? '0 ₫'
+                              : `${row.deltaPrice > 0 ? '+' : '-'}${formatVnd(Math.abs(row.deltaPrice))}`}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
         </DialogContent>
       </Dialog>
 

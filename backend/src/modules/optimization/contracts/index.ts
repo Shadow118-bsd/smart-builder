@@ -20,6 +20,7 @@ export interface ExperienceFilterSpecs {
   minMonitorRefreshHz?: number;
   minMonitorSrgb?: number;
   preferIps?: boolean;
+  preferOled?: boolean;
   preferErgonomicMouse?: boolean;
   preferQuiet?: boolean;
 }
@@ -28,9 +29,12 @@ export interface SurplusUpgradeSuggestion {
   id: string;
   label: string;
   estimatedDeltaVnd: number;
+  benefitTag?: string;
   action: {
     includePeripherals?: PeripheralComponentCategory[];
     includeAddons?: ExpansionComponentCategory[];
+    pinnedSlots?: Partial<Record<ComponentCategory, string>>;
+    clearPinnedSlots?: boolean;
     upgradeHint?: string;
   };
 }

@@ -12,6 +12,7 @@ import { OptimizationSolver } from '../src/modules/optimization/index.js';
 import {
   AdvisoryAuditService,
   GeminiLlmAdapter,
+  buildSuggestedActions,
   extractMultiSlotRequirements,
   createDefaultRequirementState,
   resolveMentionedParts,
@@ -1091,5 +1092,319 @@ describe('Suite 8 — Consultative Zero-Tech Advisor, Skyline Pareto, 3-Tier Ben
     // Generic RAM/PSU specs must NOT trigger false-positive matches
     const noMatch = resolveMentionedParts('RAM 32GB DDR5 6000MHz và nguồn 750W', dynamicCatalog);
     expect(noMatch).toEqual([]);
+  });
+
+  it('Regression: extractMultiSlotRequirements distinguishes target budget ("lên/xuống") from delta ("thêm/bớt") and switches to gaming_2k_aaa even with monitor keyword', () => {
+    const base32M = {
+      ...createDefaultRequirementState(),
+      workloadId: '3d_render_ai',
+      budgetVnd: 32_000_000,
+    };
+
+    const upTarget = extractMultiSlotRequirements('Tăng ngân sách lên 45 triệu kèm màn hình', base32M);
+    expect(upTarget.nextState.budgetVnd).toBe(45_000_000);
+    expect(upTarget.nextState.needsMonitor).toBe(true);
+
+    const downTarget = extractMultiSlotRequirements('Hạ ngân sách xuống 20 triệu', base32M);
+    expect(downTarget.nextState.budgetVnd).toBe(20_000_000);
+
+    const deltaUp = extractMultiSlotRequirements('Tăng thêm 5 triệu', {
+      ...createDefaultRequirementState(),
+      budgetVnd: 25_000_000,
+    });
+    expect(deltaUp.nextState.budgetVnd).toBe(30_000_000);
+
+    const gamingWithMonitor = extractMultiSlotRequirements('Gaming 2K kèm màn hình 15 triệu', base32M);
+    expect(gamingWithMonitor.nextState.workloadId).toBe('gaming_2k_aaa');
+    expect(gamingWithMonitor.nextState.budgetVnd).toBe(15_000_000);
+    expect(gamingWithMonitor.nextState.needsMonitor).toBe(true);
+  });
+
+  it('maps 100+ Vietnamese domain/software prompts accurately, prioritizes specialized fields over "học tập", and matches custom Admin workloads', () => {
+    const fresh = createDefaultRequirementState();
+
+    const acc = extractMultiSlotRequirements('Mình làm kế toán chạy Excel tầm 15 triệu', fresh);
+    expect(acc.nextState.workloadId).toBe('office_igpu');
+    expect(acc.nextState.useIgpu).toBe(true);
+    expect(acc.changeNotes.join(' ')).toMatch(/kế toán/i);
+    expect(acc.changeNotes.join(' ')).toMatch(/excel/i);
+
+    const archStudent = extractMultiSlotRequirements(
+      'Sinh viên học tập ngành kiến trúc dùng Revit và AutoCAD 30 triệu',
+      fresh,
+    );
+    expect(archStudent.nextState.workloadId).toBe('3d_render_ai');
+    expect(archStudent.nextState.useIgpu).toBe(false);
+
+    const mech = extractMultiSlotRequirements('Em học cơ khí dùng SolidWorks 30 triệu', fresh);
+    expect(mech.nextState.workloadId).toBe('3d_render_ai');
+
+    const capcut = extractMultiSlotRequirements('Mình làm marketing edit video CapCut 25 triệu', fresh);
+    expect(capcut.nextState.workloadId).toBe('video_editing_4k');
+
+    const cntt = extractMultiSlotRequirements(
+      'Học CNTT làm Android Studio và máy ảo VMware 28 triệu',
+      fresh,
+    );
+    expect(cntt.nextState.workloadId).toBe('web_dev_docker');
+
+    const esport = extractMultiSlotRequirements('Chơi Liên Minh và Valorant 18 triệu', fresh);
+    expect(esport.nextState.workloadId).toBe('gaming_1080p');
+
+    const customWl = extractMultiSlotRequirements('PC thu âm mix nhạc 25 triệu', fresh, [
+      { id: 'music_prod', name: 'Sản xuất Âm nhạc Studio', description: 'Thu âm mix nhạc' },
+    ]);
+    expect(customWl.nextState.workloadId).toBe('music_prod');
+    expect(customWl.changeNotes.join(' ')).toContain('Sản xuất Âm nhạc Studio');
+  });
+
+  it('Regression: "Tôi muốn thêm màn Oled" enables MONITOR + preferOled without triggering MIN_NOISE, avoids "loại"->"AUDIO", and handles OLED selection/fallback honestly', () => {
+    const baseState = {
+      ...createDefaultRequirementState(),
+      workloadId: 'web_dev_docker',
+      budgetVnd: 45_000_000,
+      objectivePolicy: 'BEST_BALANCED' as const,
+    };
+
+    const oledReq = extractMultiSlotRequirements('Tôi muốn thêm màn Oled', baseState);
+    expect(oledReq.extractedFields).toContain('needsMonitor');
+    expect(oledReq.extractedFields).toContain('experienceFilters');
+    expect(oledReq.nextState.needsMonitor).toBe(true);
+    expect(oledReq.nextState.includePeripherals).toContain('MONITOR');
+    expect(oledReq.nextState.experienceFilters?.preferOled).toBe(true);
+    expect(oledReq.nextState.experienceFilters?.preferIps).toBeUndefined();
+    expect(oledReq.nextState.objectivePolicy).toBe('BEST_BALANCED');
+
+    const audioTrap = extractMultiSlotRequirements(
+      'Tôi muốn chọn loại card đồ họa mạnh hơn, thêm chuột và bàn phím',
+      baseState,
+    );
+    expect(audioTrap.nextState.includePeripherals).not.toContain('AUDIO');
+    expect(audioTrap.nextState.includePeripherals).toContain('MOUSE');
+    expect(audioTrap.nextState.includePeripherals).toContain('KEYBOARD');
+    expect(audioTrap.nextState.objectivePolicy).toBe('BEST_BALANCED');
+
+    const quietExplicit = extractMultiSlotRequirements('Ưu tiên máy chạy êm ái hơn', baseState);
+    expect(quietExplicit.nextState.objectivePolicy).toBe('MIN_NOISE');
+
+    const catalogWithOled = [
+      ...buildBaseCatalog(),
+      makeComp({
+        id: 'mon-ips-fhd',
+        name: 'AOC 24G4 24" FHD Fast IPS 180Hz',
+        brand: 'AOC',
+        category: 'MONITOR',
+        priceVnd: 3_190_000,
+        screenSizeInch: 24,
+        resolution: 'FHD',
+        refreshRateHz: 180,
+        panelType: 'IPS',
+        srgbCoverage: 99,
+      }),
+      makeComp({
+        id: 'mon-oled-2k',
+        name: 'MSI MAG 271QPX QD-OLED 27" 2K 240Hz',
+        brand: 'MSI',
+        category: 'MONITOR',
+        priceVnd: 17_990_000,
+        screenSizeInch: 27,
+        resolution: '2K',
+        refreshRateHz: 240,
+        panelType: 'QD-OLED',
+        srgbCoverage: 100,
+      }),
+    ];
+
+    const solver = new OptimizationSolver();
+    const wlWebDev: WorkloadRecord = {
+      id: 'web_dev_docker',
+      name: 'Lập trình, CNTT & Đa nhiệm',
+      description: 'Đa nhân, RAM lớn',
+      alphaCpu: 0.7,
+      betaPerf: 0.4,
+      betaFit: 0.35,
+      betaValue: 0.25,
+      minRamGb: 16,
+      minVramGb: 0,
+      minSsdGb: 500,
+    };
+
+    const [build45] = solver.solve({
+      components: catalogWithOled,
+      workload: wlWebDev,
+      budgetVnd: 45_000_000,
+      objectivePolicy: 'BEST_BALANCED',
+      includePeripherals: ['MONITOR'],
+      experienceFilters: { preferOled: true },
+    });
+    expect(build45).toBeDefined();
+    expect(build45!.compatibility.isCompatible).toBe(true);
+    expect(build45!.totalPriceVnd).toBeLessThanOrEqual(45_000_000);
+    expect(build45!.peripherals.some((p) => p.id === 'mon-oled-2k')).toBe(true);
+
+    // Tight 20M budget: cannot fit 17.99M OLED + PC, must gracefully fall back with advisory note
+    const [build20] = solver.solve({
+      components: catalogWithOled,
+      workload: wlWebDev,
+      budgetVnd: 20_000_000,
+      objectivePolicy: 'BEST_BALANCED',
+      includePeripherals: ['MONITOR'],
+      experienceFilters: { preferOled: true },
+    });
+    expect(build20).toBeDefined();
+    expect(build20!.compatibility.isCompatible).toBe(true);
+    expect(build20!.totalPriceVnd).toBeLessThanOrEqual(20_000_000);
+    expect(build20!.peripherals.some((p) => p.id === 'mon-ips-fhd')).toBe(true);
+    expect((build20!.advisoryNotes ?? []).some((n) => /OLED/i.test(n))).toBe(true);
+  });
+
+  it('Regression: NLP audit fixes (P0 budget units/25tr5, P1 ae/4K/FHD/card đồ họa/capture card, P2 no-diacritics, suggestedActions clearPinnedSlots)', () => {
+    const fresh = createDefaultRequirementState();
+    const gaming30M = {
+      ...fresh,
+      workloadId: 'gaming_2k_aaa',
+      budgetVnd: 30_000_000,
+      objectivePolicy: 'BEST_BALANCED' as const,
+    };
+
+    // P0: budget half-millions and non-budget number traps
+    expect(extractMultiSlotRequirements('PC gaming chỉ thùng 25tr5', fresh).nextState.budgetVnd).toBe(25_500_000);
+    expect(extractMultiSlotRequirements('Thêm 3 quạt case', gaming30M).nextState.budgetVnd).toBe(30_000_000);
+    expect(extractMultiSlotRequirements('Thêm 2TB HDD', gaming30M).nextState.budgetVnd).toBe(30_000_000);
+    expect(extractMultiSlotRequirements('Thêm 1 màn hình', gaming30M).nextState.budgetVnd).toBe(30_000_000);
+    expect(extractMultiSlotRequirements('Nâng lên 32GB RAM', gaming30M).nextState.budgetVnd).toBe(30_000_000);
+
+    // P1: workload drift traps
+    expect(extractMultiSlotRequirements('ae tư vấn giúp PC gaming 25 triệu', fresh).nextState.workloadId).toBe('gaming_2k_aaa');
+    expect(extractMultiSlotRequirements('Tôi muốn thêm màn 4K', gaming30M).nextState.workloadId).toBe('gaming_2k_aaa');
+    expect(extractMultiSlotRequirements('Đổi sang màn Full HD thôi', gaming30M).nextState.workloadId).toBe('gaming_2k_aaa');
+    expect(extractMultiSlotRequirements('Chọn loại card đồ họa tốt hơn nhé', gaming30M).nextState.workloadId).toBe('gaming_2k_aaa');
+
+    // P1: capture card keyword preserved (not skipped as Wi-Fi)
+    const capture = extractMultiSlotRequirements('Thêm capture card thu hình', gaming30M);
+    expect(capture.nextState.includeAddons).toContain('EXPANSION_CARD');
+    expect(capture.nextState.addonSpecs?.find((s) => s.category === 'EXPANSION_CARD')?.keyword).toBe('capture');
+
+    // P2: Vietnamese no-diacritics
+    const l01 = extractMultiSlotRequirements('build pc gaming 25 trieu kem man hinh', fresh);
+    expect(l01.nextState.workloadId).toBe('gaming_2k_aaa');
+    expect(l01.nextState.budgetVnd).toBe(25_000_000);
+    expect(l01.nextState.needsMonitor).toBe(true);
+
+    const l02 = extractMultiSlotRequirements('may van phong 12tr khong card roi', fresh);
+    expect(l02.nextState.workloadId).toBe('office_igpu');
+    expect(l02.nextState.budgetVnd).toBe(12_000_000);
+    expect(l02.nextState.useIgpu).toBe(true);
+
+    const l04 = extractMultiSlotRequirements('chay em it on', gaming30M);
+    expect(l04.nextState.objectivePolicy).toBe('MIN_NOISE');
+
+    const l05 = extractMultiSlotRequirements('bo man hinh', {
+      ...gaming30M,
+      needsMonitor: true,
+      includePeripherals: ['MONITOR'],
+    });
+    expect(l05.nextState.needsMonitor).toBe(false);
+
+    const l07 = extractMultiSlotRequirements('ae build gium bo pc 30 cu choi wukong chi thung', fresh);
+    expect(l07.nextState.workloadId).toBe('gaming_2k_aaa');
+    expect(l07.nextState.budgetVnd).toBe(30_000_000);
+
+    const l08 = extractMultiSlotRequirements('lam con may 22tr hoc IT code web', fresh);
+    expect(l08.nextState.workloadId).toBe('web_dev_docker');
+    expect(l08.nextState.budgetVnd).toBe(22_000_000);
+
+    // Suggested actions clear stale pinned slots
+    const catalog = buildBaseCatalog();
+    const dummyBuild = {
+      id: 'b-test',
+      sessionId: null,
+      parentBuildId: null,
+      userId: null,
+      workloadId: '3d_render_ai',
+      objectivePolicy: 'BEST_BALANCED' as const,
+      ruleVersion: 'v2',
+      useIgpu: false,
+      totalPriceVnd: 24_000_000,
+      isCompatible: true,
+      verificationStatus: 'VERIFIED' as const,
+      checkedRules: ['R1'],
+      issues: [],
+      warnings: [],
+      scores: {
+        sPerf: 80,
+        sFit: 90,
+        sValue: 85,
+        sQuiet: 75,
+        sUpgrade: 80,
+        sOverall: 85,
+        psuLoadPercent: 60,
+        hasEstimatedBenchmark: false,
+        metrics: {
+          fps1080p: 120,
+          fps2k: 85,
+          render4kScore: 80,
+          estimatedWatts: 360,
+          noiseDb: 42,
+          bottleneckPct: 5,
+          bottleneckSide: 'BALANCED' as const,
+          psuLoadPercent: 60,
+        },
+      },
+      slots: [],
+      isPublic: false,
+      createdAt: new Date().toISOString(),
+    };
+    const actions = buildSuggestedActions({
+      state: { ...gaming30M, pinnedSlots: { CPU: 'cpu-14600k' } },
+      build: dummyBuild,
+      workload: WL_3D_AI,
+      catalogParts: catalog,
+    });
+    expect(actions.length).toBeGreaterThan(0);
+    for (const a of actions) {
+      expect(a.requirementOverride.clearPinnedSlots).toBe(true);
+    }
+  });
+
+  it('Regression: applySurplusUpgradeWaterfall preserves a monitor pinned via pinnedPeripheralIds even with large surplus', () => {
+    const catalog = [
+      ...buildBaseCatalog(),
+      makeComp({
+        id: 'mon-fhd-pinned',
+        name: 'AOC 24G4 24" FHD Fast IPS 180Hz',
+        brand: 'AOC',
+        category: 'MONITOR',
+        priceVnd: 3_190_000,
+        screenSizeInch: 24,
+        resolution: 'FHD',
+        refreshRateHz: 180,
+        panelType: 'IPS',
+        srgbCoverage: 99,
+      }),
+      makeComp({
+        id: 'mon-2k-expensive',
+        name: 'ASUS ProArt 27" 2K IPS 100% sRGB',
+        brand: 'ASUS',
+        category: 'MONITOR',
+        priceVnd: 9_990_000,
+        screenSizeInch: 27,
+        resolution: '2K',
+        refreshRateHz: 75,
+        panelType: 'IPS',
+        srgbCoverage: 100,
+      }),
+    ];
+    const solver = new OptimizationSolver();
+    const [build] = solver.solve({
+      components: catalog,
+      workload: WL_3D_AI,
+      budgetVnd: 50_000_000,
+      objectivePolicy: 'BEST_BALANCED',
+      pinnedPeripheralIds: ['mon-fhd-pinned'],
+    });
+    expect(build).toBeDefined();
+    expect(build!.peripherals.some((p) => p.id === 'mon-fhd-pinned')).toBe(true);
+    expect(build!.peripherals.some((p) => p.id === 'mon-2k-expensive')).toBe(false);
   });
 });

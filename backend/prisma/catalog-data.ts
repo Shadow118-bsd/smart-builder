@@ -78,8 +78,8 @@ export interface SeedComponent {
 export const SEED_WORKLOADS: SeedWorkload[] = [
   {
     id: 'gaming_1080p',
-    name: 'Gaming Full HD 1080p',
-    description: 'Tối ưu FPS cao ở độ phân giải 1080p với chi phí hợp lý.',
+    name: 'Gaming eSports / Full HD',
+    description: 'Tối ưu FPS cao cho Valorant, CS2, LMHT, PUBG ở độ phân giải 1080p với chi phí hợp lý.',
     alphaCpu: 0.35,
     betaPerf: 0.35,
     betaFit: 0.25,
@@ -90,8 +90,8 @@ export const SEED_WORKLOADS: SeedWorkload[] = [
   },
   {
     id: 'gaming_2k_aaa',
-    name: 'Gaming 2K AAA',
-    description: 'Ưu tiên card đồ họa mạnh cho game AAA độ phân giải 1440p.',
+    name: 'Gaming 2K / Đồ họa nặng',
+    description: 'Ưu tiên card đồ họa mạnh cho game AAA 1440p, màn hình 144Hz+ và livestream game nặng.',
     alphaCpu: 0.25,
     betaPerf: 0.5,
     betaFit: 0.25,
@@ -102,8 +102,8 @@ export const SEED_WORKLOADS: SeedWorkload[] = [
   },
   {
     id: 'video_editing_4k',
-    name: 'Dựng phim & Render 4K',
-    description: 'Cân bằng CPU đa nhân, RAM lớn và GPU VRAM cao cho Premiere/DaVinci.',
+    name: 'Dựng phim & Hậu kỳ Video',
+    description: 'Cân bằng CPU đa nhân, RAM lớn và GPU VRAM cao cho Premiere, DaVinci Resolve, After Effects, CapCut.',
     alphaCpu: 0.5,
     betaPerf: 0.35,
     betaFit: 0.45,
@@ -114,8 +114,8 @@ export const SEED_WORKLOADS: SeedWorkload[] = [
   },
   {
     id: 'web_dev_docker',
-    name: 'Lập trình Web & Docker',
-    description: 'Ưu tiên CPU đa luồng, RAM tối thiểu 32GB và SSD tốc độ cao.',
+    name: 'Lập trình, CNTT & Đa nhiệm',
+    description: 'Ưu tiên CPU đa luồng, RAM ≥32GB, SSD nhanh cho lập trình, Docker, máy ảo, dữ liệu & đa màn hình.',
     alphaCpu: 0.8,
     betaPerf: 0.25,
     betaFit: 0.5,
@@ -126,8 +126,8 @@ export const SEED_WORKLOADS: SeedWorkload[] = [
   },
   {
     id: 'office_igpu',
-    name: 'Văn phòng & Học tập (Đồ họa tích hợp)',
-    description: 'Tối ưu CPU có đồ họa tích hợp (iGPU), tiết kiệm chi phí, vận hành êm ái.',
+    name: 'Văn phòng & Học tập cơ bản',
+    description: 'Kế toán, hành chính, kinh tế, học online, Excel/Word — dùng đồ họa tích hợp tiết kiệm, êm ái.',
     alphaCpu: 0.85,
     betaPerf: 0.25,
     betaFit: 0.35,
@@ -138,8 +138,8 @@ export const SEED_WORKLOADS: SeedWorkload[] = [
   },
   {
     id: 'graphic_design_2d',
-    name: 'Thiết kế Đồ họa 2D (Ps / Ai / Figma)',
-    description: 'Ưu tiên xung đơn nhân CPU nhanh, RAM rộng và màn hình chuẩn màu ≥99% sRGB.',
+    name: 'Thiết kế 2D & Sáng tạo nội dung',
+    description: 'Ưu tiên CPU đơn nhân nhanh, RAM rộng, màn chuẩn màu ≥99% sRGB cho Photoshop, Illustrator, Figma, Marketing.',
     alphaCpu: 0.6,
     betaPerf: 0.35,
     betaFit: 0.4,
@@ -150,8 +150,8 @@ export const SEED_WORKLOADS: SeedWorkload[] = [
   },
   {
     id: '3d_render_ai',
-    name: '3D Kiến trúc & AI Local',
-    description: 'Ưu tiên GPU VRAM ≥12GB (khuyến nghị CUDA), CPU đa nhân và RAM tối thiểu 32GB.',
+    name: 'Kỹ thuật 3D, Kiến trúc & AI',
+    description: 'Ưu tiên GPU VRAM ≥12GB (CUDA), CPU đa nhân và RAM ≥32GB cho AutoCAD, Revit, SketchUp, SolidWorks, Blender, AI.',
     alphaCpu: 0.35,
     betaPerf: 0.45,
     betaFit: 0.35,

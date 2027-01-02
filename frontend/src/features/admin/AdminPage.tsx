@@ -2053,7 +2053,7 @@ export function AdminPage() {
                     const active = idx <= orderStepIndex(orderDetailQuery.data!.orderStatus);
                     return (
                       <div key={lbl} className="flex flex-col items-center gap-1">
-                        <div className={`h-1.5 w-full rounded-full ${active ? 'bg-primary' : 'bg-secondary'}`} />
+                        <div className={`h-2 w-full rounded-full ${active ? 'bg-primary' : 'bg-[var(--bar-track)]'}`} />
                         <span className={active ? 'font-semibold text-foreground' : 'text-muted-foreground'}>
                           {lbl}
                         </span>

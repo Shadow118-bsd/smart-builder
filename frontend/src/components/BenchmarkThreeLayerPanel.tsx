@@ -134,7 +134,7 @@ export function BenchmarkThreeLayerPanel({
                   {app.displayValue}
                 </strong>
               </div>
-              <Progress value={Math.max(4, Math.min(100, app.fillPercent))} className="h-[5px]" />
+              <Progress value={Math.max(4, Math.min(100, app.fillPercent))} className="h-2" />
             </div>
           ))}
         </div>
@@ -174,7 +174,7 @@ export function BenchmarkThreeLayerPanel({
             >
               {app.comfortLabel}
             </div>
-            <Progress value={Math.max(5, Math.min(100, app.fillPercent))} className="mt-1 h-1" />
+            <Progress value={Math.max(5, Math.min(100, app.fillPercent))} className="mt-1 h-2" />
           </Card>
         ))}
       </div>

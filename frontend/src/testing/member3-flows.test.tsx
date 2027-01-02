@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ConfiguratorPage } from '../features/configurator/ConfiguratorPage';
+import { HomePage } from '../features/home/HomePage';
 import { AdminPage } from '../features/admin/AdminPage';
 import { CartCheckoutPage } from '../features/commerce/CartCheckoutPage';
 import { WorkbenchPage } from '../features/workbench/WorkbenchPage';
@@ -158,7 +159,15 @@ describe('Member 3 Chặng 2B — Dynamic Workloads, XAI Review Dialog, 3-Tier T
 
     expect((await screen.findAllByText('Thiết kế Đồ họa 2D')).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Cân bằng CPU–GPU 96\/100/i)).toBeInTheDocument();
-    expect(screen.getByText(/GPU 43% · Nền tảng 21% · CPU 16%/i)).toBeInTheDocument();
+    expect(screen.getByText('GPU 43%')).toBeInTheDocument();
+    expect(screen.getByText('Nền tảng 21%')).toBeInTheDocument();
+    expect(screen.getByText('CPU 16%')).toBeInTheDocument();
+    expect(screen.getByText('Ngoại vi 20%')).toBeInTheDocument();
+    expect(
+      screen.getByRole('img', {
+        name: /Phân bổ ngân sách: GPU 43%, Nền tảng 21%, CPU 16%, Ngoại vi 20%/i,
+      }),
+    ).toBeInTheDocument();
 
     // Open XAI review dialog
     fireEvent.click(screen.getByRole('button', { name: /Xem chi tiết nhận xét/i }));
@@ -653,5 +662,109 @@ describe('Member 3 Chặng 2B — Dynamic Workloads, XAI Review Dialog, 3-Tier T
       pinnedSlots: { CPU: 'cpu-14600k', MAINBOARD: 'mb-h610' },
       budgetVnd: 30_000_000,
     });
+  });
+
+  it('HomePage renders 2-column showcase, 3 editorial pillars, and live storefront preview without hardcoded SKU counts', async () => {
+    const previewParts: ComponentItem[] = [
+      {
+        id: 'cpu-preview-1',
+        externalSku: 'CPU-AMD-7600',
+        name: 'AMD Ryzen 5 7600',
+        brand: 'AMD',
+        category: 'CPU',
+        slotGroup: 'CORE',
+        priceVnd: 5_290_000,
+        stockQuantity: 10,
+        imageUrl: '/assets/parts/products/cpu-amd-7600.webp',
+        colorTheme: 'BLACK',
+        isActive: true,
+        specVerified: true,
+        specSource: 'AMD Spec',
+        socket: 'AM5',
+        tdpWatts: 65,
+        ramType: null,
+        ramCapacityGb: null,
+        formFactor: null,
+        psuWattage: null,
+        psuEfficiency: null,
+        gpuLengthMm: null,
+        maxGpuLengthMm: null,
+        vramGb: null,
+        coolerType: null,
+        coolerHeightMm: null,
+        maxCoolerHeightMm: null,
+        ssdCapacityGb: null,
+        ssdInterface: null,
+        isEstimated: false,
+      },
+      {
+        id: 'mon-preview-1',
+        externalSku: 'MON-DELL-U2724D',
+        name: 'Dell UltraSharp U2724D 27" 2K',
+        brand: 'Dell',
+        category: 'MONITOR',
+        slotGroup: 'PERIPHERAL',
+        priceVnd: 7_490_000,
+        stockQuantity: 6,
+        imageUrl: '/assets/parts/products/mon-asus-pa278qv.webp',
+        colorTheme: 'BLACK',
+        isActive: true,
+        specVerified: true,
+        specSource: 'Dell Spec',
+        socket: null,
+        tdpWatts: null,
+        ramType: null,
+        ramCapacityGb: null,
+        formFactor: null,
+        psuWattage: null,
+        psuEfficiency: null,
+        gpuLengthMm: null,
+        maxGpuLengthMm: null,
+        vramGb: null,
+        coolerType: null,
+        coolerHeightMm: null,
+        maxCoolerHeightMm: null,
+        ssdCapacityGb: null,
+        ssdInterface: null,
+        isEstimated: false,
+      },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/catalog/workloads')) {
+          return new Response(JSON.stringify({ success: true, data: { items: SAMPLE_WORKLOADS } }), {
+            status: 200,
+          });
+        }
+        if (url.includes('/api/catalog/components')) {
+          return new Response(JSON.stringify({ success: true, data: { items: previewParts } }), {
+            status: 200,
+          });
+        }
+        return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+      }),
+    );
+
+    renderWithQuery(<HomePage />);
+
+    // 2-column Hero showcase image & interactive scenario switch
+    expect(
+      screen.getByAltText(/Không gian cấu hình máy tính SPC Hardware Studio/i),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Đồ họa & Dựng phim' }));
+    expect(await screen.findByText('Cấu hình Đồ họa & Dựng phim 4K')).toBeInTheDocument();
+
+    // 3 pillars & zero SKU count suffix on storefront labels
+    expect(screen.getByText('03 · Gian hàng linh kiện')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Xem toàn bộ gian hàng/i })).toBeInTheDocument();
+    expect(screen.queryByText(/225 linh kiện/i)).not.toBeInTheDocument();
+
+    // Live storefront preview renders items & switches tier tabs
+    expect(await screen.findByText('AMD Ryzen 5 7600')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Màn hình & Ngoại vi' }));
+    expect(await screen.findByText('Dell UltraSharp U2724D 27" 2K')).toBeInTheDocument();
   });
 });

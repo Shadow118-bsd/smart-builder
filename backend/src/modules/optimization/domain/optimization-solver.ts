@@ -833,7 +833,7 @@ export class OptimizationSolver {
     const budgetCap = pruneByBudget ? (budgetVnd ?? Infinity) : Infinity;
     const isOverBudgetSearch = Boolean(budgetVnd && !pruneByBudget);
     const selectedPairs = isOverBudgetSearch
-      ? activePairSource.slice(0, 4)
+      ? activePairSource.slice(0, 8)
       : activePairSource.slice(0, MAX_CPU_GPU_PAIRS);
     // Ensure global cheapest pair is always included for accurate minFeasiblePrice reporting
     const cheapestGlobal = [...allPairs].sort((a, b) => a.minEstTotal - b.minEstTotal)[0];
@@ -970,13 +970,14 @@ export class OptimizationSolver {
           return true;
         });
         if (compatPsusAll.length === 0) continue;
-        // Post-compatibility smart cap (<= 3): preserve pinned/preferred, cheapest, 1.25x safe headroom & Gold/ATX3.0
+        // Post-compatibility smart cap: always preserve pinned, cheapest, 1.25x safe headroom & Gold/Platinum,
+        // then soft-preferred items without letting soft preferences evict safe headroom options
         const compatPsus: ComponentRecord[] = [];
         const addPsu = (p: ComponentRecord | undefined) => {
           if (p && !compatPsus.some((x) => x.id === p.id)) compatPsus.push(p);
         };
         for (const p of compatPsusAll) {
-          if (p.id === pinnedSlots?.PSU || isSoftPreferred(p, softPreferences)) addPsu(p);
+          if (p.id === pinnedSlots?.PSU) addPsu(p);
         }
         addPsu(compatPsusAll[0]);
         const safeHeadroomW = Math.ceil(reqWatts * 1.25);
@@ -984,11 +985,16 @@ export class OptimizationSolver {
         addPsu(
           compatPsusAll.find(
             (p) =>
-              (p.psuEfficiency === 'GOLD' || p.psuEfficiency === 'PLATINUM') &&
+              /gold|platinum/i.test(p.psuEfficiency ?? '') &&
               (p.psuWattage ?? 0) >= safeHeadroomW,
           ),
         );
-        const psuList = compatPsus.slice(0, Math.max(3, compatPsus.length > 3 && pinnedSlots?.PSU ? 4 : 3)).sort((a, b) => a.priceVnd - b.priceVnd);
+        const requiredPsuCount = compatPsus.length;
+        for (const p of compatPsusAll) {
+          if (isSoftPreferred(p, softPreferences)) addPsu(p);
+        }
+        const psuCap = Math.min(5, Math.max(3, requiredPsuCount));
+        const psuList = compatPsus.slice(0, psuCap).sort((a, b) => a.priceVnd - b.priceVnd);
         const minCompatPsuPrice = psuList[0]!.priceVnd;
 
         const pairAndAddonsPrice = basePairPrice + resolvedAddonsPriceVnd;
@@ -1107,6 +1113,9 @@ export class OptimizationSolver {
               );
             }
             addCooler(compatCoolersAll[0]);
+            if (objectivePolicy === 'MIN_NOISE') {
+              addCooler(compatCoolersAll.find((cl) => cl.coolerType === 'AIO'));
+            }
             addCooler(
               compatCoolersAll.find(
                 (cl) => cl.coolerType === 'DUAL_TOWER' || cl.coolerType === 'AIO',

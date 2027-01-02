@@ -41,7 +41,12 @@ html.light {
   --secondary: #f6f6f4;
   --secondary-foreground: #111111;
   --muted: #f6f6f4;
-  --muted-foreground: #737378;
+  --muted-foreground: #52525b;
+  --bar-track: #e4e4e7;
+  --alloc-gpu: #2563eb;
+  --alloc-platform: #475569;
+  --alloc-cpu: #059669;
+  --alloc-peripherals: #d97706;
   --accent: #efefec;
   --accent-foreground: #111111;
   --destructive: #b91c1c;
@@ -86,7 +91,12 @@ html.dark {
   --secondary: #18181b;
   --secondary-foreground: #fafafa;
   --muted: #18181b;
-  --muted-foreground: #71717a;
+  --muted-foreground: #a1a1aa;
+  --bar-track: #27272a;
+  --alloc-gpu: #60a5fa;
+  --alloc-platform: #94a3b8;
+  --alloc-cpu: #34d399;
+  --alloc-peripherals: #fbbf24;
   --accent: #27272a;
   --accent-foreground: #fafafa;
   --destructive: #f87171;

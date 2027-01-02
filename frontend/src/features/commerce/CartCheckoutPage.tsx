@@ -1131,8 +1131,8 @@ export function CartCheckoutPage() {
                           return (
                             <div key={label} className="flex flex-col items-center gap-1.5">
                               <div
-                                className={`h-1.5 w-full rounded-full ${
-                                  active ? 'bg-primary' : 'bg-secondary'
+                                className={`h-2 w-full rounded-full ${
+                                  active ? 'bg-primary' : 'bg-[var(--bar-track)]'
                                 }`}
                               />
                               <span

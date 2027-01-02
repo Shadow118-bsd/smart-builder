@@ -39,6 +39,7 @@ import type {
 } from '../../lib/types';
 import { useAppStore } from '../../stores/app-store';
 import { PartThumbSm } from '../../components/ProductThumb';
+import { ALLOCATION_META, BudgetAllocationStrip } from '../../components/BudgetAllocationStrip';
 import { ProductDetailDialog } from '../../components/ProductDetailDialog';
 import {
   auditPinnedWorkbenchBuild,
@@ -1754,58 +1755,27 @@ export function WorkbenchPage() {
 
             {totalPrice > 0 && budgetAlloc && (
               <div className="border-t border-border pt-3">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="text-muted-foreground">Phân bổ ngân sách</span>
-                    <span className="mono font-medium text-foreground">
-                      GPU {budgetAlloc.gpuPct}% · Nền tảng {budgetAlloc.platformPct}% · CPU{' '}
-                      {budgetAlloc.cpuPct}%
-                      {budgetAlloc.peripheralsPct > 0
-                        ? ` · Ngoại vi ${budgetAlloc.peripheralsPct}%`
-                        : ''}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!((filledCoreCount === 8 && Boolean(liveScores)) || hasConflict)}
-                    title={
-                      hasConflict
-                        ? 'Xem giải thích lỗi không tương thích và cách sửa'
-                        : filledCoreCount === 8 && Boolean(liveScores)
-                          ? 'Xem nhận xét & đánh giá chi tiết'
-                          : 'Chọn đủ 8/8 linh kiện lõi PC để xem nhận xét chi tiết'
-                    }
-                    onClick={() => setReviewDialogOpen(true)}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-secondary px-3 text-[12px] font-medium text-foreground transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {hasConflict ? <AlertTriangle size={12} className="text-[var(--err)]" /> : <Sparkles size={12} />}
-                    <span>{hasConflict ? 'Xem lỗi & nhận xét' : 'Xem chi tiết nhận xét'}</span>
-                  </button>
-                </div>
-
-                <div
-                  className="pointer-events-none flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-secondary"
-                  aria-hidden="true"
-                >
-                  <div
-                    className="h-full bg-foreground"
-                    style={{ width: `${budgetAlloc.gpuPct}%` }}
-                  />
-                  <div
-                    className="h-full bg-muted-foreground/35"
-                    style={{ width: `${budgetAlloc.platformPct}%` }}
-                  />
-                  <div
-                    className="h-full bg-muted-foreground/60"
-                    style={{ width: `${budgetAlloc.cpuPct}%` }}
-                  />
-                  {budgetAlloc.peripheralsPct > 0 && (
-                    <div
-                      className="h-full bg-border"
-                      style={{ width: `${budgetAlloc.peripheralsPct}%` }}
-                    />
-                  )}
-                </div>
+                <BudgetAllocationStrip
+                  allocation={budgetAlloc}
+                  action={
+                    <button
+                      type="button"
+                      disabled={!((filledCoreCount === 8 && Boolean(liveScores)) || hasConflict)}
+                      title={
+                        hasConflict
+                          ? 'Xem giải thích lỗi không tương thích và cách sửa'
+                          : filledCoreCount === 8 && Boolean(liveScores)
+                            ? 'Xem nhận xét & đánh giá chi tiết'
+                            : 'Chọn đủ 8/8 linh kiện lõi PC để xem nhận xét chi tiết'
+                      }
+                      onClick={() => setReviewDialogOpen(true)}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-secondary px-3 text-[12px] font-medium text-foreground transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {hasConflict ? <AlertTriangle size={12} className="text-[var(--err)]" /> : <Sparkles size={12} />}
+                      <span>{hasConflict ? 'Xem lỗi & nhận xét' : 'Xem chi tiết nhận xét'}</span>
+                    </button>
+                  }
+                />
               </div>
             )}
 
@@ -2387,21 +2357,25 @@ export function WorkbenchPage() {
                   </div>
                   <div className="border-t border-border">
                     {[
-                      { label: 'Card đồ họa (GPU)', pct: budgetAlloc.gpuPct },
-                      {
-                        label: 'Nền tảng (Main / RAM / SSD / PSU / Case / Tản)',
-                        pct: budgetAlloc.platformPct,
-                      },
-                      { label: 'Vi xử lý (CPU)', pct: budgetAlloc.cpuPct },
+                      { ...ALLOCATION_META[0], pct: budgetAlloc.gpuPct },
+                      { ...ALLOCATION_META[1], pct: budgetAlloc.platformPct },
+                      { ...ALLOCATION_META[2], pct: budgetAlloc.cpuPct },
                       ...(budgetAlloc.peripheralsPct > 0
-                        ? [{ label: 'Màn hình & Ngoại vi', pct: budgetAlloc.peripheralsPct }]
+                        ? [{ ...ALLOCATION_META[3], pct: budgetAlloc.peripheralsPct }]
                         : []),
                     ].map((row) => (
                       <div
-                        key={row.label}
+                        key={row.key}
                         className="flex items-center justify-between border-b border-border py-2 text-[12.5px]"
                       >
-                        <span className="text-[var(--fg-2)]">{row.label}</span>
+                        <span className="inline-flex items-center gap-2 text-[var(--fg-2)]">
+                          <span
+                            aria-hidden="true"
+                            className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: row.color }}
+                          />
+                          <span>{row.longLabel}</span>
+                        </span>
                         <span className="mono font-semibold text-foreground">{row.pct}%</span>
                       </div>
                     ))}
